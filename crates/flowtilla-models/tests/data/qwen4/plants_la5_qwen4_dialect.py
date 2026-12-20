@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutation plants for crates/flowtilla-models/src/qwen4_dialect.rs (LA5 run 7).
+"""Mutation plants for crates/flowtilla-families/src/qwen4/dialect.rs (LA5 run 7).
 
 For each plant: read qwen4_dialect.rs and keep it in memory, replace one
 exact string (it must occur exactly once), check it still compiles, run
@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[5]
-TARGET = REPO / "crates" / "flowtilla-models" / "src" / "qwen4_dialect.rs"
+TARGET = REPO / "crates" / "flowtilla-families" / "src" / "qwen4" / "dialect.rs"
 
 # name, list of (old bytes, new bytes). Each old string must occur exactly
 # once in the pristine file.
@@ -73,7 +73,7 @@ PLANTS = [
 
 def compile_ok() -> bool:
     proc = subprocess.run(
-        ["cargo", "check", "-p", "flowtilla-models", "--all-targets", "--quiet"],
+        ["cargo", "check", "-p", "flowtilla-families", "--all-targets", "--quiet"],
         cwd=REPO,
         check=False,
         stdout=subprocess.DEVNULL,
