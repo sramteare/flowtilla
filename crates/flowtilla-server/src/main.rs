@@ -2568,6 +2568,10 @@ fn build_version(engine_bin: &str) -> Option<String> {
 /// - `version`: the BUILD.json start-up seed ([`build_version`], Basalt only) -
 ///   Python overwrites it with the INFO `engine=` word at READY, which has no
 ///   start-up source here (a filed LOW followup in [`build_version`]'s docs);
+/// - `engine_bin`: the model's OWN merged `--engine-bin` word - the very value
+///   [`basalt_backend`] launches the engine with (EU3 step A's per-model
+///   option), Basalt only; `None` for the generic adapter, whose engine is an
+///   OpenAI-compatible child with no binary of its own to report;
 /// - `n_ctx`: the configured `--max-context` ([`configured_context`], the
 ///   process.py 317-318 seed); the shown-context chain's live figures
 ///   (`max_context or known_ctx`, `serve/service.py` 120-121 and 1237) overlay
@@ -2625,9 +2629,19 @@ fn booked_facts(
     } else {
         None
     };
+    // EU3 step B: the engine binary this model was launched with - the same
+    // per-model merged word [`basalt_backend`] reads to render the launch;
+    // `None` for the generic adapter, whose engine is an OpenAI-compatible
+    // child with no binary of its own.
+    let engine_bin = if basalt {
+        model.and_then(|m| m.get("--engine-bin"))
+    } else {
+        None
+    };
     Facts {
         engine: if basalt { "basalt".to_string() } else { String::new() },
         version,
+        engine_bin: engine_bin.map(str::to_string),
         n_ctx: configured_context(model),
         total_slots: 0,
         chat_template: template_source.to_string(),
@@ -3151,13 +3165,14 @@ fn spawn_cards_sampler(
 #[cfg(test)]
 mod tests {
     use super::{
-        basalt_backend, basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, cache_root, check_model,
-        checked_books, config_multi, configured_context, drain_deadline, eager_beat, eager_may_start, eager_outcome,
-        eager_poll_name, first_card, first_event, first_of, first_snapshot, grammar_on, guarded, guarded_books,
-        idle_announce_name, kill_engine_children, lazy_vision, museglimmer_vision_check, parked_footprint_reader,
-        placement_launch, report_slots, spawn_cards_sampler, startup_registry, stop_after_first, stop_step, vision_of,
-        Act, BasaltOptions, CheckedBackend, CudaDriver, Duration, EagerRow, First, Future, Instant, PackInfo, Phase,
-        StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
+        basalt_backend, basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, booked_facts, cache_root,
+        check_model, checked_books, config_multi, configured_context, drain_deadline, eager_beat, eager_may_start,
+        eager_outcome, eager_poll_name, first_card, first_event, first_of, first_snapshot, grammar_on, guarded,
+        guarded_books, idle_announce_name, kill_engine_children, lazy_vision, museglimmer_vision_check,
+        parked_footprint_reader, placement_launch, report_slots, spawn_cards_sampler, startup_registry,
+        stop_after_first, stop_step, vision_of, Act, BasaltOptions, CheckedBackend, CudaDriver, Duration, EagerRow,
+        First, Future, Instant, PackInfo, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT,
+        DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
@@ -3806,6 +3821,75 @@ mod tests {
         let hardware: Arc<dyn Hardware> = Arc::new(FakeHardware::new());
         book_and_check(&mut setup, &mut cfg, &loaded, &settings, &log_dir, &hardware)
             .map_err(|err| format!("both entries' engine-bins must be accepted: {err}"))?;
+        Ok(())
+    }
+
+    /// EU3 step B: `booked_facts` fills each Basalt model's `engine_bin` from
+    /// that model's OWN merged `--engine-bin` word - the very value
+    /// [`basalt_backend`] launches the engine with - so two models with
+    /// different binaries each carry their own, and a collapse to one value
+    /// (or the command line over the file) fails.
+    #[test]
+    fn booked_facts_of_two_basalt_models_carry_their_own_engine_bin() -> Result<(), String> {
+        let pack_a = efp3a_pack("eu3b_a")?;
+        let pack_b = efp3a_pack("eu3b_b")?;
+        let text = format!(
+            r#"{{"models": [
+                {{"model": "{pack_a}", "backend": "basalt", "engine-bin": "/opt/engine-a/basalt"}},
+                {{"model": "{pack_b}", "backend": "basalt", "engine-bin": "/opt/engine-b/basalt"}}]}}"#
+        );
+        let (loaded, path) = write_config(&text, "eu3b_two.json")?;
+        let words = [
+            "--config".to_string(),
+            path.display().to_string(),
+            "--engine-bin".to_string(),
+            "/opt/cli/basalt".to_string(),
+        ];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let facts_a = booked_facts(&loaded.models[0], settings.first(), "", None, None, false);
+        let facts_b = booked_facts(&loaded.models[1], settings.get(1), "", None, None, false);
+        assert_eq!(
+            facts_a.engine_bin.as_deref(),
+            Some("/opt/engine-a/basalt"),
+            "the first model's own binary, not the command line's"
+        );
+        assert_eq!(
+            facts_b.engine_bin.as_deref(),
+            Some("/opt/engine-b/basalt"),
+            "the second model's own, not the first's or the command line's"
+        );
+        Ok(())
+    }
+
+    /// EU3 step B: the generic adapter's model has no engine binary of its own
+    /// to report - `booked_facts` answers `None` for an `openai_child` model
+    /// even when its entry carries an `engine-bin` word (the binary belongs to
+    /// the child's server, not to this model's launch).
+    #[test]
+    fn booked_facts_of_an_openai_child_model_holds_no_engine_bin() -> Result<(), String> {
+        let text = r#"{
+            "version": 2,
+            "profiles": [{
+                "name": "child", "argv": ["fake-child"], "env": [],
+                "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+                "stop": "signals",
+                "caps": {"tools": false, "grammar": false, "logprobs": false,
+                         "vision": false, "prompt_cache": false, "multi_card": "one"}
+            }],
+            "models": [{"model": "m.gguf", "backend": "openai_child", "profile": "child",
+                        "engine-bin": "/opt/unused/basalt"}]
+        }"#;
+        let (loaded, path) = write_config(text, "eu3b_child.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let facts = booked_facts(&loaded.models[0], settings.first(), "", None, None, false);
+        assert_eq!(
+            facts.engine_bin, None,
+            "the generic adapter's model has no binary to report: {facts:?}"
+        );
+        assert_eq!(facts.engine, "", "the generic adapter names no engine");
         Ok(())
     }
 
