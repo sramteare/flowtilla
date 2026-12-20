@@ -63,6 +63,13 @@ pub struct BasaltBackend {
     /// Bounds a test injected; `None` runs on [`Bounds::production`] of
     /// each launch's own argv.
     pub(super) bounds: Option<Bounds>,
+    /// EU2 step A: the model's `allow-unverified-engine` switch, off by
+    /// default and set through
+    /// [`with_allow_unverified_engine`](Self::with_allow_unverified_engine).
+    /// The READY handshake's version gate (against
+    /// [`crate::basalt::wire::VERIFIED_ENGINE_VERSION`]) lets a newer engine
+    /// start only when it is on.
+    pub(super) allow_unverified_engine: bool,
     /// The child's lifecycle state.
     pub(super) run: watch::Sender<RunState>,
     /// The command channel to the owner thread of the current child; its
@@ -192,6 +199,7 @@ impl BasaltBackend {
                 log_dir,
                 log_name: log_name.into(),
                 bounds: None,
+                allow_unverified_engine: false,
                 run,
                 ctl,
                 stop,
@@ -226,6 +234,14 @@ impl BasaltBackend {
     #[must_use]
     pub fn with_bounds(mut self, bounds: Bounds) -> Self {
         self.bounds = Some(bounds);
+        self
+    }
+
+    /// The model's allow-unverified-engine switch: the version gate at READY
+    /// lets a newer engine start only when it is on.
+    #[must_use]
+    pub fn with_allow_unverified_engine(mut self, on: bool) -> Self {
+        self.allow_unverified_engine = on;
         self
     }
 

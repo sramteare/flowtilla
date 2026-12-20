@@ -33,6 +33,7 @@ pub const MODEL_OPTIONS: &[&str] = &[
     "idle-unload",
     "min-free-vram-mib",
     "fit-max-tokens",
+    "allow-unverified-engine",
     "grammar",
     "reasoning-effort",
     "reasoning-budget-tokens",
@@ -83,7 +84,8 @@ enum OptKind {
 /// and `--help`: what `serve_options()` reads off the argparse parser.
 fn server_option(name: &str) -> Option<OptKind> {
     let kind = match name {
-        "co-resident"
+        "allow-unverified-engine"
+        | "co-resident"
         | "debug"
         | "fit-max-tokens"
         | "force-call-on-reopen"

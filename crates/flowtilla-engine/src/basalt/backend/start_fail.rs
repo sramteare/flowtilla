@@ -100,6 +100,16 @@ impl BasaltBackend {
                 let _ = send::request_stop(&guard.tx, bounds.stop()).await;
                 EngineError::Start("the READY reader ended before it handed the engine's output back".to_string())
             }
+            HandshakeFail::VersionGate { message, unparsed } => {
+                startfail::flush_unparsed(&self.log_path(), &unparsed);
+                // B6: as `NoContext` - the engine answered READY, so the child is
+                // still up; the gate's refusal ends it on the bounded ladder
+                // before the start is refused, and the refusal's words are the
+                // gate's own.
+                guard.armed = false;
+                let _ = send::request_stop(&guard.tx, bounds.stop()).await;
+                EngineError::Start(message)
+            }
         }
     }
 }
