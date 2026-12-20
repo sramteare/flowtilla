@@ -83,15 +83,43 @@ class RollbackAlertTest(unittest.TestCase):
         if self.server is not None:
             self.server.stop()
 
-    def run_alert(self, payload, timeout, status=200):
+    def run_alert(self, payload, timeout, status=200, questions=None, env=None):
         self.server = FakeSignals(payload, status=status)
         return subprocess.run(
-            ["bash", str(SCRIPT), self.server.url(), "model-a", str(self.questions), timeout],
-            env=self.env,
+            ["bash", str(SCRIPT), self.server.url(), "model-a", str(questions or self.questions), timeout],
+            env=env or self.env,
             capture_output=True,
             text=True,
             timeout=30,
         )
+
+    def run_alert_dead(self, timeout, env=None, questions=None):
+        # A port that answered, then closed: connection refused.
+        server = FakeSignals({"rollback_signals": []})
+        url = server.url()
+        server.stop()
+        return subprocess.run(
+            ["bash", str(SCRIPT), url, "model-a", str(questions or self.questions), timeout],
+            env=env or self.env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def clean_env(self, bin_dir):
+        """PATH with the tools the script needs, but no notify-send."""
+        import os as _os
+        bin_dir.mkdir(exist_ok=True)
+        for tool in ("bash", "python3", "date", "dirname", "mkdir", "tr"):
+            src = shutil.which(tool)
+            assert src, tool
+            link = bin_dir / tool
+            if link.exists() or link.is_symlink():
+                link.unlink()
+            link.symlink_to(src)
+        env = dict(_os.environ)
+        env["PATH"] = str(bin_dir)
+        return env
 
     def test_signal_appends_a_line_and_notifies(self):
         result = self.run_alert({"rollback_signals": [entry()]}, "10")
@@ -114,11 +142,62 @@ class RollbackAlertTest(unittest.TestCase):
         self.assertEqual(self.questions.read_text(), "# Questions\n")
         self.assertFalse(self.notify_record.exists())
 
-    def test_unreadable_signals_pass_exit_2_through_without_appending(self):
+    def test_unreadable_signals_exit_2_appends_and_notifies(self):
         result = self.run_alert({"rollback_signals": []}, "1", status=500)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertEqual(self.questions.read_text(), "# Questions\n")
-        self.assertFalse(self.notify_record.exists())
+        lines = self.questions.read_text().splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(lines[1].startswith("- "), lines)
+        self.assertIn("rollback watch for model-a could not read the router's signals:", lines[1])
+        self.assertIn("treat as a failed promotion until checked", lines[1])
+        self.assertTrue(self.notify_record.exists(), "notify-send was called")
+        args = self.notify_record.read_text().splitlines()
+        self.assertIn("-u", args)
+        self.assertIn("critical", args)
+
+    def test_exit_2_dead_port_appends_and_notifies(self):
+        result = self.run_alert_dead("2")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        lines = self.questions.read_text().splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("rollback watch for model-a could not read the router's signals:", lines[1])
+        self.assertIn("treat as a failed promotion until checked", lines[1])
+        self.assertTrue(self.notify_record.exists())
+        self.assertIn("critical", self.notify_record.read_text().splitlines())
+
+    def test_exit_2_malformed_body_appends(self):
+        result = self.run_alert({"rollback_signals": [{"model": "model-a"}]}, "10")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        lines = self.questions.read_text().splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("could not read the router's signals:", lines[1])
+        self.assertIn("malformed", lines[1].lower())
+
+    def test_exit_2_without_notify_send_still_appends(self):
+        env = self.clean_env(self.dir / "clean-bin")
+        result = self.run_alert_dead("2", env=env)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        lines = self.questions.read_text().splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("could not read the router's signals:", lines[1])
+        self.assertNotIn("notify-send", result.stderr.lower())
+
+    def test_exit_2_creates_missing_questions_directory(self):
+        questions = self.dir / "nested" / "deeper" / "questions.md"
+        self.assertFalse(questions.parent.exists())
+        result = self.run_alert_dead("2", questions=questions)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertTrue(questions.exists())
+        self.assertIn("could not read the router's signals:", questions.read_text())
+
+    def test_append_failure_warns_but_keeps_exit_code(self):
+        # The questions "file" is a directory: mkdir -p of its dirname
+        # succeeds, the append fails, exit 2 must still pass through.
+        questions_dir = self.dir / "as-a-directory"
+        questions_dir.mkdir()
+        result = self.run_alert_dead("2", questions=questions_dir)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("warning", result.stderr.lower())
 
 
 if __name__ == "__main__":

@@ -11,8 +11,10 @@ Exit status: 1 when there is a signal (for --model, only that model's),
 0 when there is none, 2 when the signals cannot be read or are
 malformed. With --watch S it polls every S seconds until a signal
 appears (exit 1) or --timeout passes (exit 0); in watch mode an
-unreadable answer means "not yet" until the deadline, and exit 2 at
-the deadline only when no read ever succeeded. Standard library only.
+unreadable answer before any good read means "not yet" until the
+deadline (then exit 2), but once a read has succeeded, 3 consecutive
+unreadable polls exit 2 at once - the router stopped answering.
+Standard library only.
 """
 
 import argparse
@@ -126,11 +128,19 @@ def main(argv=None):
 
     deadline = None if args.timeout is None else time.monotonic() + args.timeout
     ever_read = False
+    good_reads = 0
+    consecutive_unreadable = 0
     while True:
         if deadline is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return 2 if not ever_read else 0
+                if ever_read and consecutive_unreadable:
+                    print(
+                        f"rollback_signal: the router stopped answering after {good_reads} good reads "
+                        "(it may have crashed: check the router's unit)",
+                        file=sys.stderr,
+                    )
+                return 2 if not ever_read or consecutive_unreadable else 0
             timeout = min(READ_TIMEOUT_S, remaining)
         else:
             timeout = READ_TIMEOUT_S
@@ -140,17 +150,34 @@ def main(argv=None):
             print(f"rollback_signal: malformed rollback_signals: {error}", file=sys.stderr)
             return 2
         if signals is None:
-            # Not yet: the router may be restarting. Exit 2 only when
-            # no read ever succeeded by the deadline.
+            consecutive_unreadable += 1
+            if ever_read and consecutive_unreadable >= 3:
+                print(
+                    f"rollback_signal: the router stopped answering after {good_reads} good reads "
+                    "(it may have crashed: check the router's unit)",
+                    file=sys.stderr,
+                )
+                return 2
+            # Not yet: the router may be restarting. Before any good
+            # read, exit 2 only at the deadline; after a good read,
+            # 3 consecutive unreadable polls exit 2 above.
             if deadline is None:
                 time.sleep(args.watch)
                 continue
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return 2 if not ever_read else 0
+                if ever_read:
+                    print(
+                        f"rollback_signal: the router stopped answering after {good_reads} good reads "
+                        "(it may have crashed: check the router's unit)",
+                        file=sys.stderr,
+                    )
+                return 2
             time.sleep(min(args.watch, remaining))
             continue
         ever_read = True
+        good_reads += 1
+        consecutive_unreadable = 0
         if print_signals(signals, args.model):
             return 1
         if deadline is None:

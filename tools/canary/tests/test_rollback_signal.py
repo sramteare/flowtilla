@@ -44,6 +44,10 @@ class FakeMetrics:
                     return
                 index = min(outer.requests, len(outer.payloads) - 1)
                 outer.requests += 1
+                if outer.payloads[index] is None:
+                    self.send_response(500)
+                    self.end_headers()
+                    return
                 body = json.dumps(outer.payloads[index]).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -207,6 +211,44 @@ class RollbackSignalTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result)
         self.assertIn("SIGNAL model-a boot_failed", result.stdout)
         self.assertGreaterEqual(time.monotonic() - started, 0.25)
+
+    def test_watch_dead_port_after_a_good_read_exits_2_within_three_polls(self):
+        with FakeMetrics([{"rollback_signals": []}], serve_primary=True) as server:
+            proc = subprocess.Popen(
+                [sys.executable, str(TOOL), "--url", server.url, "--watch", "0.05", "--timeout", "10"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            deadline = time.monotonic() + 5
+            while server.requests < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertGreaterEqual(server.requests, 1)
+            # Kill the server: the next polls get connection refused.
+            server.server.shutdown()
+            server.server.server_close()
+            started = time.monotonic()
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                stdout, stderr = proc.communicate()
+                self.fail("watcher kept polling a dead port instead of exiting 2")
+            elapsed = time.monotonic() - started
+        self.assertEqual(proc.returncode, 2, (stdout, stderr))
+        self.assertLess(elapsed, 2.0, "exit 2 should come within ~3 polls, not the 10 s deadline")
+        combined = stdout + stderr
+        self.assertIn("the router stopped answering after 1 good reads", combined)
+        self.assertIn("it may have crashed: check the router's unit", combined)
+
+    def test_watch_one_transient_failure_between_good_reads_still_exits_0(self):
+        payloads = [
+            {"rollback_signals": []},
+            None,
+            {"rollback_signals": []},
+        ]
+        with FakeMetrics(payloads) as server:
+            result = run_tool(server.url, "--watch", "0.05", "--timeout", "0.3")
+            self.assertGreaterEqual(server.requests, 3)
+        self.assertEqual(result.returncode, 0, result)
 
     def test_watch_no_read_ever_succeeds_exits_2_at_the_deadline(self):
         with FakeMetrics([{"rollback_signals": []}]) as server:

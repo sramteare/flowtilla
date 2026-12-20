@@ -6,10 +6,15 @@
 //! a. baseline: the fake as is (`INFO engine=0.0.1`) - the model answers a
 //!    chat request and `/v1/rollback_signals` is `[]`.
 //! b. promote to a refused engine: the fake's `INFO` rewritten to
-//!    `engine=0.11.0` - the version gate refuses the start, a sticky
-//!    `boot_failed` signal names the model, the gate's text and that
-//!    `engine_bin`, and `tools/canary/rollback_signal.py` exits 1.
-//! c. roll back: the phase-a script again - the model answers, signals are
+//!    `engine=0.11.0`, with `"server": {"lazy": true}` so the load is
+//!    deferred to a chat request instead of the eager first load - the
+//!    version gate refuses that load, a sticky `boot_failed` signal
+//!    names the model, the gate's text and that `engine_bin`, the
+//!    server still answers `/health`, and
+//!    `tools/canary/rollback_signal.py` exits 1.
+//! c. roll back: the phase-a script again, over phase b's same scratch
+//!    dir, cache and config file (only `"engine-bin"` changes) - the
+//!    model answers, phase b's `boot_failed` row is gone, signals are
 //!    `[]`, the watcher exits 0.
 //! d. promote to an engine speaking a word the router does not know: one
 //!    `ENCM 3 ok` line after `READY` - the model still answers and the
@@ -301,11 +306,22 @@ fn write_model_pack(dir: &Path) {
 /// The v2 `--config` of one phase: one Basalt model over the real minimal
 /// pack, with `"engine-bin"` set to the phase's script - the one key a
 /// promotion changes. `"ready"` is the context, as in `basalt_s_binary.rs`.
+/// `lazy` sets `"server": {"lazy": true}` (a server option, not a model
+/// key, `crates/flowtilla-config/src/schema.rs`; the first model's merged
+/// settings carry it), which keeps the eager first load from running.
 fn write_config(dir: &Path, engine_bin: &str) -> PathBuf {
+    write_config_lazy(dir, engine_bin, false)
+}
+
+fn write_config_lazy(dir: &Path, engine_bin: &str, lazy: bool) -> PathBuf {
     write_model_pack(dir);
+    let mut server = json!({});
+    if lazy {
+        server["lazy"] = json!(true);
+    }
     let config = json!({
         "version": 2,
-        "server": {},
+        "server": server,
         "engine": {},
         "models": [{
             "model": "packs/fake.basalt",
@@ -549,6 +565,18 @@ fn wait_health(boot: &mut Boot, within: Duration) {
     }
 }
 
+/// One `GET /health` must answer 200 (the server is still up).
+fn assert_health(boot: &Boot) {
+    let deadline = Instant::now() + CHAT_WAIT;
+    let reply = exchange(boot.port, &wire("GET", "/health", &[]), deadline);
+    assert_eq!(
+        reply.status,
+        200,
+        "GET /health still answers 200: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+}
+
 /// One `GET /v1/rollback_signals` parsed: status 200 and JSON, or a panic.
 fn signals_now(boot: &Boot) -> Value {
     let deadline = Instant::now() + CHAT_WAIT;
@@ -642,16 +670,27 @@ fn phase_a() {
     stop(&mut boot);
 }
 
-/// Phase b: promote to `engine=0.11.0` - the version gate refuses the
-/// start, the sticky `boot_failed` signal names model, gate text and
-/// `engine_bin`, and the watcher script exits 1.
-fn phase_b() {
-    let dir = scratch("b-promoted-refused");
+/// Phase b: promote to `engine=0.11.0` - the model is `"lazy"`, so a
+/// chat request triggers its load and the version gate refuses it; the
+/// sticky `boot_failed` signal names model, gate text and `engine_bin`,
+/// the server still answers `/health`, and the watcher script exits 1.
+/// Returns the scratch dir and config file phase c reuses.
+fn phase_b() -> (PathBuf, PathBuf) {
+    let dir = scratch("bc-promotion-rollback");
     let fallback = plain_engine(&dir);
     let engine = proxy_engine(&dir, "rewrite");
-    let config = write_config(&dir, &engine);
+    let config = write_config_lazy(&dir, &engine, true);
     let mut boot = Boot::start(&dir, &config, &fallback);
     wait_health(&mut boot, BOOT_WAIT);
+    // Trigger the deferred load: the gate refuses it, so the chat
+    // request is refused and the server stays up.
+    let reply = chat(&boot);
+    assert_ne!(
+        reply.status,
+        200,
+        "the chat request triggering the refused load is refused: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
     let got = poll_signals(
         &boot,
         |body| body["rollback_signals"].as_array().is_some_and(|rows| rows.len() == 1),
@@ -671,8 +710,6 @@ fn phase_b() {
         json!(engine),
         "the signal names the promoted engine: {got}"
     );
-    // No chat probe first: a failed eager load ends the server 2 s later,
-    // so the watcher must run while the signals are still answerable.
     let (code, stdout, stderr) = rollback_signal(&boot, &["--model", ALIAS]);
     assert_eq!(
         code, 1,
@@ -683,20 +720,31 @@ fn phase_b() {
         "the watcher prints the SIGNAL line: {stdout}"
     );
     assert!(stdout.contains(&engine), "the SIGNAL line names the engine: {stdout}");
+    assert_health(&boot);
     stop(&mut boot);
+    (dir, config)
 }
 
-/// Phase c: roll back to the phase-a script - the model answers again, no
-/// signals, the watcher exits 0.
-fn phase_c() {
-    let dir = scratch("c-rolled-back");
-    let engine = plain_engine(&dir);
-    let config = write_config(&dir, &engine);
-    let mut boot = Boot::start(&dir, &config, &engine);
+/// Phase c: roll back to the phase-a script over phase b's same scratch
+/// dir, cache and config file - only `"engine-bin"` changes - so the
+/// rollback is a restart over the same state. The model answers again,
+/// phase b's `boot_failed` row is gone, no signals, the watcher exits 0.
+fn phase_c(dir: &Path, config: &Path) {
+    let engine = plain_engine(dir);
+    let rewritten = write_config_lazy(dir, &engine, true);
+    assert_eq!(rewritten, config, "phase c reuses phase b's config file");
+    let mut boot = Boot::start(dir, config, &engine);
     wait_health(&mut boot, BOOT_WAIT);
     assert_answers(&boot);
+    let signals = signals_now(&boot);
+    assert!(
+        !signals["rollback_signals"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["reason"] == "boot_failed")),
+        "the phase-b boot_failed row is gone after the rollback: {signals}"
+    );
     assert_eq!(
-        signals_now(&boot),
+        signals,
         json!({"rollback_signals": []}),
         "a rolled-back model carries no rollback signal"
     );
@@ -756,7 +804,7 @@ fn phase_d() {
 #[test]
 fn eu5_promotion_rehearsal() {
     phase_a();
-    phase_b();
-    phase_c();
+    let (dir, config) = phase_b();
+    phase_c(&dir, &config);
     phase_d();
 }

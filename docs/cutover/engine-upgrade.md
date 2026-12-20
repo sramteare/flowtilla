@@ -62,22 +62,28 @@ tools/canary/rollback_alert.sh <router url> <model> <questions file> 1800
 or, without the alert hook, `python3 tools/canary/rollback_signal.py
 --url <router url> --model <model> --watch 10 --timeout 1800`.
 
+Both exit the same way: 1 = a signal (roll back), 2 = the router could
+not be read or stopped answering (treat as a failed promotion: check
+`systemctl --user status <unit>` and the unit's failure alert, then
+roll back), 0 = clean up to the timeout.
+
 `GET /v1/rollback_signals` (also a top-level key of `GET /metrics`)
 answers `{"rollback_signals": [...]}`. Two reasons:
 
 - `boot_failed`: the model did not start (the `detail` carries the
-  start error). It is sticky until a successful load, so a signal seen
-  after a restart that then loads cleanly clears itself.
-  One case never reaches the signal: the config's FIRST model is loaded
-  eagerly at start (unless it sets `lazy`), and when that load fails the
-  whole server stops with exit code 1 about 2 s later (Python's
-  `first.boot_error`). Under a systemd unit with `Restart=` and an
-  `OnFailure=` hook, that shows up as a crash, then a restart loop, then
-  "down" from the unit's own alert - not as a `boot_failed` row. So
-  promoting the first model is watched through the unit's state as well
-  (`systemctl --user status <unit>`, the unit's failure alert), and its
-  rollback is the same one step. Every other model's failed start keeps
-  the server up and shows as `boot_failed`.
+  start error). A `boot_failed` row stays while the model retries or
+  another replica is up, and clears when a load succeeds; a router
+  restart starts with no rows (so after a rollback restart, `[]` plus
+  an answering model is the all-clear).
+  One case never reaches the signal: the first model in the config is
+  loaded at start unless `lazy` is set, and if that load fails the
+  server exits with code 1 about 2 s later. Under a systemd unit that
+  is a crash/restart loop caught by the unit's own failure alert, and
+  the watcher exits 2 (the router stopped answering after good reads).
+  So promoting the first model is watched through the unit's state as
+  well (`systemctl --user status <unit>`, the unit's failure alert),
+  and its rollback is the same one step. Every other model's failed
+  start keeps the server up and shows as `boot_failed`.
 - `not_understood`: the engine sent lines the router does not
   understand - `detail` counts `malformed` (a known word that did not
   read) and `unknown_word` (a protocol-shaped word the router does not
