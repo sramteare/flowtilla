@@ -146,6 +146,24 @@ impl DialectTexts {
             thinks_in_blocks: false,
         }
     }
+
+    /// The Muse Glimmer values (`BASALT/serve/models/museglimmer.py`
+    /// L241-243) over the base class: the close is `EOM + START + ROLE`
+    /// (L241, `flowtilla_models::museglimmer_dialect::REASONING_CLOSE`) -
+    /// reasoning that reached its budget ends its message, the next message
+    /// opens and the model names its recipient - and the base class's own for
+    /// the rest: no wrap-up (L21), no answer lead (L22), zero call newlines
+    /// (L243) and no thinking blocks (L35).
+    #[must_use]
+    pub fn museglimmer() -> Self {
+        Self {
+            reasoning_close: flowtilla_models::museglimmer_dialect::REASONING_CLOSE.to_string(),
+            reasoning_wrap_up: String::new(),
+            answer_lead: String::new(),
+            call_newlines: 0,
+            thinks_in_blocks: false,
+        }
+    }
 }
 
 /// Which branch of S2161-2222 the pass ended in (the flags of S2140-2156 and
