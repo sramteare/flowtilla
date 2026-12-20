@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use crate::basalt::metrics_agg::{prompt_tokens_seen, Tm9Cell};
 use crate::basalt::session::Now;
 use crate::basalt::session::{Core, Prompt as SessionPrompt, SessionSpec};
-use crate::generate::{Delta, FinishReason, GenRequest, Producer, Prompt, Timings, Usage};
+use crate::generate::{Delta, FinishReason, GenRequest, Producer, Prompt, Timings, Usage, STOP_SOON};
 use crate::outcome::EngineError;
 
 use super::session_map::{cost_of, pass_spec_of};
@@ -159,6 +159,30 @@ pub(super) struct RequestSide {
 }
 
 impl RequestSide {
+    /// The finish to hand the sink for a pass that ended on the engine's `DONE`/`BDONE`.
+    /// The engine's `cancel` word alone never decides a client cancel: in Python
+    /// (`serve/service.py`) `drained = True` is set in the `for ... else:` of the token
+    /// loop (L415-416, the generator ran to the engine's DONE, whatever its finish word),
+    /// `finish` starts as `"length"` (L88) and is `"cancel"` only when `cancel.is_set()`
+    /// (L569-570, the CLIENT's cancel event). A `Cancel` word after a DELIVERED soft stop
+    /// (`STOP_SOON`) with no hard stop, no client cancel and no consumer leaving is that
+    /// drained pass, so it reads as Python's default `Length` - the sink then wraps the
+    /// thinking and runs the next pass instead of ending the reply as cancelled. Every
+    /// other case keeps the engine's word.
+    fn pass_engine_finish(&self, engine_finish: FinishReason) -> FinishReason {
+        if engine_finish == FinishReason::Cancel
+            && self.stops.soft
+            && self.stop_delivered & STOP_SOON != 0
+            && !self.stops.hard
+            && !self.producer.cancelled()
+            && !self.producer.state().consumer_left()
+        {
+            FinishReason::Length
+        } else {
+            engine_finish
+        }
+    }
+
     /// A pass ended with the engine's own `DONE`/`BDONE` (`LE1b` r1b, Python S2105-2128 +
     /// S2236-2270): the figures join the tally, then the sink decides. `Some` words run another
     /// GEN on the same sink and stream - this is Python's `gen.close()` (S2105-2112): the pass
@@ -197,7 +221,7 @@ impl RequestSide {
         }
         self.pass_tokens = 0;
         self.win_run = (0, 0);
-        self.pass_end(engine_finish, draining);
+        self.pass_end(self.pass_engine_finish(engine_finish), draining);
     }
 
     /// The pass end's own answer (C1a round 3b run 2a): the sink's [`TokenSink::pass_step`]
