@@ -511,8 +511,8 @@ step_owners() {
 # broken tool test) could merge unnoticed. Diff-gated like `mutants`: the step
 # runs only when a path under tools/ changed - committed, in the working tree
 # or untracked - against the merge base with the base ref. The base is
-# $PYTOOLS_BASE when that is set, else the first of origin/phase1, phase1 and
-# main that `git rev-parse --verify --quiet` resolves; when no base resolves at
+# $PYTOOLS_BASE when that is set, else the first of origin/main and main
+# that `git rev-parse --verify --quiet` resolves; when no base resolves at
 # all the tests still run, because a missing base must never hide them. Every
 # discovery must report at least one test: a directory that exists but runs
 # nothing is a failure, not a pass (an empty `tools/*/tests` would otherwise
@@ -524,7 +524,7 @@ step_pytools() {
   if [ -n "${PYTOOLS_BASE:-}" ]; then
     candidates=("$PYTOOLS_BASE")
   else
-    candidates=(origin/phase1 phase1 main)
+    candidates=(origin/main main)
   fi
   for ref in "${candidates[@]}"; do
     if git rev-parse --verify --quiet "$ref" >/dev/null 2>&1; then

@@ -4,7 +4,7 @@
 # usage: tools/precheck.sh [--base REF] [--plan]
 #
 # tools/precheck_map.py maps the diff against the merge base of REF (default
-# origin/phase1) and HEAD; the script then runs fmt, clippy, the selected
+# origin/main) and HEAD; the script then runs fmt, clippy, the selected
 # `cargo nextest run` and the doctests of the selected packages. Each step
 # logs to logs/precheck/<name>.log; all four run even after a failure; exit 1
 # if any failed. --plan prints the plan and runs nothing. Lanes wrap this in
@@ -13,7 +13,7 @@
 set -u
 usage() {
   echo "usage: tools/precheck.sh [--base REF] [--plan]"
-  echo "  --base REF  diff base ref (default origin/phase1); the actual base"
+  echo "  --base REF  diff base ref (default origin/main); the actual base"
   echo "              is git merge-base REF HEAD, falling back to REF itself"
   echo "  --plan      print the plan (mode/packages, filter) and run nothing"
   echo "Steps fmt, clippy, nextest, doctest each log to logs/precheck/<name>.log;"
@@ -32,7 +32,7 @@ require() {
   return 1
 }
 
-BASE_REF="origin/phase1"
+BASE_REF="origin/main"
 PLAN_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in

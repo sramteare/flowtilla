@@ -21,7 +21,7 @@ Rows (the brief's list, one method each):
   - a new crates/a/tests/data/x.json -> mode=full, packages=all;
   - Cargo.lock / tools/x changed -> mode=full;
   - no change -> exit 0 and "nothing changed";
-  - the default base: no --base in a repo with no origin/phase1 -> non-zero
+  - the default base: no --base in a repo with no origin/main -> non-zero
     exit naming the base it could not resolve (never an empty plan);
   - upstream drift: a commit on the base branch AFTER branching must not
     over-select - the diff from the merge base lists only the branch's own
@@ -286,7 +286,7 @@ class PlanRows(PrecheckShRepo):
         repo = self.build_repo()
         proc = self.run_script(repo, "--plan")
         self.assertNotEqual(proc.returncode, 0, msg=proc.stdout)
-        self.assertIn("origin/phase1", proc.stdout + proc.stderr)
+        self.assertIn("origin/main", proc.stdout + proc.stderr)
         self.assert_no_step_logs(repo)
 
     def test_upstream_drift_never_over_selects(self):
