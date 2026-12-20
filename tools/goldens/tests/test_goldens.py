@@ -537,5 +537,93 @@ class RunnerTreeCheckTest(unittest.TestCase):
         self.assertEqual(run.main(["--timeout", "0", "--list"]), 2)
 
 
+class VerifyManifestTest(unittest.TestCase):
+    def setUp(self):
+        self.work = SCRATCH / "verify-test"
+        shutil.rmtree(self.work, ignore_errors=True)
+        self.checkout = self.work / "checkout"
+        (self.checkout / "serve").mkdir(parents=True)
+        git("init", "-q", cwd=self.checkout)
+        (self.checkout / "serve" / "x.py").write_text(
+            "def f():\n    return 1\n\n\nclass C:\n    def m(self):\n        return 2\n")
+        git("add", ".", cwd=self.checkout)
+        git("commit", "-qm", "pinned", cwd=self.checkout)
+        self.pinned = git("rev-parse", "HEAD", cwd=self.checkout)
+        # Move HEAD: f/C disappear, so only the pinned commit has them.
+        (self.checkout / "serve" / "x.py").write_text("def h():\n    return 3\n")
+        git("add", ".", cwd=self.checkout)
+        git("commit", "-qm", "moved", cwd=self.checkout)
+        self.root = self.work / "root"
+        (self.root / "crates" / "foo" / "src").mkdir(parents=True)
+        (self.root / "crates" / "foo" / "src" / "lib.rs").write_text("")
+        self.pin = self.work / "pin.toml"
+        self.pin.write_text(
+            '[refs]\n"testref" = "' + self.pinned + '"\n\n'
+            '[goldens.good_fixtures]\nref = "testref"\noutputs = []\nargs = []\nfamily = "test"\n'
+            'python = ["serve/x.py::f", "serve/x.py::C", "serve/x.py::C.m"]\n'
+            'rust = ["crates/foo/src/lib.rs"]\n\n'
+            '[goldens.no_checkout_fixtures]\nref = "otherref"\noutputs = []\nargs = []\nfamily = "test"\n'
+            'python = ["serve/x.py::nope"]\n')
+
+    def _data(self, stem="good_fixtures", **entry):
+        base = {"ref": "testref", "outputs": [], "args": [], "family": "test"}
+        base.update(entry)
+        return {"refs": {"testref": self.pinned}, "goldens": {stem: base}}
+
+    def _verify(self, data, dirs=None):
+        return dict(run.verify_manifest(data, dirs or {"testref": str(self.checkout)}, self.root))
+
+    def test_good_specs_ok_against_pinned_commit(self):
+        result = self._verify(self._data(python=["serve/x.py::f", "serve/x.py::C", "serve/x.py::C.m"],
+                                         rust=["crates/foo/src/lib.rs"]))
+        self.assertEqual(result, {"good_fixtures": []})
+
+    def test_missing_name_is_bad(self):
+        result = self._verify(self._data(python=["serve/x.py::missing"]))
+        self.assertTrue(result["good_fixtures"])
+        self.assertIn("missing", result["good_fixtures"][0])
+
+    def test_missing_file_is_bad(self):
+        result = self._verify(self._data(python=["serve/nope.py::f"]))
+        self.assertTrue(result["good_fixtures"])
+        self.assertIn("serve/nope.py::f", result["good_fixtures"][0])
+
+    def test_method_not_in_class_is_bad(self):
+        for spec in ("serve/x.py::C.nope", "serve/x.py::f.m", "serve/x.py::Nope.m"):
+            with self.subTest(spec=spec):
+                result = self._verify(self._data(python=[spec]))
+                self.assertTrue(result["good_fixtures"], spec)
+
+    def test_missing_rust_path_is_bad(self):
+        result = self._verify(self._data(rust=["crates/foo/src/nope.rs"]))
+        self.assertTrue(result["good_fixtures"])
+        self.assertIn("crates/foo/src/nope.rs", result["good_fixtures"][0])
+
+    def test_entry_without_basalt_dir_is_skipped(self):
+        data = {"refs": {"testref": self.pinned, "otherref": self.pinned},
+                "goldens": {"x_fixtures": {"ref": "otherref", "python": ["serve/x.py::nope"]}}}
+        self.assertEqual(run.verify_manifest(data, {"testref": str(self.checkout)}, self.root), [])
+
+    def test_cli_prints_ok_and_bad_with_exit_codes(self):
+        proc = subprocess.run(
+            [sys.executable, str(RUN_PY), "--pin-file", str(self.pin),
+             "--root", str(self.root), "--verify-manifest",
+             "--basalt-dir", f"testref={self.checkout}"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("OK good_fixtures", proc.stdout)
+        self.assertNotIn("no_checkout_fixtures", proc.stdout)
+        self.pin.write_text(self.pin.read_text().replace(
+            'python = ["serve/x.py::f", "serve/x.py::C", "serve/x.py::C.m"]',
+            'python = ["serve/x.py::missing"]'))
+        proc = subprocess.run(
+            [sys.executable, str(RUN_PY), "--pin-file", str(self.pin),
+             "--root", str(self.root), "--verify-manifest",
+             "--basalt-dir", f"testref={self.checkout}"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("BAD good_fixtures:", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
