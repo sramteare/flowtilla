@@ -245,7 +245,7 @@ fn a_zero_default_reasoning_budget_is_no_budget() {
 /// `marked_controls`; the base class's empty tuple,
 /// `serve/models/__init__.py 35`, makes `Service.marks` empty,
 /// `serve/service.py 136-147`), and the Qwen close texts
-/// (`DialectTexts::of`, `serve/models/qwen.py 13-14`). The pre check is
+/// (`DialectTexts::of`, `serve/models/qwen.py::Qwen` (13-14)). The pre check is
 /// the dialect's call now (`PK2`): a qwen4 `pre` builds here too.
 #[test]
 fn the_qwen_kit_carries_the_qwen_stop_texts_and_no_marks() {

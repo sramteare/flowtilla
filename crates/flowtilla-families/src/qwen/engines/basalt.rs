@@ -45,7 +45,7 @@ impl Renderer for QwenRenderer {
 
 /// The `Jinja` arm of the render's template match (the parent's
 /// [`render_text`](flowtilla_engine::basalt::render::render_text)): the marking path over the
-/// template (basalt @ 0db0a4faa, `serve/service.py` 1373-1381), with the
+/// template (basalt @ 0db0a4faa, `serve/service.py::Service.render_text` (1373-1381)), with the
 /// request's preserve as the template's `preserve_thinking`.
 ///
 /// # Errors
@@ -85,7 +85,7 @@ pub fn render(
     }
     // Qwen3.8 step 1c: the Jinja render marks the literal tags before
     // the template and restores them after (basalt @ 0db0a4faa,
-    // serve/service.py 1373-1381); the Qwen4 arm above never marks.
+    // `serve/service.py::Service.render_text` (1373-1381)); the Qwen4 arm above never marks.
     let (render_messages, render_tools, changed) = match messages {
         Value::Array(msgs) => {
             let (marked, marked_tools, changed) =
