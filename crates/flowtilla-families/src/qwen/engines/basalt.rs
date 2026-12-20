@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, HashMap};
 
 use flowtilla_engine::basalt::render::{RenderModel, RenderTemplate};
-use flowtilla_engine::family::{KitError, KitSettings};
+use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
 use flowtilla_engine::shaping::{DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::literals::control_literals;
 use flowtilla_models::parse::OutputParser;
 use flowtilla_models::qwen4_dialect::EffortInput;
-use serde_json::Map;
+use serde_json::{Map, Value};
 
 use crate::kit::{stop_ids_of, tokenizer_of};
 
@@ -19,7 +19,7 @@ use crate::kit::{stop_ids_of, tokenizer_of};
 /// `stop_ids` property (`serve/service.py 156-161`). This is a second copy of
 /// the Qwen4 kit's `STOP_TEXTS`: the two families are separate directories,
 /// and Python has a `stop_texts` attribute on each dialect.
-pub use flowtilla_models::qwen_dialect::STOP_TEXTS;
+pub use super::super::STOP_TEXTS;
 
 /// Build the plain Qwen shaping kit of one configured model from its pack's
 /// tokenizer sections: the `ShapeModel<Bpe, OutputParser>` the Qwen dialect
@@ -135,4 +135,60 @@ pub fn render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderMo
         // is today's answer.
         caps: Map::new(),
     })
+}
+
+/// The Qwen family, as a [`Family`].
+pub struct Qwen;
+
+/// The Qwen family entry in the registry.
+pub static QWEN: Qwen = Qwen;
+
+impl Family for Qwen {
+    type Parser = OutputParser;
+
+    fn spec(&self) -> &'static DialectSpec {
+        &super::super::SPEC
+    }
+
+    fn claims(&self, arch: Option<&str>, _template: Option<&str>, _protocol: Option<&str>) -> Claim {
+        match arch {
+            None | Some("qwen4exp" | "qwen35" | "qwen35moe") => Claim::QwenFallback,
+            Some(_) => Claim::No,
+        }
+    }
+
+    fn parser(thinking: bool, tools: Option<&Value>, stream_tools: bool) -> Self::Parser {
+        OutputParser::new(thinking, tools, stream_tools)
+    }
+
+    fn shape_model(
+        &self,
+        sections: &BTreeMap<String, Vec<u8>>,
+        settings: KitSettings,
+    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
+        shape_model(sections, settings)
+    }
+
+    fn render_model(&self, tok: &'static Bpe, sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
+        let template = sections
+            .get("chat_template.jinja")
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())?;
+        render_model(tok, template)
+    }
+
+    fn effort_level(level: &str) -> Result<String, String> {
+        effort(level)
+    }
+
+    fn forced_opening(name: Option<&str>) -> String {
+        flowtilla_models::qwen_dialect::forced_opening(name)
+    }
+
+    fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
+        flowtilla_models::qwen_dialect::literal_tags(controls)
+    }
+
+    fn video_text(times: &[f64], rows: usize) -> String {
+        flowtilla_models::qwen_dialect::video_text(times, rows)
+    }
 }

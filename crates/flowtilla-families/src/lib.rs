@@ -8,3 +8,4 @@ pub mod kit;
 pub mod museglimmer;
 pub mod qwen;
 pub mod qwen4;
+pub mod registry;

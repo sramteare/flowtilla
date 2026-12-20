@@ -1,22 +1,15 @@
 use std::collections::{BTreeMap, HashMap};
 
-use flowtilla_engine::family::{KitError, KitSettings};
+use flowtilla_engine::basalt::render::RenderModel;
+use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::gemma4_dialect::Gemma4Parser;
+use serde_json::Value;
 
 use crate::kit::{stop_ids_of, tokenizer_of};
 
-/// The `Gemma4` dialect's stop texts (`basalt @ 0db0a4faa,
-/// serve/models/gemma4.py` 390: `stop_texts = (END_TURN, EOS, RESPONSE)` - the
-/// turn's end, the end of text and the wait for the calls' results;
-/// `gemma4_dialect::STOP_TEXTS`), encoded `parse_special=True` into ids the
-/// same way.
-pub const GEMMA4_STOP_TEXTS: [&str; 3] = [
-    flowtilla_models::gemma4_dialect::END_TURN,
-    flowtilla_models::gemma4_dialect::EOS,
-    flowtilla_models::gemma4_dialect::RESPONSE,
-];
+pub use super::super::GEMMA4_STOP_TEXTS;
 
 /// Build the Gemma 4 shaping kit of one configured model from its pack's
 /// tokenizer sections: the `ShapeModel<Bpe, Gemma4Parser>` the `Gemma4`
@@ -77,4 +70,61 @@ pub fn shape_model(
         reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
         answer_room: settings.answer_room,
     })
+}
+
+/// The Gemma 4 family, as a [`Family`].
+pub struct Gemma4;
+
+/// The Gemma 4 family entry in the registry.
+pub static GEMMA4: Gemma4 = Gemma4;
+
+impl Family for Gemma4 {
+    type Parser = Gemma4Parser;
+
+    fn spec(&self) -> &'static DialectSpec {
+        &super::super::SPEC
+    }
+
+    fn claims(&self, arch: Option<&str>, _template: Option<&str>, _protocol: Option<&str>) -> Claim {
+        if arch == Some("gemma4") {
+            Claim::Named
+        } else {
+            Claim::No
+        }
+    }
+
+    fn parser(thinking: bool, tools: Option<&Value>, stream_tools: bool) -> Self::Parser {
+        Gemma4Parser::new(thinking, tools, stream_tools)
+    }
+
+    fn shape_model(
+        &self,
+        sections: &BTreeMap<String, Vec<u8>>,
+        settings: KitSettings,
+    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
+        shape_model(sections, settings)
+    }
+
+    fn render_model(&self, tok: &'static Bpe, sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
+        let template = sections
+            .get("chat_template.jinja")
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())?;
+        flowtilla_engine::basalt::render::gemma4::render_model(tok, template)
+    }
+
+    fn effort_level(level: &str) -> Result<String, String> {
+        flowtilla_engine::basalt::render::gemma4::effort_level(level)
+    }
+
+    fn forced_opening(name: Option<&str>) -> String {
+        flowtilla_models::gemma4_dialect::forced_opening(name)
+    }
+
+    fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
+        flowtilla_models::gemma4_dialect::literal_tags(controls)
+    }
+
+    fn video_text(_times: &[f64], _rows: usize) -> String {
+        String::new()
+    }
 }

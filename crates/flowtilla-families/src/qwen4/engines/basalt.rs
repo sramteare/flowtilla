@@ -1,28 +1,20 @@
 use std::collections::{BTreeMap, HashMap};
 
+use flowtilla_engine::basalt::pack::is_qwen4_template;
 use flowtilla_engine::basalt::render::{qwen4_effort_hook, RenderModel, RenderTemplate};
-use flowtilla_engine::family::{KitError, KitSettings};
+use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
 use flowtilla_engine::shaping::{DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::parse::CALL_START;
 use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
 use flowtilla_models::qwen4_encoding::EncodeOptions;
-use serde_json::Map;
+use serde_json::{Map, Value};
 
 use crate::kit::{stop_ids_of, tokenizer_of};
 
-/// The tags the reply parser reads by id, in Python's `MARKED` order
-/// (`basalt @ 0db0a4faa, serve/models/qwen4.py 18`); `Service.marks` encodes
-/// each one and refuses a pack that has no control token for it
-/// (`serve/service.py 136-147`).
-pub const MARKED_TAGS: [&str; 4] = ["<think>", "</think>", "<tool_call>", "</tool_call>"];
+pub use super::super::MARKED_TAGS;
 
-/// The dialect's stop texts both ported Qwen dialects spell: `stop_texts =
-/// (IM_END, "<|endoftext|>")` (`basalt @ 0db0a4faa, serve/models/qwen4.py
-/// 12` and `serve/models/qwen.py 12`, `IM_END = "<|im_end|>"` being
-/// `serve/util/text.py 7`), encoded `parse_special=True` into ids by the
-/// `stop_ids` property (`serve/service.py 156-161`).
-pub use flowtilla_models::qwen_dialect::STOP_TEXTS;
+pub use super::super::STOP_TEXTS;
 
 /// Build the qwen4 shaping kit of one configured model from its pack's
 /// tokenizer sections: the `ShapeModel<Bpe, Qwen4Parser>` to hand to
@@ -150,5 +142,63 @@ pub fn render_model(tok: &'static Bpe) -> RenderModel {
         // the empty map is today's answer, and the facts table carries no
         // entry for it.
         caps: Map::new(),
+    }
+}
+
+/// The Qwen4 family, as a [`Family`].
+pub struct Qwen4;
+
+/// The Qwen4 family entry in the registry.
+pub static QWEN4: Qwen4 = Qwen4;
+
+impl Family for Qwen4 {
+    type Parser = Qwen4Parser;
+
+    fn spec(&self) -> &'static DialectSpec {
+        &super::super::SPEC
+    }
+
+    fn claims(&self, arch: Option<&str>, template: Option<&str>, protocol: Option<&str>) -> Claim {
+        match arch {
+            None | Some("qwen4exp" | "qwen35" | "qwen35moe") => {}
+            Some(_) => return Claim::No,
+        }
+        if protocol == Some("qwen4") || template.is_some_and(is_qwen4_template) {
+            Claim::Qwen4
+        } else {
+            Claim::No
+        }
+    }
+
+    fn parser(thinking: bool, tools: Option<&Value>, stream_tools: bool) -> Self::Parser {
+        Qwen4Parser::new(thinking, tools, stream_tools)
+    }
+
+    fn shape_model(
+        &self,
+        sections: &BTreeMap<String, Vec<u8>>,
+        settings: KitSettings,
+    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
+        shape_model(sections, settings)
+    }
+
+    fn render_model(&self, tok: &'static Bpe, _sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
+        Some(render_model(tok))
+    }
+
+    fn effort_level(level: &str) -> Result<String, String> {
+        qwen4_effort_hook(level)
+    }
+
+    fn forced_opening(name: Option<&str>) -> String {
+        forced_opening(name)
+    }
+
+    fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
+        flowtilla_models::qwen_dialect::literal_tags(controls)
+    }
+
+    fn video_text(times: &[f64], rows: usize) -> String {
+        flowtilla_models::qwen4_dialect::video_text(times, rows)
     }
 }

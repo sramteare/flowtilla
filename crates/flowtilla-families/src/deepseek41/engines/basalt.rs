@@ -1,17 +1,15 @@
 use std::collections::{BTreeMap, HashMap};
 
-use flowtilla_engine::family::{KitError, KitSettings};
+use flowtilla_engine::basalt::render::RenderModel;
+use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::deepseek41_dialect::DeepseekParser;
+use serde_json::Value;
 
 use crate::kit::{stop_ids_of, tokenizer_of};
 
-/// The `DeepSeek41` dialect's stop texts (`basalt @ 0db0a4faa,
-/// serve/models/deepseek41.py` 256: `stop_texts = (EOS,)`, the encoder's
-/// `<｜end▁of▁sentence｜>`; MF2's `deepseek41_dialect::STOP_TEXTS`), encoded
-/// `parse_special=True` into ids the same way.
-pub const DEEPSEEK41_STOP_TEXTS: [&str; 1] = [flowtilla_models::deepseek41_dialect::EOS];
+pub use super::super::DEEPSEEK41_STOP_TEXTS;
 
 /// Build the DeepSeek-V4.1 shaping kit of one configured model from its
 /// pack's tokenizer sections: the `ShapeModel<Bpe, DeepseekParser>` the
@@ -70,4 +68,58 @@ pub fn shape_model(
         reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
         answer_room: settings.answer_room,
     })
+}
+
+/// The `DeepSeek41` family, as a [`Family`].
+pub struct DeepSeek41;
+
+/// The `DeepSeek41` family entry in the registry.
+pub static DEEPSEEK41: DeepSeek41 = DeepSeek41;
+
+impl Family for DeepSeek41 {
+    type Parser = DeepseekParser;
+
+    fn spec(&self) -> &'static DialectSpec {
+        &super::super::SPEC
+    }
+
+    fn claims(&self, arch: Option<&str>, _template: Option<&str>, _protocol: Option<&str>) -> Claim {
+        if arch == Some("deepseek41") {
+            Claim::Named
+        } else {
+            Claim::No
+        }
+    }
+
+    fn parser(thinking: bool, tools: Option<&Value>, stream_tools: bool) -> Self::Parser {
+        DeepseekParser::new(thinking, tools, stream_tools)
+    }
+
+    fn shape_model(
+        &self,
+        sections: &BTreeMap<String, Vec<u8>>,
+        settings: KitSettings,
+    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
+        shape_model(sections, settings)
+    }
+
+    fn render_model(&self, tok: &'static Bpe, _sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
+        Some(flowtilla_engine::basalt::render::deepseek41::render_model(tok))
+    }
+
+    fn effort_level(level: &str) -> Result<String, String> {
+        flowtilla_engine::basalt::render::deepseek41::effort_level(level)
+    }
+
+    fn forced_opening(name: Option<&str>) -> String {
+        flowtilla_models::deepseek41_dialect::forced_opening(name)
+    }
+
+    fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
+        flowtilla_models::deepseek41_dialect::literal_tags(controls)
+    }
+
+    fn video_text(_times: &[f64], _rows: usize) -> String {
+        String::new()
+    }
 }

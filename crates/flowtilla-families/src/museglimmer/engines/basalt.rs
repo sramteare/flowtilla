@@ -1,21 +1,15 @@
 use std::collections::{BTreeMap, HashMap};
 
-use flowtilla_engine::family::{KitError, KitSettings};
+use flowtilla_engine::basalt::render::RenderModel;
+use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::museglimmer_dialect::GlimmerParser;
+use serde_json::Value;
 
 use crate::kit::{stop_ids_of, tokenizer_of};
 
-/// The `MuseGlimmer` dialect's stop texts (`basalt @ v0.10.0,
-/// serve/models/museglimmer.py` 239: `stop_texts = (EOT, END_TEXT)`, the
-/// `museglimmer_dialect::EOT` `<|eot|>` and `museglimmer_dialect::END_TEXT`
-/// `<|end_of_text|>`), encoded `parse_special=True` into ids the same way -
-/// in that order, `EOT` first.
-pub const MUSEGLIMMER_STOP_TEXTS: [&str; 2] = [
-    flowtilla_models::museglimmer_dialect::EOT,
-    flowtilla_models::museglimmer_dialect::END_TEXT,
-];
+pub use super::super::MUSEGLIMMER_STOP_TEXTS;
 
 /// Build the Muse Glimmer shaping kit of one configured model from its
 /// pack's tokenizer sections: the `ShapeModel<Bpe, GlimmerParser>` the
@@ -73,4 +67,61 @@ pub fn shape_model(
         reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
         answer_room: settings.answer_room,
     })
+}
+
+/// The Muse Glimmer family, as a [`Family`].
+pub struct MuseGlimmer;
+
+/// The Muse Glimmer family entry in the registry.
+pub static MUSEGLIMMER: MuseGlimmer = MuseGlimmer;
+
+impl Family for MuseGlimmer {
+    type Parser = GlimmerParser;
+
+    fn spec(&self) -> &'static DialectSpec {
+        &super::super::SPEC
+    }
+
+    fn claims(&self, arch: Option<&str>, _template: Option<&str>, _protocol: Option<&str>) -> Claim {
+        if arch == Some("museglimmer") {
+            Claim::Named
+        } else {
+            Claim::No
+        }
+    }
+
+    fn parser(thinking: bool, tools: Option<&Value>, stream_tools: bool) -> Self::Parser {
+        GlimmerParser::new(thinking, tools, stream_tools)
+    }
+
+    fn shape_model(
+        &self,
+        sections: &BTreeMap<String, Vec<u8>>,
+        settings: KitSettings,
+    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
+        shape_model(sections, settings)
+    }
+
+    fn render_model(&self, tok: &'static Bpe, sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
+        let template = sections
+            .get("chat_template.jinja")
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())?;
+        flowtilla_engine::basalt::render::museglimmer::render_model(tok, template)
+    }
+
+    fn effort_level(level: &str) -> Result<String, String> {
+        flowtilla_engine::basalt::render::museglimmer::effort_hook(level)
+    }
+
+    fn forced_opening(name: Option<&str>) -> String {
+        flowtilla_models::museglimmer_dialect::forced_opening(name)
+    }
+
+    fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
+        flowtilla_models::museglimmer_dialect::literal_tags(controls)
+    }
+
+    fn video_text(times: &[f64], rows: usize) -> String {
+        flowtilla_models::museglimmer_dialect::video_text(times, rows)
+    }
 }

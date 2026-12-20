@@ -31,7 +31,7 @@ mod file;
 mod index;
 mod layout;
 
-pub use dialect::{dialect_for, DialectKind};
+pub use dialect::{dialect_for, is_qwen4_template, py_repr, DialectKind};
 pub use errors::{PackError, Section};
 pub use file::{cache_dir, pack_info, with_conversation_dir, Pack, PackInfo};
 
