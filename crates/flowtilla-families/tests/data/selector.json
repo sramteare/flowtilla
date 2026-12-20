@@ -1,0 +1,219 @@
+[
+ {
+  "arch": "deepseek41",
+  "expected": {
+   "ok": "deepseek41"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "gemma4",
+  "expected": {
+   "ok": "gemma4"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "ernie55",
+  "expected": {
+   "error": "not_ported"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "glm5next",
+  "expected": {
+   "error": "not_ported"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "glm5-next",
+  "expected": {
+   "error": "not_ported"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "hy4flash",
+  "expected": {
+   "error": "not_ported"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "hy_v4_flash",
+  "expected": {
+   "error": "not_ported"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "mistral5",
+  "expected": {
+   "error": "not_ported"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "museglimmer",
+  "expected": {
+   "ok": "museglimmer"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "inkling2",
+  "expected": {
+   "error": "not_ported"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "qwen4exp",
+  "expected": {
+   "ok": "qwen"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "qwen35",
+  "expected": {
+   "ok": "qwen"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "qwen35moe",
+  "expected": {
+   "ok": "qwen"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": null,
+  "expected": {
+   "ok": "qwen"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "nope",
+  "expected": {
+   "error": "no_dialect",
+   "message": "no dialect for architecture 'nope'"
+  },
+  "protocol": null,
+  "template": null
+ },
+ {
+  "arch": "qwen4exp",
+  "expected": {
+   "ok": "qwen4"
+  },
+  "protocol": "qwen4",
+  "template": null
+ },
+ {
+  "arch": "qwen4exp",
+  "expected": {
+   "ok": "qwen4"
+  },
+  "protocol": null,
+  "template": "{% if enable_thinking %}reasoning{% else %}<think></think>{% endif %}"
+ },
+ {
+  "arch": "qwen4exp",
+  "expected": {
+   "ok": "qwen"
+  },
+  "protocol": null,
+  "template": "{% if enable_thinking %}reasoning{% else %}<think>\n</think>{% endif %}"
+ },
+ {
+  "arch": "qwen35",
+  "expected": {
+   "ok": "qwen4"
+  },
+  "protocol": "qwen4",
+  "template": null
+ },
+ {
+  "arch": "qwen35",
+  "expected": {
+   "ok": "qwen4"
+  },
+  "protocol": null,
+  "template": "{% if enable_thinking %}reasoning{% else %}<think></think>{% endif %}"
+ },
+ {
+  "arch": "qwen35",
+  "expected": {
+   "ok": "qwen"
+  },
+  "protocol": null,
+  "template": "{% if enable_thinking %}reasoning{% else %}<think>\n</think>{% endif %}"
+ },
+ {
+  "arch": "qwen35moe",
+  "expected": {
+   "ok": "qwen4"
+  },
+  "protocol": "qwen4",
+  "template": null
+ },
+ {
+  "arch": "qwen35moe",
+  "expected": {
+   "ok": "qwen4"
+  },
+  "protocol": null,
+  "template": "{% if enable_thinking %}reasoning{% else %}<think></think>{% endif %}"
+ },
+ {
+  "arch": "qwen35moe",
+  "expected": {
+   "ok": "qwen"
+  },
+  "protocol": null,
+  "template": "{% if enable_thinking %}reasoning{% else %}<think>\n</think>{% endif %}"
+ },
+ {
+  "arch": null,
+  "expected": {
+   "ok": "qwen4"
+  },
+  "protocol": "qwen4",
+  "template": null
+ },
+ {
+  "arch": null,
+  "expected": {
+   "ok": "qwen4"
+  },
+  "protocol": null,
+  "template": "{% if enable_thinking %}reasoning{% else %}<think></think>{% endif %}"
+ },
+ {
+  "arch": null,
+  "expected": {
+   "ok": "qwen"
+  },
+  "protocol": null,
+  "template": "{% if enable_thinking %}reasoning{% else %}<think>\n</think>{% endif %}"
+ }
+]

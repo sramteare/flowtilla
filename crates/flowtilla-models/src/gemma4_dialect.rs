@@ -19,12 +19,12 @@
 
 use serde_json::{Map, Value};
 
+use crate::dialect_base::Caps;
 use crate::dialect_shared::hold_back;
 use crate::parse::{
     py_is_space, py_json_dumps_compact, py_json_dumps_text, py_strip, Event, EventKind, ParserState, ToolCall,
 };
 use crate::qwen4_dialect::EffortInput;
-use crate::qwen_dialect::Caps;
 
 // ---------------------------------------------------------------- class attributes
 
@@ -140,7 +140,7 @@ pub const FORCED_CALL_ENDS_REPLY: bool = false;
 pub const NOTHINK_LEAD: &str = "";
 
 /// Python `Gemma4.caps` (gemma4.py:398-399) as the [`Caps`] of
-/// [`crate::qwen_dialect`]: tools with several calls per turn, a thinking
+/// [`crate::dialect_base`]: tools with several calls per turn, a thinking
 /// switch with no levels (so no effort), a system role and
 /// `preserve_thinking`.
 pub const CAPS: Caps = Caps {
@@ -153,21 +153,14 @@ pub const CAPS: Caps = Caps {
 
 // ---------------------------------------------------------------- pure functions
 
-/// Python `Gemma4.effort_level` (gemma4.py:401-404): the frontend's level as
-/// the model takes it - every level thinks, `none` is the thinking switch's, so
-/// the string reaches the template unchanged; an `int` is the dialect's
-/// `ValueError`.
+/// Python `Gemma4.effort_level` (gemma4.py:401-404): every string level reaches the template unchanged; non-string levels go through [`crate::dialect_base::effort_not_text`].
 ///
 /// # Errors
 ///
-/// Python's `ValueError` message for an int:
-/// `f"unknown reasoning effort {level!r}: use none, low, medium, high or max"`,
-/// whose `{level!r}` of an int is its decimal.
+/// Non-string levels: [`crate::dialect_base::effort_not_text`].
 pub fn effort_level(level: &EffortInput) -> Result<String, String> {
     match level {
-        EffortInput::Int(n) => Err(format!(
-            "unknown reasoning effort {n}: use none, low, medium, high or max"
-        )),
+        EffortInput::Null | EffortInput::Int(_) => crate::dialect_base::effort_not_text(level),
         EffortInput::Str(s) => Ok(s.clone()),
     }
 }
@@ -175,7 +168,7 @@ pub fn effort_level(level: &EffortInput) -> Result<String, String> {
 /// Python `Gemma4.template_kwargs` (gemma4.py:407-414): the frontend's template
 /// kwargs as the model's template takes them - the base class's rename of
 /// `preserve_reasoning` to `preserve_thinking`
-/// ([`crate::qwen_dialect::template_kwargs`]), then the template's thinking
+/// ([`crate::dialect_base::template_kwargs`]), then the template's thinking
 /// switch: `reasoning_effort` is dropped (the template has no levels),
 /// `enable_thinking` is set to `true` unless the kwargs already name it (the
 /// template's own default is off), and `bos_token` is [`BOS`], which opens the
@@ -186,7 +179,7 @@ pub fn effort_level(level: &EffortInput) -> Result<String, String> {
 /// the render arm of the Basalt adapter spells the same kwargs.
 #[must_use]
 pub fn template_kwargs(kwargs: &Map<String, Value>) -> Map<String, Value> {
-    let mut out = crate::qwen_dialect::template_kwargs(kwargs);
+    let mut out = crate::dialect_base::template_kwargs(kwargs);
     out.shift_remove("reasoning_effort");
     out.entry("enable_thinking".to_string()).or_insert(Value::Bool(true));
     out.insert("bos_token".to_string(), Value::String(BOS.to_string()));
@@ -205,7 +198,7 @@ pub fn forced_opening(name: Option<&str>) -> String {
 }
 
 /// Python `Gemma4.literal_tags` (gemma4.py:422-425): the frontend's literal
-/// tags ([`crate::qwen_dialect::literal_tags`]) plus the dialect's own tokens
+/// tags ([`crate::dialect_base::literal_tags`]) plus the dialect's own tokens
 /// mapped to `chr(MARK0 + k)` over [`OWN_TOKENS`]' order, every tag sorted
 /// longest-first by code-point count (Python's stable `sorted`). The dict
 /// merge gives a control that IS one of the dialect's own tokens its [`MARK0`]
@@ -213,7 +206,7 @@ pub fn forced_opening(name: Option<&str>) -> String {
 #[must_use]
 #[allow(clippy::cast_possible_truncation)] // [`OWN_TOKENS`] has 22 entries: the mark index never passes 21
 pub fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
-    let mut tags = crate::qwen_dialect::literal_tags(controls);
+    let mut tags = crate::dialect_base::literal_tags(controls);
     for (k, tok) in OWN_TOKENS.iter().enumerate() {
         let mark = char::from_u32(MARK0 + k as u32).unwrap_or(char::REPLACEMENT_CHARACTER);
         match tags.iter_mut().find(|(tag, _)| tag == tok) {
@@ -1303,6 +1296,11 @@ mod tests {
         assert_eq!(forced_opening(Some("f")), "<|tool_call>call:f{");
         assert_eq!(forced_opening(None), "<|tool_call>call:");
         assert_eq!(forced_opening(Some("")), "<|tool_call>call:");
+    }
+
+    #[test]
+    fn effort_level_null_is_empty_string() {
+        assert_eq!(effort_level(&EffortInput::Null), Ok(String::new()));
     }
 
     #[test]
