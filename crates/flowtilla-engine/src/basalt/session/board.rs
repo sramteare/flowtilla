@@ -133,17 +133,29 @@ impl SlotBoard {
         }
     }
 
-    /// The reply half of `_meet` (P1921-1938): `reply_fields` are the whitespace-separated words
-    /// of the `PMATCH <handle> <match>:<held> ...` line, one pair per slot. Per slot the match,
-    /// and the engine's count corrects `held` where the slot is idle.
+    /// The reply half of `_meet` (process_slots.py:316-338): `reply_fields` are the whitespace-separated
+    /// words of the `PMATCH <handle> <match>:<held>[:turn] ...` line, one entry per slot. Per slot the
+    /// match, and the engine's count corrects `held` where the slot is idle - the correction happens per
+    /// entry as it is read, so a later malformed entry leaves the earlier corrections in place, as
+    /// Python's loop leaves them. An entry ending `:turn` is a partial match that keeps the slot's
+    /// latest turn checkpoint: its position joins `turns` and the suffix comes off once
+    /// (`removesuffix`), as `_meet` does.
     ///
     /// # Errors
-    /// When a pair does not parse: the same `EngineError` text as Python, whose `{line}` is the
+    /// When an entry does not parse: the same `EngineError` text as Python, whose `{line}` is the
     /// fields rejoined with single spaces. A Python `int()` oddity (underscores, unicode digits)
     /// parses as Rust `i64` would not: such a reply is refused, never half-read.
-    pub fn apply_pmatch(&mut self, reply_fields: &[String], batch: usize) -> Result<Vec<i64>, String> {
+    pub fn apply_pmatch(&mut self, reply_fields: &[String], batch: usize) -> Result<(Vec<i64>, Vec<usize>), String> {
         let mut meet = vec![0i64; batch];
+        let mut turns = Vec::new();
         for (b, w) in reply_fields.iter().skip(2).take(batch).enumerate() {
+            let w = match w.strip_suffix(":turn") {
+                Some(rest) => {
+                    turns.push(b);
+                    rest
+                }
+                None => w.as_str(),
+            };
             let mut parts = w.split(':');
             let (Some(m), Some(h), None) = (parts.next(), parts.next(), parts.next()) else {
                 return Err(Self::not_understood(reply_fields));
@@ -158,7 +170,7 @@ impl SlotBoard {
                 }
             }
         }
-        Ok(meet)
+        Ok((meet, turns))
     }
 
     fn not_understood(reply_fields: &[String]) -> String {
@@ -170,15 +182,23 @@ impl SlotBoard {
 
     // ------------------------------------------------------ slot choice ----
 
-    /// `pick_slot` (P1946-1998), read-only: a free slot for a prompt of `size` tokens — one of
-    /// the session's own slots this prompt continues (the longest held prefix), else an unowned
-    /// slot (longest held prefix, else a shared head, else empty, then least recently used), then
-    /// the session's other own slot, and only then another session's. `None` when none is free.
+    /// `pick_slot` (process_slots.py:345-404), read-only: a free slot for a prompt of `size` tokens —
+    /// one of the session's own slots this prompt continues (the longest held prefix, or the slot's
+    /// latest turn when `turns` lists it and the session owns the slot), else an unowned slot
+    /// (longest held prefix, else a shared head, else empty, then least recently used), then the
+    /// session's other own slot, and only then another session's. `None` when none is free.
     /// With `pin_session` the session waits on its own slot instead of taking an unowned one.
     /// Python's `max`/`min` keep the FIRST maximal/minimal slot, so equal slots tie by
     /// `slot_order`.
     #[must_use]
-    pub fn pick_slot(&self, meet: &[i64], size: i64, session: Option<&str>, pin_session: bool) -> Option<usize> {
+    pub fn pick_slot(
+        &self,
+        meet: &[i64],
+        size: i64,
+        session: Option<&str>,
+        pin_session: bool,
+        turns: &[usize],
+    ) -> Option<usize> {
         if pin_session
             && session.is_some()
             && (0..self.batch).any(|b| self.busy[b] && self.owner[b].as_deref() == session)
@@ -195,9 +215,9 @@ impl SlotBoard {
             .filter(|&b| session.is_some() && self.owner[b].as_deref() == session)
             .collect();
         if !mine.is_empty() {
-            let top = self.best(&mine, meet, size);
+            let top = self.best(&mine, meet, size, session, turns);
             if pin_session
-                || self.held_prefix(meet, size, top) > 0
+                || self.held_prefix(meet, size, session, turns, top) > 0
                 || (self.slot_cancelled(top) && self.shared_head(meet, size, top) > 0)
                 || self.held[top] == 0
             {
@@ -206,9 +226,9 @@ impl SlotBoard {
         }
         let unowned: Vec<usize> = free.iter().copied().filter(|&b| self.owner[b].is_none()).collect();
         if !unowned.is_empty() {
-            return Some(self.best(&unowned, meet, size));
+            return Some(self.best(&unowned, meet, size, session, turns));
         }
-        Some(self.best(if mine.is_empty() { &free } else { &mine }, meet, size))
+        Some(self.best(if mine.is_empty() { &free } else { &mine }, meet, size, session, turns))
     }
 
     /// `claim_slot` (P2000-2007): bind `slot` to `session`, dropping whoever held it — one slot,
@@ -224,11 +244,15 @@ impl SlotBoard {
         }
     }
 
-    /// `held_prefix` (P1957-1961): all of what the slot holds, or nothing — a prompt sharing a
-    /// head with a longer idle conversation would cost that conversation its K/V.
-    fn held_prefix(&self, meet: &[i64], size: i64, b: usize) -> i64 {
+    /// `held_prefix` (process_slots.py:345-404, inside `pick_slot`): all of what the slot holds, or
+    /// nothing — a prompt sharing a head with a longer idle conversation would cost that
+    /// conversation its K/V.  The session's own slot whose latest turn `turns` lists keeps its match
+    /// even when the engine's count outgrows it (`own_turn`): a session may continue its own latest
+    /// turn checkpoint when the client omits the reply's thinking.
+    fn held_prefix(&self, meet: &[i64], size: i64, session: Option<&str>, turns: &[usize], b: usize) -> i64 {
         let m = meet.get(b).copied().unwrap_or(0);
-        if m > 0 && m < size && m >= self.held[b] {
+        let own_turn = turns.contains(&b) && session.is_some() && self.owner[b].as_deref() == session;
+        if m > 0 && m < size && (m >= self.held[b] || own_turn) {
             m
         } else {
             0
@@ -250,14 +274,15 @@ impl SlotBoard {
         self.cancelled.get(b).copied().unwrap_or(false)
     }
 
-    /// `best` (P1967-1975): the longest held prefix; failing that the best shared head
-    /// (`shared_head`, cancelled, least recently used); failing that the first slot holding
-    /// nothing, oldest use first. Ties keep the FIRST winner, as Python's `max`/`min` do.
-    fn best(&self, pool: &[usize], meet: &[i64], size: i64) -> usize {
+    /// `best` (process_slots.py:345-404, inside `pick_slot`): the longest held prefix; failing that
+    /// the best shared head (`shared_head`, cancelled, least recently used); failing that the first
+    /// slot holding nothing, oldest use first. Ties keep the FIRST winner, as Python's `max`/`min`
+    /// do.
+    fn best(&self, pool: &[usize], meet: &[i64], size: i64, session: Option<&str>, turns: &[usize]) -> usize {
         let top = first_max(pool, |a, b| {
-            self.held_prefix(meet, size, a) > self.held_prefix(meet, size, b)
+            self.held_prefix(meet, size, session, turns, a) > self.held_prefix(meet, size, session, turns, b)
         });
-        if self.held_prefix(meet, size, top) > 0 {
+        if self.held_prefix(meet, size, session, turns, top) > 0 {
             return top;
         }
         let head = first_max(pool, |a, b| {

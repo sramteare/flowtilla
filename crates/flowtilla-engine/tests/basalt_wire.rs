@@ -312,7 +312,7 @@ fn kinds_prompt_reads_batch_and_replies() {
         panic!("got {got:?}");
     }
     let got = parse("PMATCH 7 3:12 0:0");
-    if let Pmatch { handle, pairs } = got {
+    if let Pmatch { handle, pairs, .. } = got {
         assert_eq!(handle, 7);
         assert_eq!(pairs, Some(vec![(3, 12), (0, 0)]));
     } else {
@@ -377,17 +377,68 @@ fn kinds_prompt_reads_batch_and_replies() {
 fn pmatch_a_malformed_pair_refuses_the_whole_line() {
     // process.py:1925-1938 reads the pairs positionally, one per slot: skipping a malformed pair would shift
     // the later slots, so any bad pair refuses the whole line.
-    if let Pmatch { handle, pairs } = parse("PMATCH 7 3:4 x 5:6") {
+    if let Pmatch { handle, pairs, .. } = parse("PMATCH 7 3:4 x 5:6") {
         assert_eq!(handle, 7);
         assert_eq!(pairs, None);
     } else {
         panic!("not a PMATCH line");
     }
-    if let Pmatch { handle, pairs } = parse("PMATCH 7 3:4 5:6") {
+    if let Pmatch { handle, pairs, .. } = parse("PMATCH 7 3:4 5:6") {
         assert_eq!(handle, 7);
         assert_eq!(pairs, Some(vec![(3, 4), (5, 6)]));
     } else {
         panic!("not a PMATCH line");
+    }
+}
+
+#[test]
+fn pmatch_turn_positions_are_read_and_the_suffix_comes_off() {
+    // process_slots.py:326-330 (`_meet`): a `:turn` suffix comes off once, and its position is
+    // recorded before the rest must be exactly `int:int`.
+    if let Pmatch { handle, pairs, turns } = parse("PMATCH 7 3:4:turn 5:6") {
+        assert_eq!(handle, 7);
+        assert_eq!(pairs, Some(vec![(3, 4), (5, 6)]));
+        assert_eq!(turns, vec![0]);
+    } else {
+        panic!("not a PMATCH line");
+    }
+    // an old engine's line carries no `:turn`: the pairs read as before, no positions
+    if let Pmatch { pairs, turns, .. } = parse("PMATCH 7 3:4 5:6") {
+        assert_eq!(pairs, Some(vec![(3, 4), (5, 6)]));
+        assert_eq!(turns, Vec::<usize>::new());
+    } else {
+        panic!("not a PMATCH line");
+    }
+    // a mix: the positions of the `:turn` entries, in order
+    if let Pmatch { pairs, turns, .. } = parse("PMATCH 7 1:2:turn 3:4 5:6:turn") {
+        assert_eq!(pairs, Some(vec![(1, 2), (3, 4), (5, 6)]));
+        assert_eq!(turns, vec![0, 2]);
+    } else {
+        panic!("not a PMATCH line");
+    }
+}
+
+#[test]
+fn pmatch_a_malformed_turn_entry_refuses_the_whole_line() {
+    // the rest of a `:turn` entry must still be exactly `int:int`, and `:turn` comes off once:
+    // a malformed entry refuses the whole line - pairs None and the recorded turns empty.
+    for bad in [
+        "3:4:x",
+        "3:turn",
+        "3:4:turn:turn",
+        ":turn",
+        "3:4turn",
+        "3:4:TURN",
+        "3:4:5",
+    ] {
+        let line = format!("PMATCH 7 {bad} 5:6 0:0");
+        if let Pmatch { handle, pairs, turns } = parse(&line) {
+            assert_eq!(handle, 7, "{bad}");
+            assert_eq!(pairs, None, "{bad}: the pairs must be refused");
+            assert!(turns.is_empty(), "{bad}: the turns must be empty");
+        } else {
+            panic!("not a PMATCH line: {bad}");
+        }
     }
 }
 

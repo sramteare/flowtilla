@@ -20,7 +20,7 @@
 //! Every suspension of the Python generator is a state here: each `yield from
 //! self._take_control`, `_control` loop and `_hold_prompt` reply wait resumes on the [`Input`]
 //! Python would have been woken by.  Python's locals are the core's fields (`out`, `pending`,
-//! `left`, `extra`, `meet`, `epoch`, the handle, `holding`, `solo_slot`, `reserved`, `run0`,
+//! `left`, `extra`, `meet`, `turns`, `epoch`, the handle, `holding`, `solo_slot`, `reserved`, `run0`,
 //! `run_size`, `yields`, `yielded`, and `carry`/`first`/`last0`/`read_ms` through the
 //! [`Tally`]); run 5a's slot wait adds its locals `ticket`, `place`, the claimed `slot`
 //! (`admit_slot`) and the `attach` reply's routing [`AttachBack`].  Part B's rest (its generation,
@@ -67,6 +67,9 @@ pub struct BatchCore {
     pub(super) extra: Vec<i64>,
     /// `meet`: per slot, the prompt tokens its idle conversation covers (P1449).
     pub(super) meet: Vec<i64>,
+    /// `turns` (process_batch.py:59): the slots whose latest-turn match `meet` carries - a match of
+    /// the latest turn belongs to this prompt and epoch only; `note(slot)` does not touch it.
+    pub(super) turns: Vec<usize>,
     /// `epoch`: the slot epochs `meet` was read at; a moved epoch means "covers nothing" (P1449, P1470).
     pub(super) epoch: Vec<i64>,
     /// `held["handle"]` (P1430); meaningless until `held_ok`.
@@ -135,6 +138,7 @@ impl BatchCore {
             left: spec.max_new,
             extra: Vec::new(),
             meet: Vec::new(),
+            turns: Vec::new(),
             epoch: Vec::new(),
             handle: 0,
             held_ok: false,
