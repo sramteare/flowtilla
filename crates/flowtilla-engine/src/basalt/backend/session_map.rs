@@ -17,7 +17,15 @@ use crate::outcome::{EngineError, ENGINE_ERROR_KIND};
 /// The [`EngineFacts`] of one READY/INFO pair (process.py:108-113, 391-399); `silence_s` is
 /// the effective `ENGINE_SILENCE_S` (P74, `0.0` waits forever) the caller runs the cores
 /// under ([`SilenceBounds::engine_silence_s`](super::session_task::SilenceBounds)).
-pub(super) fn facts_of(ready: &Ready, can_stop: bool, silence_s: f64) -> EngineFacts {
+/// `profile` is the wire profile picked at READY: `pmatch_turn` comes from
+/// it here (never a hardcoded default — a V07 profile is strict, a V010
+/// profile accepts `:turn`), and `media_cache` comes from the INFO word.
+pub(super) fn facts_of(
+    ready: &Ready,
+    can_stop: bool,
+    silence_s: f64,
+    profile: &crate::basalt::wire_profile::WireProfile,
+) -> EngineFacts {
     let word = |key: &str| {
         ready
             .info
@@ -36,9 +44,10 @@ pub(super) fn facts_of(ready: &Ready, can_stop: bool, silence_s: f64) -> EngineF
             text_prompt: on("text_prompt"),
             solo_any_slot: on("solo_any_slot"),
             slot0_solo: on("slot0_solo"),
-            // The wire profile sets this in `Task::new`; `facts_of` alone
-            // has no profile, so it stays strict until then.
-            pmatch_turn: false,
+            // From the wire profile picked at READY (see the fn doc).
+            pmatch_turn: profile.pmatch_turn,
+            // An INFO fact, read off the READY/INFO pair like the others.
+            media_cache: on("media_cache"),
         },
         eos_ids: ready
             .info

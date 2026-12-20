@@ -66,9 +66,9 @@ pub struct BasaltBackend {
     /// EU2 step A: the model's `allow-unverified-engine` switch, off by
     /// default and set through
     /// [`with_allow_unverified_engine`](Self::with_allow_unverified_engine).
-    /// The READY handshake's version gate (against
-    /// [`crate::basalt::wire::VERIFIED_ENGINE_VERSION`]) lets a newer engine
-    /// start only when it is on.
+    /// The READY handshake's version gate (against the verified ranges in
+    /// [`crate::basalt::wire_profile::RANGES`]) lets an engine newer than
+    /// every range start only when it is on.
     pub(super) allow_unverified_engine: bool,
     /// The child's lifecycle state.
     pub(super) run: watch::Sender<RunState>,
@@ -148,7 +148,8 @@ pub struct BasaltBackend {
     /// restart: the figures belong to the model, not to one engine process.
     pub(super) not_understood: super::not_understood::Cell,
     /// The wire profile of the live engine process (EU2 PR2), picked at READY
-    /// and `None` until the first READY; read by [`Backend::engine_view`](crate::backend::Backend::engine_view).
+    /// and cleared (`None`) when a spawn starts, when the engine exits, and
+    /// when a start is refused; read by [`Backend::engine_view`](crate::backend::Backend::engine_view).
     pub(super) wire_profile: watch::Sender<Option<crate::basalt::wire_profile::WireProfile>>,
     /// TM9 (lane F, telemetry): the INFO words and the metrics counters of the live
     /// process (`metrics_agg.rs`) - the side task feeds the words after READY, the

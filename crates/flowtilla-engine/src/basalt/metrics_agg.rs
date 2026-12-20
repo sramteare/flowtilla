@@ -209,8 +209,8 @@ impl InfoWords {
     /// The version this spawn holds at READY - [`Self::engine_override`]'s answer: the
     /// `engine=` word's string when this spawn carried a truthy one, else the BUILD.json
     /// `version` seed, `None` where neither holds a usable string (no word, `Null`, or an
-    /// empty string). The version gate
-    /// ([`crate::basalt::wire::VERIFIED_ENGINE_VERSION`]) reads it once, at the end of
+    /// empty string). The version gate (the verified ranges in
+    /// [`crate::basalt::wire_profile::RANGES`]) reads it once, at the end of
     /// the handshake - where Python reads the version back (P437-439) - so the gate sees
     /// the INFO word's string as the engine gave it, and BUILD.json only where the word
     /// is absent.

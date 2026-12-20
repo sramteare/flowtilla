@@ -128,6 +128,9 @@ pub struct InfoFacts {
     /// The wire profile allows `PMATCH` entries ending `:turn` (V010 only):
     /// on a profile without it a `:turn` entry is malformed.
     pub pmatch_turn: bool,
+    /// INFO `media_cache=1`: the engine advertised a media cache. An INFO
+    /// fact, not a version fact — present on every profile.
+    pub media_cache: bool,
 }
 
 /// The INFO switches of slot handling (process.py:108-113).

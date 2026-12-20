@@ -78,11 +78,12 @@ pub(crate) enum HandshakeFail {
     NoContext { unparsed: Vec<String> },
     /// The READY pump died between its READY line and the pipe hand-back.
     NoPipe { unparsed: Vec<String> },
-    /// READY came, but the engine's version is newer than
-    /// [`wire::VERIFIED_ENGINE_VERSION`] and the model did not set
-    /// `allow-unverified-engine`: the start is refused with `message` - the gate's exact
-    /// words, naming both versions and the override - and the child ends as every other
-    /// failed start's child does ([`super::start_fail`]).
+    /// READY came, but the engine's version is newer than every verified
+    /// range (at or past the newest range's end) and the model did not set
+    /// `allow-unverified-engine`: the start is refused with `message` - the
+    /// gate's exact words, naming the reported version and the newest
+    /// verified range - and the child ends as every other failed start's
+    /// child does ([`super::start_fail`]).
     VersionGate {
         /// The refusal's exact text.
         message: String,
@@ -162,9 +163,10 @@ pub(crate) struct VersionGateInput<'a> {
 /// The handshake: pump thread out, READY facts back. Reads the control
 /// channel until `READY` within `ready_s` (the whole loop shares one
 /// deadline, like `ready_deadline` at process.py:378). At READY the wire
-/// profile pick weighs the engine's version against
-/// [`wire::VERIFIED_ENGINE_VERSION`]: a newer engine fails the start unless
-/// the model set `allow-unverified-engine`.
+/// profile pick weighs the engine's version against the verified ranges:
+/// a version in a range is accepted under that range's protocol, and a
+/// version newer than every range fails the start unless the model set
+/// `allow-unverified-engine`.
 #[allow(clippy::too_many_arguments)] // tools/lint-allows.toml: the handshake's eight distinct inputs
 pub(crate) async fn handshake(
     stdout: ChildStdout,
@@ -298,13 +300,9 @@ fn pick_profile(
     raw: Option<&str>,
     words: &InfoWords,
 ) -> Result<WireProfile, String> {
-    let Ok(profile) = wire_profile::select(parsed, words, allow_unverified) else {
-        let seen = raw.unwrap_or_default();
-        return Err(format!(
-            "engine {seen} is newer than {}, the newest version Flowtilla's wire reading is verified for; \
-             set allow-unverified-engine: true on model {model} to run it anyway",
-            verified_version_text()
-        ));
+    let profile = match wire_profile::select(parsed, words, allow_unverified) {
+        Ok(profile) => profile,
+        Err(refusal) => return Err(refusal.message(model)),
     };
     if profile.fallback {
         tracing::warn!(
@@ -314,21 +312,18 @@ fn pick_profile(
             profile.protocol
         );
     } else if profile.unverified {
-        let seen = raw.unwrap_or_default();
+        // The reported version parsed (an unverified profile only comes
+        // from one); the warning reuses the refusal's single clause.
+        let refusal = wire_profile::Refusal {
+            version: profile.version.unwrap_or_default(),
+        };
         tracing::warn!(
             model = %model,
-            "engine {seen} is newer than {}, the newest version Flowtilla's wire reading is verified for; \
-             allow-unverified-engine is set on model {model}, so the start goes on",
-            verified_version_text()
+            "{}; allow-unverified-engine is set on model {model}, so the start goes on",
+            refusal.newer_text()
         );
     }
     Ok(profile)
-}
-
-/// [`wire::VERIFIED_ENGINE_VERSION`] as the words say it: `0.10.0`.
-fn verified_version_text() -> String {
-    let (major, minor, patch) = wire::VERIFIED_ENGINE_VERSION;
-    format!("{major}.{minor}.{patch}")
 }
 
 /// EU2 fix 2: classify one line and count + warn it once, in the one

@@ -100,6 +100,8 @@ impl BasaltBackend {
         mut on_spawn: SpawnReport,
     ) -> EngineResult<Ready> {
         let prior = self.claim_start(generation)?;
+        // A new spawn never shows the previous engine's wire profile.
+        self.wire_profile.send(None).ok();
         // Phase 4: the sidecar encoder comes up FIRST - "a GPU encoder takes its
         // VRAM before the engine sizes its cache" (basalt @ 0db0a4faa
         // serve/service.py 520-522) - and a start that cannot bring it up (a
@@ -306,6 +308,7 @@ impl BasaltBackend {
             stop_bounds,
             log_path: self.log_path(),
             silent: self.silent.clone(),
+            wire_profile: self.wire_profile.clone(),
         };
         if let Err(note) = owner::spawn_owner(format!("basalt-{}", self.log_name), owner) {
             // No thread, no child: the state goes back to what the claim

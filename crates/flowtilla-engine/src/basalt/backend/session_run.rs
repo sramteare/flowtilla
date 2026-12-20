@@ -422,8 +422,7 @@ impl Task {
         let batch = usize::try_from(ready.slots).unwrap_or(0);
         let board = SlotBoard::new(batch);
         let marker = Mark::of(&board);
-        let mut facts = facts_of(ready, can_stop, bounds.engine_silence_s);
-        facts.info.pmatch_turn = wire_profile.pmatch_turn;
+        let mut facts = facts_of(ready, can_stop, bounds.engine_silence_s, &wire_profile);
         facts.generation = i64::try_from(generation).unwrap_or(i64::MAX);
         Self {
             door,

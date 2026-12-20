@@ -43,10 +43,13 @@ pub const RANGES: [VersionRange; 2] = [
     (ProtocolId::V010, (0, 10, 0), (0, 11, 0)),
 ];
 
-/// The newest Basalt engine whose replies this wire reader is verified
-/// against: the newest range's start, 0.10.0. An engine NEWER than this may
-/// have changed a reply format this reader does not know; raise it only
-/// after an engine-delta run (`tools/engine_delta`) and the ports it lists.
+/// The start (inclusive) of the newest verified range, 0.10.0: an engine
+/// whose version falls in a verified range is accepted under that range's
+/// protocol — v07 for `[0.0.0, 0.10.0)`, v010 for `[0.10.0, 0.11.0)`, so
+/// 0.10.x (any patch) is v010. An engine newer than every range (at or past
+/// the newest range's end, 0.11.0) is refused unless the model sets
+/// `allow-unverified-engine`. Raise the ranges only after an engine-delta
+/// run (`tools/engine_delta`) and the ports it lists.
 pub const VERIFIED_ENGINE_VERSION: (u32, u32, u32) = RANGES[1].1;
 
 /// The profile one started engine runs under, built once at READY and kept
@@ -77,16 +80,35 @@ pub struct Refusal {
     pub version: (u32, u32, u32),
 }
 
-impl fmt::Display for Refusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (major, minor, patch) = self.version;
-        let (v_major, v_minor, v_patch) = VERIFIED_ENGINE_VERSION;
-        write!(
-            f,
-            "engine {major}.{minor}.{patch} is newer than {v_major}.{v_minor}.{v_patch}, \
-             the newest version Flowtilla's wire reading is verified for"
+impl Refusal {
+    /// The refusal's exact text for `model`: the newer-than-every-range
+    /// clause plus the override hint. The single source of the refusal
+    /// text — the READY handshake answers it, and the unverified warning
+    /// reuses [`Self::newer_text`].
+    #[must_use]
+    pub fn message(&self, model: &str) -> String {
+        format!(
+            "{}; set allow-unverified-engine: true on model {model} to run it anyway",
+            self.newer_text()
         )
     }
+
+    /// The clause naming the reported version and the newest verified
+    /// range's end, shared by the refusal and the unverified warning.
+    #[must_use]
+    pub fn newer_text(&self) -> String {
+        let (major, minor, patch) = self.version;
+        format!(
+            "engine {major}.{minor}.{patch} is newer than every verified range \
+             (the newest verified range ends at {})",
+            fmt_version(RANGES[RANGES.len() - 1].2)
+        )
+    }
+}
+
+/// A `(major, minor, patch)` tuple as the words say it: `0.11.0`.
+fn fmt_version((major, minor, patch): (u32, u32, u32)) -> String {
+    format!("{major}.{minor}.{patch}")
 }
 
 /// Pick the profile for an engine whose version (the INFO `engine=` word,
@@ -246,6 +268,33 @@ mod tests {
         assert!(!picked(Some((0, 10, 0)), Some("INFO media_cache=0"), false).media_cache);
         assert!(!picked(Some((0, 10, 0)), Some("INFO engine=0.10.0"), false).media_cache);
         assert!(!picked(Some((0, 10, 0)), None, false).media_cache);
+    }
+
+    #[test]
+    fn a_0101_patch_is_accepted_as_v010_not_unverified() {
+        for version in [(0, 10, 1), (0, 10, 99)] {
+            let profile = picked(Some(version), None, false);
+            assert_eq!(profile.protocol, ProtocolId::V010, "{version:?}");
+            assert!(profile.pmatch_turn, "{version:?}");
+            assert!(!profile.unverified, "{version:?} is inside the v010 range");
+            assert!(!profile.fallback, "{version:?}");
+        }
+    }
+
+    #[test]
+    fn a_0110_is_refused_with_the_pinned_text() {
+        let words = info(None);
+        let refusal = select(Some((0, 11, 0)), &words, false).unwrap_err();
+        assert_eq!(refusal.version, (0, 11, 0));
+        assert_eq!(
+            refusal.newer_text(),
+            "engine 0.11.0 is newer than every verified range (the newest verified range ends at 0.11.0)"
+        );
+        assert_eq!(
+            refusal.message("A"),
+            "engine 0.11.0 is newer than every verified range (the newest verified range ends at 0.11.0); \
+             set allow-unverified-engine: true on model A to run it anyway"
+        );
     }
 
     #[test]

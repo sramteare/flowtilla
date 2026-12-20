@@ -1,11 +1,12 @@
 //! EU2 step A: the engine version gate at the READY handshake. The engine prints
 //! its version in an `INFO ... engine=<version>` line before `READY` (BUILD.json
-//! beside the binary seeds it when the word is absent); an engine NEWER than
-//! `wire::VERIFIED_ENGINE_VERSION` fails the start with the gate's own words -
-//! naming both versions and the model's `allow-unverified-engine` override - unless
-//! the model set that override, and its child is ended as every other failed
-//! start's child is (the stub writes its pid to a file, and the refusal tests pin
-//! the process is gone).
+//! beside the binary seeds it when the word is absent); an engine newer than
+//! every verified range (at or past the newest range's end, 0.11.0; 0.10.x is
+//! inside the v010 range and accepted) fails the start with the gate's own
+//! words - naming the reported version and the newest verified range - unless
+//! the model set the `allow-unverified-engine` override, and its child is
+//! ended as every other failed start's child is (the stub writes its pid to a
+//! file, and the refusal tests pin the process is gone).
 //!
 //! The stub is a shell script in the test's own scratch dir (the shape
 //! `tests/basalt_la4/zero_ready_engine.sh` and the B6 retry stubs write at run
@@ -36,10 +37,10 @@ const WAIT: Duration = Duration::from_secs(30);
 /// The refusal's exact words for an engine `0.11.0` on model `A` - the message
 /// shape [`flowtilla_engine::basalt::backend::life::BasaltBackend`]'s gate answers,
 /// pinned byte for byte.
-const REFUSED_0_11_0: &str = "engine 0.11.0 is newer than 0.10.0, the newest version Flowtilla's wire reading is verified for; set allow-unverified-engine: true on model A to run it anyway";
+const REFUSED_0_11_0: &str = "engine 0.11.0 is newer than every verified range (the newest verified range ends at 0.11.0); set allow-unverified-engine: true on model A to run it anyway";
 
 /// The refusal's exact words for the BUILD.json `0.12.0` on model `A`.
-const REFUSED_0_12_0: &str = "engine 0.12.0 is newer than 0.10.0, the newest version Flowtilla's wire reading is verified for; set allow-unverified-engine: true on model A to run it anyway";
+const REFUSED_0_12_0: &str = "engine 0.12.0 is newer than every verified range (the newest verified range ends at 0.11.0); set allow-unverified-engine: true on model A to run it anyway";
 
 macro_rules! bounded {
     ($wait:expr) => {

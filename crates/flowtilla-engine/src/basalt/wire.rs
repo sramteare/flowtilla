@@ -1237,17 +1237,20 @@ mod tests {
         assert_eq!(engine_version("1.2.x"), None);
     }
 
-    /// The gate's comparison: the tuple order is the verdict, so a version past any of
-    /// the three numbers is newer and the verified version itself (and anything below
-    /// it) is not.
+    /// The verified ranges are half-open: a version in `[0.10.0, 0.11.0)` is v010
+    /// (any 0.10.x patch, including 0.10.1), and 0.11.0 itself is past every
+    /// range. `VERIFIED_ENGINE_VERSION` is the v010 range's start, not a
+    /// newest-version cutoff.
     #[test]
-    fn engine_version_compares_against_the_verified_version() {
-        let verified = VERIFIED_ENGINE_VERSION;
-        for newer in [(0, 10, 1), (0, 11, 0), (1, 0, 0)] {
-            assert!(newer > verified, "{newer:?} is newer than {verified:?}");
+    fn engine_version_range_boundaries_are_half_open() {
+        let start = VERIFIED_ENGINE_VERSION;
+        let end = (0, 11, 0);
+        for in_range in [(0, 10, 0), (0, 10, 1), (0, 10, 99)] {
+            assert!(in_range >= start && in_range < end, "{in_range:?} is in the v010 range");
         }
-        for not_newer in [(0, 10, 0), (0, 7, 2)] {
-            assert!(not_newer <= verified, "{not_newer:?} is not newer than {verified:?}");
+        for past in [(0, 11, 0), (0, 12, 0), (1, 0, 0)] {
+            assert!(!(past >= start && past < end), "{past:?} is past every verified range");
         }
+        assert!((0, 7, 2) < start, "0.7.2 is in the v07 range, below the v010 start");
     }
 }
