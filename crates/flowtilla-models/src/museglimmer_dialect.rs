@@ -527,17 +527,11 @@ impl GlimmerParser {
     /// buffer.
     pub fn feed(&mut self, delta: &str) -> Vec<Event> {
         self.buf.push_str(delta);
-        let mut out: Vec<Event> = Vec::new();
-        loop {
-            let more = match self.state {
-                GlimmerState::Header => self.header(),
-                GlimmerState::Call => self.call_block(&mut out),
-                GlimmerState::Reasoning | GlimmerState::Content => self.text(&mut out),
-            };
-            if !more {
-                return out;
-            }
-        }
+        crate::dialect_shared::feed_loop(|out| match self.state {
+            GlimmerState::Header => self.header(),
+            GlimmerState::Call => self.call_block(out),
+            GlimmerState::Reasoning | GlimmerState::Content => self.text(out),
+        })
     }
 
     /// Python `finish` (basalt @ museglimmer.py:168-183): end of generation:

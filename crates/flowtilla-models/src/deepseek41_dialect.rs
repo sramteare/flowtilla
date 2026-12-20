@@ -9,6 +9,7 @@ use serde_json::{json, Map, Value};
 
 use crate::deepseek41_encoding::{encode_messages, EncodeError, EncodeOptions, Mode};
 use crate::deepseek41_tools::to_json;
+use crate::dialect_shared::hold_back;
 use crate::parse::{py_json_dumps_ascii, Event, EventKind, ParserState, ToolCall};
 use crate::qwen_dialect::Caps;
 
@@ -225,31 +226,6 @@ enum Sub {
     Value,
 }
 
-/// The length of the longest suffix of `text` that is a proper prefix of one
-/// of `tags` (basalt @ 0db0a4faa serve/frontend.py 1186-1199, `hold_back`):
-/// what a streaming parser holds back until it knows whether a tag follows.
-fn hold_back(text: &str, tags: &[&str]) -> usize {
-    if text.is_empty() || tags.is_empty() {
-        return 0;
-    }
-    let mut best: Option<&str> = None;
-    for tag in tags {
-        for end in 1..tag.chars().count() {
-            let Some((cut, _)) = tag.char_indices().nth(end) else {
-                break;
-            };
-            let prefix = &tag[..cut];
-            if text.ends_with(prefix) {
-                let longer = best.is_none() || prefix.len() > best.map_or(0, str::len);
-                if longer {
-                    best = Some(prefix);
-                }
-            }
-        }
-    }
-    best.map_or(0, str::len)
-}
-
 /// The parameter value as Python's `_value` reads it (basalt @ 0db0a4faa
 /// serve/models/deepseek41.py 62-68): a string parameter's text as it is,
 /// otherwise its JSON parse, or the text when the text is not JSON.
@@ -356,17 +332,11 @@ impl DeepseekParser {
     /// may follow in the buffer.
     pub fn feed(&mut self, delta: &str) -> Vec<Event> {
         self.buf.push_str(delta);
-        let mut out: Vec<Event> = Vec::new();
-        loop {
-            let more = match self.state {
-                ParserState::Reasoning => self.reasoning(&mut out),
-                ParserState::Content => self.content(&mut out),
-                ParserState::Call => self.call_block(&mut out),
-            };
-            if !more {
-                return out;
-            }
-        }
+        crate::dialect_shared::feed_loop(|out| match self.state {
+            ParserState::Reasoning => self.reasoning(out),
+            ParserState::Content => self.content(out),
+            ParserState::Call => self.call_block(out),
+        })
     }
 
     /// Python `finish` (basalt @ 0db0a4faa serve/models/deepseek41.py 215-233):
@@ -388,26 +358,11 @@ impl DeepseekParser {
                     self.emit_args(&mut out, "}");
                     self.call = None;
                 } else if !self.block_called {
-                    out.push(Event {
-                        kind: EventKind::Content,
-                        text: format!("{CALLS_START}{}", self.buf),
-                        call: None,
-                    });
+                    out.push(crate::dialect_shared::opener_text_event(CALLS_START, &self.buf));
                 }
             }
             ParserState::Reasoning | ParserState::Content => {
-                if !self.buf.is_empty() {
-                    let kind = if self.state == ParserState::Reasoning {
-                        EventKind::Reasoning
-                    } else {
-                        EventKind::Content
-                    };
-                    out.push(Event {
-                        kind,
-                        text: std::mem::take(&mut self.buf),
-                        call: None,
-                    });
-                }
+                crate::dialect_shared::finish_held_text(&mut self.buf, self.state, &mut out);
             }
         }
         self.buf = String::new();
@@ -447,18 +402,7 @@ impl DeepseekParser {
     /// 91-94): close the streamed JSON and announce the finished call.
     fn end_call(&mut self, out: &mut Vec<Event>) {
         self.emit_args(out, "}");
-        let Some(call) = self.call.take() else {
-            return;
-        };
-        out.push(Event {
-            kind: EventKind::ToolCall,
-            text: String::new(),
-            call: Some(ToolCall {
-                name: call.name,
-                arguments: Value::Object(self.args.clone()),
-                id: call.id,
-            }),
-        });
+        crate::dialect_shared::end_call_event(&mut self.call, &self.args, out);
     }
 
     /// The id of the next announced call: Python's `ToolCall` id is a random
@@ -511,17 +455,7 @@ impl DeepseekParser {
             return true;
         }
         let gap_start = format!("{CALLS_GAP}{CALLS_START}");
-        let keep = hold_back(&self.buf, &[THINK_END, &gap_start, CALLS_START]);
-        if self.buf.len() > keep {
-            let cut = self.buf.len() - keep;
-            out.push(Event {
-                kind: EventKind::Reasoning,
-                text: self.buf[..cut].to_string(),
-                call: None,
-            });
-            self.buf = self.buf[cut..].to_string();
-        }
-        false
+        crate::dialect_shared::emit_reasoning_tail(&mut self.buf, out, &[THINK_END, &gap_start, CALLS_START])
     }
 
     /// Python `_content` (basalt @ 0db0a4faa serve/models/deepseek41.py
