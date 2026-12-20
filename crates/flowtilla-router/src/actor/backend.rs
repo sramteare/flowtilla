@@ -106,6 +106,12 @@ pub trait ReplicaBackend: Send + Sync + 'static {
 
     /// [`Backend::trace`]: the engine's flight-recorder dump (P4.11).
     fn trace_op(self: Arc<Self>) -> BoxedFuture<EngineResult<TraceDump>>;
+
+    /// Whether the replica's engine can take the machine's VRAM reserve live
+    /// ([`Backend::capabilities`]'s `can_vram`, the question `POST /v1/vram`
+    /// asks before it commands - Python's `hasattr(engine, "vram")`).
+    /// Synchronous, like the trait's own: no op, no deadline.
+    fn can_vram(&self) -> bool;
 }
 
 impl<B: Backend> ReplicaBackend for B {
@@ -184,6 +190,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn trace_op(self: Arc<Self>) -> BoxedFuture<EngineResult<TraceDump>> {
         Box::pin(async move { self.trace().await })
+    }
+
+    fn can_vram(&self) -> bool {
+        Backend::capabilities(self).can_vram
     }
 }
 

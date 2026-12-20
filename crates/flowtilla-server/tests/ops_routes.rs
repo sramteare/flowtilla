@@ -15,11 +15,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flowtilla_engine::fake::{FakeBackend, FakeTrace};
+use flowtilla_engine::fake_api::Gate;
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::testing::TestServer;
+use futures_util::StreamExt;
 use serde_json::json;
 
+const BAD_RESERVE: &str = "reserve_mib: a whole number of MiB (0 or more), or null for the start's";
+const NO_VRAM: &str = "this engine cannot resize its VRAM use";
 const NO_TRACE: &str = "this engine cannot dump a trace";
 const TRACE_TIMEOUT: &str = "the engine did not answer the TRACE command";
 const NOT_RUNNING: &str = "the engine is not running";
@@ -255,4 +259,356 @@ async fn a_get_on_the_trace_is_not_200() {
     let (status, _body) = server.get_json("/v1/trace").await;
     assert_ne!(status, 200);
     assert_eq!(status, 404);
+}
+
+// -------------------------------------------------------------- POST /v1/vram ----
+
+async fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// A raw POST, body unread as JSON: pins Python's `json.dumps` spacing and
+/// key order, which the parsed `post` helpers cannot see.
+async fn raw_post(server: &TestServer, path: &str, body: &str) -> (u16, String) {
+    let req = server.build_post(path, body.as_bytes().to_vec(), &[]);
+    let response = server.response(req).await;
+    let status = response.status().as_u16();
+    let mut bytes = Vec::new();
+    let mut stream = response.into_body().into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        bytes.extend_from_slice(&chunk.expect("the body chunk reads"));
+    }
+    (status, String::from_utf8(bytes).expect("the body is UTF-8"))
+}
+
+fn vram_backend(name: &str) -> Arc<FakeBackend> {
+    Arc::new(FakeBackend::builder(name).can_vram(true).build())
+}
+
+/// One raised model whose engine can resize its VRAM reserve.
+async fn vram_server() -> (TestServer, Arc<FakeBackend>) {
+    let engine = vram_backend("basalt");
+    let server = TestServer::start_with(
+        &["basalt"],
+        vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>],
+        |_| {},
+    )
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engine starts");
+    (server, engine)
+}
+
+#[tokio::test]
+async fn vram_of_an_idle_loaded_model_is_ok_and_reaches_the_engine() {
+    let (server, engine) = vram_server().await;
+    let (status, body) = raw_post(&server, "/v1/vram", r#"{"reserve_mib": 768}"#).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, r#"{"status": "ok", "reserve_mib": 768}"#, "{body}");
+    assert!(
+        wait_for(|| engine.vram_reserve_applied() == Some(Some(768))).await,
+        "the reserve never reached the engine: {:?}",
+        engine.vram_reserve_applied()
+    );
+    assert_eq!(engine.vram_calls(), 1);
+}
+
+#[tokio::test]
+async fn vram_zero_is_accepted() {
+    let (server, engine) = vram_server().await;
+    let (status, body) = server.post("/v1/vram", json!({"reserve_mib": 0})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"status": "ok", "reserve_mib": 0}), "{body}");
+    assert!(wait_for(|| engine.vram_reserve_applied() == Some(Some(0))).await);
+}
+
+#[tokio::test]
+async fn vram_null_and_absent_send_the_bare_reserve() {
+    let (server, engine) = vram_server().await;
+    for (body, calls) in [(json!({"reserve_mib": null}), 1), (json!({}), 2)] {
+        let (status, answer) = server.post("/v1/vram", body).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer, json!({"status": "ok", "reserve_mib": null}), "{answer}");
+        assert!(
+            wait_for(|| engine.vram_reserve_applied() == Some(None) && engine.vram_calls() == calls).await,
+            "call {calls} never reached the engine as a bare reserve: {:?}",
+            engine.vram_reserve_applied()
+        );
+    }
+}
+
+#[tokio::test]
+async fn vram_of_a_cold_model_is_not_loaded_with_the_note() {
+    let engine = vram_backend("basalt");
+    let server = TestServer::start_cold_with(&["basalt"], vec![engine as Arc<dyn ReplicaBackend>], |_| {})
+        .await
+        .expect("the server starts");
+    let (status, body) = raw_post(&server, "/v1/vram", r#"{"reserve_mib": 896}"#).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body, r#"{"status": "not loaded", "reserve_mib": 896, "note": "applied when the model loads"}"#,
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn vram_of_an_asleep_model_is_asleep_with_the_note() {
+    let engine = Arc::new(FakeBackend::builder("basalt").can_vram(true).can_sleep(true).build());
+    let server = TestServer::start_with(
+        &["basalt"],
+        vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>],
+        |_| {},
+    )
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engine starts");
+    let (status, body) = server.post("/sleep", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "asleep", "{body}");
+    let (status, body) = raw_post(&server, "/v1/vram", r#"{"reserve_mib": 448}"#).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body, r#"{"status": "asleep", "reserve_mib": 448, "note": "applied when the model wakes"}"#,
+        "{body}"
+    );
+    assert_eq!(engine.vram_calls(), 0, "an asleep reserve is kept, not applied");
+}
+
+#[tokio::test]
+async fn vram_while_busy_is_pending_and_the_second_replaces_it() {
+    let gate = Gate::new();
+    let engine = Arc::new(
+        FakeBackend::builder("A")
+            .can_vram(true)
+            .gate_generate(Arc::clone(&gate))
+            .build(),
+    );
+    let server = TestServer::start_with(&["A"], vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.queue_beat = Duration::from_secs(1);
+    })
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engine starts");
+    let driver = server.driver();
+    let held = tokio::spawn(async move {
+        driver
+            .post(
+                "/v1/chat/completions",
+                json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]}),
+            )
+            .await
+    });
+    assert!(
+        wait_for(|| engine.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    let (status, body) = raw_post(&server, "/v1/vram", r#"{"reserve_mib": 512}"#).await;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(
+        body, r#"{"status": "pending", "reserve_mib": 512, "replaced": false}"#,
+        "{body}"
+    );
+    let (status, body) = raw_post(&server, "/v1/vram", r#"{"reserve_mib": 1024}"#).await;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(
+        body, r#"{"status": "pending", "reserve_mib": 1024, "replaced": true}"#,
+        "{body}"
+    );
+    assert_eq!(engine.vram_calls(), 0, "a queued reserve is not applied while busy");
+    gate.release();
+    let (held_status, _held_body) = tokio::time::timeout(Duration::from_secs(10), held)
+        .await
+        .expect("the held request finishes")
+        .expect("the held request task joins");
+    assert_eq!(held_status, 200);
+    assert!(
+        wait_for(|| engine.vram_calls() == 1 && engine.vram_reserve_applied() == Some(Some(1024))).await,
+        "exactly the second reserve must land, once: calls={} applied={:?}",
+        engine.vram_calls(),
+        engine.vram_reserve_applied()
+    );
+}
+
+#[tokio::test]
+async fn vram_bad_reserves_are_a_400_with_the_python_sentence() {
+    let (server, _engine) = vram_server().await;
+    for bad in [
+        json!({"reserve_mib": true}),
+        json!({"reserve_mib": 1.5}),
+        json!({"reserve_mib": "512"}),
+        json!({"reserve_mib": -1}),
+    ] {
+        let (status, body) = server.post("/v1/vram", bad.clone()).await;
+        assert_eq!(status, 400, "{bad}: {body}");
+        assert_eq!(body["error"]["type"], "invalid_request_error", "{bad}: {body}");
+        assert_eq!(body["error"]["message"], BAD_RESERVE, "{bad}: {body}");
+    }
+    // 2^64: a whole number, but too large for a u64.
+    let (status, body) = server
+        .post_json("/v1/vram", br#"{"reserve_mib": 18446744073709551616}"#.to_vec(), &[])
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["type"], "invalid_request_error", "{body}");
+    assert_eq!(body["error"]["message"], BAD_RESERVE, "{body}");
+}
+
+#[tokio::test]
+async fn vram_of_an_engine_without_the_capability_is_a_400_and_sends_nothing() {
+    let engine = Arc::new(FakeBackend::builder("basalt").build());
+    let server = TestServer::start_with(
+        &["basalt"],
+        vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>],
+        |_| {},
+    )
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engine starts");
+    let (status, body) = server.post("/v1/vram", json!({"reserve_mib": 2048})).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["type"], "invalid_request_error", "{body}");
+    assert_eq!(body["error"]["message"], NO_VRAM, "{body}");
+    assert_eq!(engine.vram_calls(), 0, "nothing was commanded");
+}
+
+#[tokio::test]
+async fn the_vram_route_is_control_gated() {
+    let server = TestServer::start_with(&["basalt"], Vec::new(), |cfg| {
+        cfg.api_key = "s3cret".to_string();
+    })
+    .await
+    .expect("the server starts");
+    let (status, _body) = server.post("/v1/vram", json!({"reserve_mib": 512})).await;
+    assert_eq!(status, 401);
+    let (status, body) = server
+        .post_json(
+            "/v1/vram",
+            b"{}".to_vec(),
+            &[
+                ("authorization", "Bearer s3cret"),
+                ("origin", "http://evil.example.com"),
+            ],
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": {"message": "the VRAM reserve can be changed only from the server's own page"}}),
+        "{body}"
+    );
+    let server = TestServer::start(&["basalt"], Vec::new())
+        .await
+        .expect("the server starts");
+    let (status, _body) = server.get_json("/v1/vram").await;
+    assert_ne!(status, 200);
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn vram_with_two_loaded_models_answers_rows_shown_first() {
+    let a = vram_backend("A");
+    let b = vram_backend("B");
+    let server = TestServer::start_with(
+        &["A", "B"],
+        vec![
+            Arc::clone(&a) as Arc<dyn ReplicaBackend>,
+            Arc::clone(&b) as Arc<dyn ReplicaBackend>,
+        ],
+        |cfg| {
+            cfg.co_resident = true;
+            cfg.control_wait = Duration::from_secs(5);
+        },
+    )
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engines start");
+    let (status, body) = server.post("/v1/vram", json!({"reserve_mib": 640})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "ok", "{body}");
+    assert_eq!(body["reserve_mib"], 640, "{body}");
+    // The shown model (the last registered, B) answers first.
+    assert_eq!(
+        body["models"],
+        json!([
+            {"model": "B", "status": "ok", "reserve_mib": 640},
+            {"model": "A", "status": "ok", "reserve_mib": 640}
+        ]),
+        "{body}"
+    );
+    assert!(wait_for(|| a.vram_reserve_applied() == Some(Some(640))).await);
+    assert!(wait_for(|| b.vram_reserve_applied() == Some(Some(640))).await);
+}
+
+#[tokio::test]
+async fn vram_with_no_backend_on_view_skips_the_capability_question() {
+    // Resident shown model, no backend registered: the view names a
+    // replica but the router holds no backend, so the check is skipped
+    // and the reserve is commanded (the router answers ok).
+    let server = TestServer::start(&["basalt"], Vec::new())
+        .await
+        .expect("the server starts");
+    let (status, body) = server.post("/v1/vram", json!({"reserve_mib": 256})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"status": "ok", "reserve_mib": 256}), "{body}");
+}
+
+#[tokio::test]
+async fn vram_bad_control_body_is_the_400() {
+    let (server, _engine) = vram_server().await;
+    let (status, body) = server.post_json("/v1/vram", b"[]".to_vec(), &[]).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": {"type": "invalid_request_error", "message": "send a JSON object"}}),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn vram_ignores_extra_fields() {
+    let (server, engine) = vram_server().await;
+    let (status, body) = server.post("/v1/vram", json!({"reserve_mib": 384, "other": "x"})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"status": "ok", "reserve_mib": 384}), "{body}");
+    assert!(wait_for(|| engine.vram_reserve_applied() == Some(Some(384))).await);
+}
+
+#[tokio::test]
+async fn vram_row_of_an_incapable_model_is_an_error_row() {
+    // The shown model is the last registered (B), so the incapable engine
+    // is the non-shown A: the shown pre-check passes and A's row is the
+    // error row instead.
+    let a = Arc::new(FakeBackend::builder("A").build());
+    let b = vram_backend("B");
+    let server = TestServer::start_with(
+        &["A", "B"],
+        vec![
+            Arc::clone(&a) as Arc<dyn ReplicaBackend>,
+            Arc::clone(&b) as Arc<dyn ReplicaBackend>,
+        ],
+        |cfg| {
+            cfg.co_resident = true;
+            cfg.control_wait = Duration::from_secs(5);
+        },
+    )
+    .await
+    .expect("the server starts");
+    server.raise().await.expect("the engines start");
+    let (status, body) = server.post("/v1/vram", json!({"reserve_mib": 320})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "ok", "{body}");
+    assert_eq!(
+        body["models"],
+        json!([
+            {"model": "B", "status": "ok", "reserve_mib": 320},
+            {"model": "A", "status": "error", "error": NO_VRAM}
+        ]),
+        "{body}"
+    );
 }
