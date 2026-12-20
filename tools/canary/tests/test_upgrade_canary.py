@@ -127,7 +127,7 @@ class UpgradeCanaryTest(unittest.TestCase):
                 "never_ready": False, "usage_chunk": True,
                 "props_missing": False, "no_modalities": False, "no_finish": False,
                  "perf_no_usage": False, "perf_fail_first": False,
-                "spawn_stubborn_child": False, "hang_health": False}
+                 "spawn_stubborn_child": False, "hang_health": False, "no_wire_tap": False}
         if fast:
             data.update({"ttft_ms": 100, "decode_tok_s": 400})
         data.update(kw)
@@ -645,6 +645,243 @@ class UpgradeCanaryTest(unittest.TestCase):
         self.assertIs(self._fake_load_knobs("dynamic", {})["vision"], True)
     def test_fake_knob_vision_false_forces_off(self):
         self.assertIs(self._fake_load_knobs("dynamic", {"vision": False})["vision"], False)
+    # --- Wire tap ---
+    def test_wire_tap_writes_distinct_absolute_keys(self):
+        canary = self.make_canary(extra=("--wire-tap",))
+        self.out.mkdir(parents=True, exist_ok=True)
+        seen = {}
+        for name in ("current", "candidate"):
+            path = canary.write_config(name, self.knobs(f"wire-{name}.json", fast=True))
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+            seen[name] = cfg["models"][0].get("wire-tap")
+            self.assertTrue(Path(seen[name]).is_absolute(), seen[name])
+            self.assertEqual(Path(seen[name]), self.out.resolve() / "wire" / name)
+        self.assertNotEqual(seen["current"], seen["candidate"])
+    def test_no_wire_tap_key_without_flag(self):
+        canary = self.make_canary()
+        self.out.mkdir(parents=True, exist_ok=True)
+        for name in ("current", "candidate"):
+            path = canary.write_config(name, self.knobs(f"nowire-{name}.json", fast=True))
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+            self.assertNotIn("wire-tap", cfg["models"][0])
+    def test_wire_tap_pass_and_report_lists_relative_paths(self):
+        proc = self.run_canary(self.knobs("w-cur.json", fast=True), self.knobs("w-cand.json", fast=True),
+                               extra=("--wire-tap",))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assert_check("wire:current", "PASS")
+        self.assert_check("wire:candidate", "PASS")
+        cfg = json.loads((self.out / "config-current.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["models"][0]["wire-tap"], str(self.out.resolve() / "wire" / "current"))
+        files = sorted(p.relative_to(self.out).as_posix() for p in (self.out / "wire").rglob("*.wire"))
+        self.assertEqual(len(files), 2, files)
+        for rel in files:
+            self.assertTrue(rel.startswith("wire/"), rel)
+            text = (self.out / rel).read_text(encoding="utf-8")
+            self.assertTrue(text.splitlines()[0].startswith("# flowtilla wire tap v1"), text)
+            self.assertIn("< READY 4096 stop", text)
+            self.assertIn(rel, self.report_md())
+            self.assertIn(rel, self.report_json().get("wire_transcripts", []), self.report_json())
+        wire_section = self.report_md().split("Wire transcripts:", 1)[1]
+        wire_lines = [ln for ln in wire_section.splitlines() if ln.startswith("- ")]
+        self.assertTrue(wire_lines, self.report_md())
+        self.assertEqual(len(wire_lines), len(files), wire_lines)
+        for ln in wire_lines:
+            rel = ln[2:]
+            self.assertIn(rel, files, ln)
+            self.assertFalse(Path(rel).is_absolute(), ln)
+            self.assertNotIn(str(self.out), ln)
+            self.assertNotIn(str(self.out.resolve()), ln)
+        self.assertNotIn(str(self.out), self.report_md())
+        self.assertNotIn(str(self.out.resolve()), self.report_md())
+    def test_wire_tap_off_no_wire_rows(self):
+        proc = self.run_canary(self.knobs("wo-cur.json", fast=True), self.knobs("wo-cand.json", fast=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(any(c["check"].startswith("wire:") for c in self.report_json()["checks"]), self.report_json())
+        self.assertNotIn("| wire:", self.report_md())
+        self.assertFalse((self.out / "wire").exists())
+    def test_wire_tap_fail_when_fake_writes_none(self):
+        proc = self.run_canary(self.knobs("wf-cur.json", fast=True),
+                               self.knobs("wf-cand.json", fast=True, no_wire_tap=True),
+                               extra=("--wire-tap",))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("wire:current", "PASS")
+        self.assert_check("wire:candidate", "FAIL")
+        row = [c for c in self.report_json()["checks"] if c["check"] == "wire:candidate"][0]
+        self.assertEqual(row["note"], "no transcript written")
+    def test_wire_check_bad_header_and_missing_fail(self):
+        canary = self.make_canary(extra=("--wire-tap",))
+        self.out.mkdir(parents=True, exist_ok=True)
+        folder = self.out / "wire" / "current"
+        folder.mkdir(parents=True)
+        (folder / "bad.wire").write_text("not a header\n< READY 4096 stop\n", encoding="utf-8")
+        canary.check_wire("current")
+        self.assertEqual(canary.checks[-1], {"check": "wire:current", "current": "-", "candidate": "-",
+                                             "result": "FAIL", "note": "transcript header not recognised"})
+        canary.check_wire("candidate")  # missing folder
+        self.assertEqual(canary.checks[-1]["result"], "FAIL")
+        self.assertEqual(canary.checks[-1]["note"], "no transcript written")
+    def test_wire_check_off_records_nothing(self):
+        canary = self.make_canary()
+        canary.check_wire("current")
+        self.assertFalse(any(c["check"].startswith("wire:") for c in canary.checks))
+    def test_wire_tap_off_report_keys_pre_feature(self):
+        proc = self.run_canary(self.knobs("offk-cur.json", fast=True), self.knobs("offk-cand.json", fast=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        data = self.report_json()
+        self.assertEqual(set(data), {"overall", "args", "checks", "engines"})
+        self.assertEqual(set(data["args"]), {
+            "card", "router", "holder", "flowtilla", "current_engine", "candidate_engine",
+            "pack", "alias", "port", "threshold", "runs", "vision", "model_vision",
+            "dry_run", "skip_smoke", "request_timeout", "clear_timeout", "min_free_mib",
+            "smoke_timeout", "release_retry"})
+        self.assertNotIn("wire_tap", data["args"])
+        self.assertNotIn("wire_transcripts", data)
+        self.assertNotIn("Wire transcripts:", self.report_md())
+    def test_wire_tap_on_report_keys_and_no_duplicate_wire_rows(self):
+        proc = self.run_canary(self.knobs("onk-cur.json", fast=True), self.knobs("onk-cand.json", fast=True),
+                               extra=("--wire-tap",))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        data = self.report_json()
+        self.assertIn("wire_transcripts", data)
+        self.assertTrue(data["args"]["wire_tap"])
+        for eng in ("current", "candidate"):
+            rows = [c for c in data["checks"] if c["check"] == f"wire:{eng}"]
+            self.assertEqual(len(rows), 1, rows)
+            self.assertEqual(rows[0]["result"], "PASS")
+    def test_wire_tap_write_config_clears_only_own_wire_folder(self):
+        canary = self.make_canary(extra=("--wire-tap",))
+        base = self.out / "wire" / "current"
+        (base / "test-alias").mkdir(parents=True)
+        (base / "test-alias" / "0.wire").write_text("# flowtilla wire tap v1\nstale\n", encoding="utf-8")
+        (base / "deep" / "sub").mkdir(parents=True)
+        (base / "deep" / "sub" / "1.wire").write_text("# flowtilla wire tap v1\nstale\n", encoding="utf-8")
+        (base / "keep.txt").write_text("keep", encoding="utf-8")
+        other = self.out / "wire" / "candidate" / "test-alias"
+        other.mkdir(parents=True)
+        (other / "0.wire").write_text("# flowtilla wire tap v1\nother\n", encoding="utf-8")
+        outside = self.out / "outside.wire"
+        outside.write_text("# flowtilla wire tap v1\noutside\n", encoding="utf-8")
+        canary.write_config("current", self.knobs("clear-cur.json", fast=True))
+        self.assertEqual(list(base.rglob("*.wire")), [])
+        self.assertFalse((base / "test-alias").exists())
+        self.assertFalse((base / "deep").exists())
+        self.assertTrue((base / "keep.txt").is_file())
+        self.assertTrue((other / "0.wire").is_file())
+        self.assertTrue(outside.is_file())
+    def test_wire_tap_stale_transcript_does_not_pass(self):
+        stale = self.out / "wire" / "candidate" / "test-alias"
+        stale.mkdir(parents=True)
+        (stale / "0.wire").write_text("# flowtilla wire tap v1\n< READY 4096 stop\n", encoding="utf-8")
+        proc = self.run_canary(self.knobs("st-cur.json", fast=True),
+                               self.knobs("st-cand.json", fast=True, no_wire_tap=True),
+                               extra=("--wire-tap",))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("wire:current", "PASS")
+        self.assert_check("wire:candidate", "FAIL")
+        row = [c for c in self.report_json()["checks"] if c["check"] == "wire:candidate"][0]
+        self.assertEqual(row["note"], "no transcript written")
+    def test_wire_tap_setup_error_before_any_engine_both_did_not_run(self):
+        self.router.reserve_status = 409
+        proc = self.run_canary(self.knobs("se-cur.json", fast=True), self.knobs("se-cand.json", fast=True),
+                               extra=("--wire-tap",))
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        for eng in ("current", "candidate"):
+            rows = [c for c in self.report_json()["checks"] if c["check"] == f"wire:{eng}"]
+            self.assertEqual(len(rows), 1, rows)
+            self.assertEqual(rows[0]["result"], "FAIL")
+            self.assertEqual(rows[0]["note"], "engine did not run")
+    def test_wire_tap_current_probe_setup_error_candidate_did_not_run(self):
+        canary = self.make_canary(extra=("--wire-tap",))
+        orig_wait, orig_probe = UC.Canary.wait_ready, UC.Canary.probe_engine
+        UC.Canary.wait_ready = lambda self, name: True
+        def boom(self, name, result):
+            raise UC.SetupError("probe boom")
+        UC.Canary.probe_engine = boom
+        try:
+            with self.assertRaises(UC.SetupError):
+                canary.run()
+        finally:
+            UC.Canary.wait_ready, UC.Canary.probe_engine = orig_wait, orig_probe
+        for eng in ("current", "candidate"):
+            rows = [c for c in canary.checks if c["check"] == f"wire:{eng}"]
+            self.assertEqual(len(rows), 1, rows)
+        cur = [c for c in canary.checks if c["check"] == "wire:current"][0]
+        self.assertNotEqual(cur["note"], "engine did not run")
+        cand = [c for c in canary.checks if c["check"] == "wire:candidate"][0]
+        self.assertEqual(cand["result"], "FAIL")
+        self.assertEqual(cand["note"], "engine did not run")
+    def test_wire_tap_write_config_failure_both_did_not_run(self):
+        canary = self.make_canary(extra=("--wire-tap",))
+        orig = UC.Canary.write_config
+        def boom(self, name, engine):
+            raise UC.SetupError("write_config boom")
+        UC.Canary.write_config = boom
+        try:
+            with self.assertRaises(UC.SetupError):
+                canary.run()
+        finally:
+            UC.Canary.write_config = orig
+        for eng in ("current", "candidate"):
+            rows = [c for c in canary.checks if c["check"] == f"wire:{eng}"]
+            self.assertEqual(len(rows), 1, rows)
+            self.assertEqual(rows[0]["note"], "engine did not run")
+    def test_check_wire_header_exactness(self):
+        cases = [
+            ("# flowtilla wire tap v1\n", "PASS", None),
+            ("# flowtilla wire tap v1 extra\n", "PASS", None),
+            ("# flowtilla wire tap v1", "PASS", None),
+            ("# flowtilla wire tap v1X\n", "FAIL", "transcript header not recognised"),
+            ("# flowtilla wire tap v1\tfoo\n", "FAIL", "transcript header not recognised"),
+            ("", "FAIL", "transcript header not recognised"),
+        ]
+        for idx, (first, result, note) in enumerate(cases):
+            with self.subTest(first=first):
+                self.out = self.dir / f"out-hdr-{idx}"
+                canary = self.make_canary(extra=("--wire-tap",))
+                folder = self.out / "wire" / "current"
+                folder.mkdir(parents=True)
+                (folder / "0.wire").write_text(first + ("body\n" if first.endswith("\n") else ""), encoding="utf-8")
+                canary.check_wire("current")
+                self.assertEqual(canary.checks[-1]["result"], result, canary.checks)
+                if note:
+                    self.assertEqual(canary.checks[-1]["note"], note)
+    def test_check_wire_valid_among_bad_passes(self):
+        canary = self.make_canary(extra=("--wire-tap",))
+        folder = self.out / "wire" / "current"
+        folder.mkdir(parents=True)
+        (folder / "bad.wire").write_text("nope\n", encoding="utf-8")
+        (folder / "good.wire").write_text("# flowtilla wire tap v1\n", encoding="utf-8")
+        canary.check_wire("current")
+        self.assertEqual(canary.checks[-1]["result"], "PASS")
+    def test_check_wire_oserror_fails_with_error_text_and_does_not_raise(self):
+        import builtins
+        canary = self.make_canary(extra=("--wire-tap",))
+        folder = self.out / "wire" / "current"
+        folder.mkdir(parents=True)
+        (folder / "0.wire").write_text("# flowtilla wire tap v1\n", encoding="utf-8")
+        orig_open = builtins.open
+        def raising_open(path, *a, **kw):
+            if str(path).endswith(".wire"):
+                raise OSError("simulated open failure")
+            return orig_open(path, *a, **kw)
+        builtins.open = raising_open
+        try:
+            canary.check_wire("current")
+        finally:
+            builtins.open = orig_open
+        self.assertEqual(canary.checks[-1]["result"], "FAIL")
+        self.assertEqual(canary.checks[-1]["note"], "simulated open failure")
+    def test_upgrade_md_wire_capture_check_and_layout(self):
+        text = (ROOT / "tools" / "canary" / "UPGRADE.md").read_text(encoding="utf-8")
+        expected = ("find <out>/wire -type f -name '*.wire' -exec grep -n "
+                    "-e \"/h\"\"ome/\" -e \"/U\"\"sers/\" -e \"/r\"\"oot/\" -e \"~\"\"/\" {} +")
+        self.assertIn(expected, text)
+        self.assertIn("<out>/wire/<engine>/<alias>/<generation>.wire", text)
+        self.assertIn("scan by eye", text)
+        self.assertIn("hostnames", text)
+        self.assertIn("user names", text)
+        self.assertIn("tokens", text)
+        self.assertIn("No matches", text)
     def test_no_home_paths_in_new_files(self):
         home_needle = "/" + "home" + "/"
         tilde_needle = "~" + "/"
