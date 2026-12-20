@@ -361,16 +361,46 @@ Gate status (2026-12-20): met for Basalt 0.10.0 on Qwen4 except E2's last step. 
 the second run (the first found the 0.10.0 build lacked Qwen4), rehearsed rollback (E11), replay corpus (E3), and
 Qwen4 promoted live with a clean 30-minute rollback watch.
 
-## Later (phase 6): swap policy
+## Phase 6: Swap policy and card sharing
 
 With three models, two cards and one model that needs a whole card, the ported rule ("the queue head alone decides the
-next model", `docs/design-rules-scheduling.md` S4) swaps often by design: 73 swaps in one evening on 2026-12-20. The
-architectural part is to make the victim and ordering choice one pure function in the router core that weighs the
-conversations a swap would lose (from `CONV` and the slot table), with the Python rule as the default. The rest is
-policy and configuration.
+next model", `docs/design-rules-scheduling.md` S4) swaps often by design: 73 swaps in one evening on 2026-12-20. Every
+change in this phase sits behind a server switch that is off by default, so the Python rule stays the default and the
+parity tests stand. Card sharing (T6.1-T6.3) was pulled forward on 2026-12-20 at the user's request, to let the coders
+use Qwen4 beside Glimmer on card 0 without a swap; the swap-policy tasks (T6.4-T6.6) follow.
 
+- [ ] T6.1 Card sharing in the router: two models may share one card when both declare `vram-budget-mib`, their cards
+  are known, there is no third model on the card, and budget A + budget B + `vram-reserve-mib` fits the card's NVML
+  total (and the card's live free covers the one not yet loaded). Otherwise S6 applies unchanged, so a model that grew
+  past its budget means a swap, never a failed start. Basalt has no per-process VRAM ceiling: the rule guarantees only
+  the start and each model's `--kv-pool` floor. Server switch `card-share` (needs `co-resident`), off by default; the
+  `kv-pool` key takes a token count or `"full"` (the 0.7 boolean rendered `--kv-pool off`, which 0.8+ refuses).
+  Over budget: a log line and an `over_budget` field on `/v1/cards`; no engine is killed.
+  Design: `docs/card-share-design.md` (card-share lane).
+  - Status (2026-12-20): design note approved (Glimmer KV stays fp16; budgets Glimmer 48,000 MiB, Qwen4 44,000 MiB
+    on card 0's 97,887 MiB); config keys, router rule and server wiring committed on the card-share lane; Opus review
+    and DeepSeek check running, then one fix round and the PR to integration.
+- [ ] T6.2 GPU check and live roll of card sharing on card 0: Glimmer and Qwen4 loaded together under their budgets
+  (Qwen4 with `--gpu-plan kv.per_token` for its floor), `/v1/cards` showing both residents, both answering while the
+  other runs, then `card-share` on in the live config with a 30-minute watch. Rollback: the switch off.
+- [ ] T6.3 Measure card sharing live for a day: how often Glimmer grows past its budget and forces a swap (the
+  `over_budget` count), swaps per hour against the 2026-12-20 baseline, and coder throughput with Qwen4 in use. If
+  Glimmer's growth is the common swap cause, decide on Glimmer KV int8 then, with that evidence (deferred from
+  T6.1: it changes the coders' model output).
+- [ ] T6.4 Swap victim and ordering as one pure function in the router core: given the queue, the residents and the
+  conversations each swap would lose (from `CONV` and the slot table), return the swap to make. The ported S4/S5
+  rule is that function's default; the existing scheduling tests pin it.
+- [ ] T6.5 A second policy behind a switch: prefer the swap that loses the fewest cached conversation tokens, with a
+  fairness bound so no model waits past a set time. Tests for each branch, and a replay of the 2026-12-20 swap events
+  (`FLOWTILLA_EVENTS_DIR`) that shows the swap count it would have made.
+- [ ] T6.6 Live trial of the T6.5 policy: switch on, compare swaps per hour and request latency with the baseline for a
+  day, keep or roll back.
 
-**Card sharing (pulled forward, 2026-12-20).** A separate phase-6 item: two models may share one card when both fit. The user asked for it to speed up coding, since today Qwen4 cannot load beside Glimmer on card 0 without a swap. Basalt has no per-process VRAM ceiling, so the rule guarantees only that a model starts where its whole `vram-budget-mib` is free and holds a `--kv-pool` floor; past that, the ported S6 swap applies unchanged. It sits behind a server switch, `card-share`, off by default, so the Python rule stays the default and the parity tests stand. Design: `docs/card-share-design.md` (card-share lane).
+Gate:
+- Every switch off: the parity and scheduling tests pass unchanged.
+- T6.2: both models resident on card 0 and answering, no rollback signal in the watch.
+- T6.3 and T6.6: a measured result written into this plan (swap counts before and after), and the decision taken.
+
 ## Moved out of this plan
 
 - **Engine profiles** (P4.12): data files for the generic adapter. They are back in `docs/plan.md` as independent work.
