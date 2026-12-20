@@ -176,6 +176,11 @@ fn model_statuses(core: &Core) -> Vec<ModelStatus> {
                 value,
                 progress_percent: None,
                 parked_mib,
+                // The model's own count of finished loads, which the eager
+                // start-up load's row poll reads beside the state word: a
+                // re-place can unload the model between two polls, so a
+                // finished load stands even where the word no longer does.
+                loads_done: entry.loads_done,
             }
         })
         .collect()

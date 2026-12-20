@@ -49,8 +49,8 @@ use flowtilla_hw::hardware::{Hardware, MachineReader, Snapshot};
 use flowtilla_hw::nvml::Nvml;
 use flowtilla_hw::procfs::ProcFs;
 use flowtilla_router::api::{
-    Checked, ModelId, ModelValue, PlacementId, Registry, RegistryCtl, ReplicaBackend, ReplicaId, Reply, RouterError,
-    RouterHandle, Setup, StartupView, Views,
+    Checked, ModelId, ModelStatus, ModelValue, PlacementId, Registry, RegistryCtl, ReplicaBackend, ReplicaId, Reply,
+    RouterError, RouterHandle, Setup, StartupView, Views,
 };
 use flowtilla_server::basalt_kit::{
     deepseek41_shape_model, museglimmer_shape_model, qwen4_shape_model, qwen_shape_model, render_of, KitSettings,
@@ -2925,7 +2925,11 @@ enum EagerRow {
 
 /// The outcome of the eager start-up load as one reading of the model's
 /// status row, given whether a `loading` row and whether a row that says the
-/// model stands up - `loaded`, `parked`, `asleep` - has been seen before.
+/// model stands up - `loaded`, `parked`, `asleep` - has been seen before. A
+/// finished load is read from the row's `loads_done` count as well
+/// ([`eager_beat`]'s reading of the standing row): a re-place can unload the
+/// model between two polls, so the `loaded` the poll missed is read from the
+/// count of finished loads too.
 ///
 /// The `boot_error` the Python's main loop reads
 /// (`serve/server.py:866-869 @ basalt 0db0a4faa`) belongs to the start-up
@@ -2959,6 +2963,29 @@ fn eager_outcome(saw_loading: bool, saw_loaded: bool, value: ModelValue) -> Eage
     }
 }
 
+/// One beat of the eager load's row poll: the row folded into the poll's
+/// memory - whether a `loading` row has been seen, and whether a row that
+/// says the model stands up has been seen - and the decision
+/// [`eager_outcome`] makes over that memory and the row.
+///
+/// A row whose `loads_done` is above 0 stands as the `loaded` the poll may
+/// have missed between its beats: a re-place can unload the model the moment
+/// a load ends (2026-12-19: the shrink ended the model 0.1 ms after the load,
+/// and the 1 s poll never saw the `loaded`), so the count of finished loads
+/// is read as a standing row beside the state word. The poll is the only
+/// reader of [`eager_outcome`]'s memory, and this is its one beat.
+fn eager_beat(saw_loading: &mut bool, saw_loaded: &mut bool, row: &ModelStatus) -> EagerRow {
+    match row.value {
+        ModelValue::Loading => *saw_loading = true,
+        ModelValue::Loaded | ModelValue::Parked | ModelValue::Asleep => *saw_loaded = true,
+        ModelValue::Failed | ModelValue::Unloaded => {}
+    }
+    if row.loads_done > 0 {
+        *saw_loaded = true;
+    }
+    eager_outcome(*saw_loading, *saw_loaded, row.value)
+}
+
 /// The name the eager load's status-row poll matches by (L4): SLOT 0's own
 /// name, the [`startup_registry`] slot entry for index 0 - the name the router
 /// installs the model under at READY, an all-whitespace alias kept as written,
@@ -2989,7 +3016,10 @@ fn eager_poll_name(slots: &[(usize, String)]) -> Option<String> {
 /// `loaded`, `parked`, `asleep`, or an `unloaded` behind a standing row
 /// already seen - is the success that drops the sender and lets the server
 /// serve on, while an `unloaded` after a `loading` that never saw the model
-/// stand up joins the `failed` row as the boot error. A read that cannot reach
+/// stand up joins the `failed` row as the boot error. A finished load is read
+/// from the row's `loads_done` as well ([`eager_beat`]): a re-place can unload
+/// the model between two polls, so an `unloaded` behind a finished load is the
+/// standing row the poll missed, not a boot error. A read that cannot reach
 /// the actor ends the task in silence - by then the stop is running its own
 /// course anyway.
 fn spawn_eager_load(
@@ -3021,7 +3051,9 @@ fn spawn_eager_load(
         // and a standing row is remembered as the `loaded` the poll may
         // have missed between its beats: the core reads `parked` and
         // `asleep` only of a replica that stood up, so any of those three
-        // rows says the load got the model up.
+        // rows says the load got the model up - and so does a row whose
+        // `loads_done` is above 0 ([`eager_beat`]), because a re-place can
+        // unload the model between two polls.
         let mut saw_loading = false;
         let mut saw_loaded = false;
         loop {
@@ -3041,12 +3073,7 @@ fn spawn_eager_load(
             let Some(row) = rows.iter().find(|row| row.name == name) else {
                 continue;
             };
-            match row.value {
-                ModelValue::Loading => saw_loading = true,
-                ModelValue::Loaded | ModelValue::Parked | ModelValue::Asleep => saw_loaded = true,
-                ModelValue::Failed | ModelValue::Unloaded => {}
-            }
-            match eager_outcome(saw_loading, saw_loaded, row.value) {
+            match eager_beat(&mut saw_loading, &mut saw_loaded, row) {
                 EagerRow::Keep => {}
                 EagerRow::Served => return,
                 EagerRow::Failed => {
@@ -3106,7 +3133,7 @@ fn spawn_cards_sampler(
 mod tests {
     use super::{
         basalt_backend, basalt_cache_dir, basalt_launch_vision, basalt_vision, book_settings, cache_root, check_model,
-        checked_books, config_multi, configured_context, drain_deadline, eager_may_start, eager_outcome,
+        checked_books, config_multi, configured_context, drain_deadline, eager_beat, eager_may_start, eager_outcome,
         eager_poll_name, first_card, first_event, first_of, first_snapshot, grammar_on, guarded, guarded_books,
         idle_announce_name, kill_engine_children, lazy_vision, museglimmer_vision_check, parked_footprint_reader,
         placement_launch, report_slots, spawn_cards_sampler, startup_registry, stop_after_first, stop_step, vision_of,
@@ -3124,8 +3151,8 @@ mod tests {
     use flowtilla_hw::fake::FakeHardware;
     use flowtilla_hw::hardware::{CardReading, GpuProcess, Hardware};
     use flowtilla_router::api::{
-        Config, Hooks, ModelValue, ReplicaBackend, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, Setup,
-        Views,
+        Config, Hooks, ModelStatus, ModelValue, ReplicaBackend, ReplicaId, Reply, ReplyWaiter, RouterError,
+        RouterHandle, Setup, Views,
     };
     use flowtilla_server::routes::ServerConfig;
     use std::collections::BTreeMap;
@@ -5626,6 +5653,49 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The reported sequence (2026-12-19, router ecb6654e): the eager load ends
+    /// well and a re-place unloads the model 0.1 ms later, so the poll's next
+    /// row is `unloaded` with the finished load behind it - `loads_done = 1`.
+    /// The start-up is served, not failed: the finished load is the standing
+    /// row the poll missed between its beats. The same rows with no finished
+    /// load (`loads_done = 0`) are the boot failure the existing rule keeps.
+    #[test]
+    fn a_replaced_eager_load_is_served_when_the_load_finished() {
+        let row = |value: ModelValue, loads_done: u64| ModelStatus {
+            name: "m".to_string(),
+            value,
+            error: None,
+            progress_percent: None,
+            parked_mib: None,
+            loads_done,
+        };
+        // Loading, then Unloaded with a finished load behind it: served.
+        let mut saw_loading = false;
+        let mut saw_loaded = false;
+        assert_eq!(
+            eager_beat(&mut saw_loading, &mut saw_loaded, &row(ModelValue::Loading, 0)),
+            EagerRow::Keep,
+            "the load under way keeps the poll going"
+        );
+        assert_eq!(
+            eager_beat(&mut saw_loading, &mut saw_loaded, &row(ModelValue::Unloaded, 1)),
+            EagerRow::Served,
+            "a re-place between two polls is the standing row the poll missed"
+        );
+        // Loading, then Unloaded with no finished load: the existing rule fails it.
+        let mut saw_loading = false;
+        let mut saw_loaded = false;
+        assert_eq!(
+            eager_beat(&mut saw_loading, &mut saw_loaded, &row(ModelValue::Loading, 0)),
+            EagerRow::Keep
+        );
+        assert_eq!(
+            eager_beat(&mut saw_loading, &mut saw_loaded, &row(ModelValue::Unloaded, 0)),
+            EagerRow::Failed,
+            "a load that fell back without ever standing up still fails the start"
+        );
     }
 
     // ---- the signal rules and the force path (`serve/server.py:857-860,

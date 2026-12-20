@@ -178,6 +178,14 @@ pub struct Model {
     /// [`crate::api::Setup::seed_requests`]); a totals reset zeroes it
     /// (`Event::TotalsReset`).
     pub requests_done: u64,
+    /// The loads of this model that ended well since the router started, each
+    /// counted where the load's answer lands ([`crate::schedule`]'s
+    /// `load_answered`, the one place a load is recorded as succeeded). The
+    /// eager start-up load's row poll reads it beside the state word: a re-place
+    /// can unload the model between two polls, so a finished load stands even
+    /// where the row no longer says `loaded` (2026-12-19, the shrink that ended
+    /// the model 0.1 ms after the load).
+    pub loads_done: u64,
 }
 
 /// One model's totals reset in flight (TM10b-2a M2, [`Core::totals_resets`]).
@@ -223,6 +231,7 @@ impl Model {
             pack: None,
             flags: None,
             requests_done: 0,
+            loads_done: 0,
         }
     }
 }
