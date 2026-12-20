@@ -3,7 +3,7 @@
 
 Standard library only. See tools/canary/UPGRADE.md.
 """
-import argparse, base64, json, math, os, signal, socket, statistics, struct, subprocess, sys, time, urllib.error, urllib.request, zlib
+import argparse, base64, json, math, os, secrets, signal, socket, statistics, struct, subprocess, sys, time, traceback, urllib.error, urllib.request, zlib
 from pathlib import Path
 
 COMPARE_PROMPTS = ["What is 2+2?", "Name a primary colour.",
@@ -12,20 +12,23 @@ TOOLS = [{"type": "function", "function": {"name": "get_weather",
             "description": "Get the weather for a city.",
             "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
                            "required": ["city"]}}}]
+# Fixed generated text: >6000 chars (~1500 tokens at 4 chars/token) so the
+# first conversation turn is long enough for the prefix cache to apply.
+CONV_LONG_TEXT = ("The canary checks that repeated conversation prefixes are "
+                  "cached by the model server, and that the second and third "
+                  "turns report cached prompt tokens. ") * 130
 
 class SetupError(Exception):
     pass
 
-class SignalInterrupt(Exception):
+class SignalInterrupt(BaseException):
     def __init__(self, code):
         self.code = code
 
-_interrupted: dict = {"code": None}
 def _on_signal(signum, _frame):
-    _interrupted["code"] = 143 if signum == signal.SIGTERM else 130
-    raise SignalInterrupt(_interrupted["code"])
+    raise SignalInterrupt(143 if signum == signal.SIGTERM else 130)
 
-def http_req(method, url, body=None, timeout=8, headers=None):
+def http_req(method, url, body=None, timeout=300, headers=None):
     data = None
     hdrs = dict(headers or {})
     if body is not None:
@@ -48,36 +51,51 @@ def http_req(method, url, body=None, timeout=8, headers=None):
     except Exception:
         return None, None
 
-def http_stream(url, body, headers=None):
-    """Yield (monotonic_time, parsed_obj_or_'DONE') for each SSE data line."""
+def http_stream(url, body, headers=None, timeout=300):
+    """Return (status, events). Events are (monotonic_time, parsed_obj_or_'DONE')
+    or a {'__error__': reason} sentinel on a mid-stream error."""
     data = json.dumps(body).encode()
     hdrs = {"Content-Type": "application/json"}
     hdrs.update(headers or {})
     req = urllib.request.Request(url, data=data, headers=hdrs, method="POST")
     try:
-        resp = urllib.request.urlopen(req, timeout=30)
+        resp = urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:
         return e.code, None
     except Exception:
         return None, None
     events = []
-    for line in resp:
-        t = time.monotonic()
-        text = line.decode(errors="replace").strip()
-        if not text.startswith("data:"):
-            continue
-        payload = text[5:].strip()
-        if payload == "[DONE]":
-            events.append((t, "DONE"))
-            break
+    try:
+        for line in resp:
+            t = time.monotonic()
+            text = line.decode(errors="replace").strip()
+            if not text.startswith("data:"):
+                continue
+            payload = text[5:].strip()
+            if payload == "[DONE]":
+                events.append((t, "DONE"))
+                break
+            try:
+                events.append((t, json.loads(payload)))
+            except Exception:
+                events.append((t, {"__error__": f"non-JSON SSE payload: {payload[:80]}"}))
+                break
+    except Exception as e:
+        events.append((time.monotonic(), {"__error__": f"stream error: {e}"}))
+    finally:
         try:
-            events.append((t, json.loads(payload)))
+            resp.close()
         except Exception:
             pass
     return 200, events
 
+def stream_error(events):
+    for _t, obj in events or []:
+        if isinstance(obj, dict) and "__error__" in obj:
+            return str(obj["__error__"])
+    return None
+
 def make_png_b64():
-    # 8x8 solid red PNG, built in code.
     def chunk(kind, data):
         c = struct.pack(">I", len(data)) + kind + data
         return c + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
@@ -88,11 +106,11 @@ def make_png_b64():
 
 def event_shape(events):
     kinds = []
-    for _t, obj in events:
+    for _t, obj in events or []:
         if obj == "DONE":
             kinds.append("done")
             continue
-        if not isinstance(obj, dict):
+        if not isinstance(obj, dict) or "__error__" in obj:
             continue
         if isinstance(obj.get("usage"), dict):
             kinds.append("usage")
@@ -117,8 +135,8 @@ def event_shape(events):
 def stream_summary(events):
     pt = ct = None
     finish = None
-    for _t, obj in events:
-        if isinstance(obj, dict):
+    for _t, obj in events or []:
+        if isinstance(obj, dict) and "__error__" not in obj:
             if isinstance(obj.get("usage"), dict):
                 pt = obj["usage"].get("prompt_tokens")
                 ct = obj["usage"].get("completion_tokens")
@@ -126,6 +144,18 @@ def stream_summary(events):
                 if ch.get("finish_reason"):
                     finish = ch["finish_reason"]
     return pt, ct, finish
+
+def metrics_loaded(data, alias):
+    if not isinstance(data, dict):
+        return False
+    rows = data.get("models")
+    if not isinstance(rows, list):
+        return False
+    for r in rows:
+        if isinstance(r, dict) and r.get("id") == alias:
+            status = r.get("status")
+            return isinstance(status, dict) and status.get("value") == "loaded"
+    return False
 
 def chat_url(port):
     return f"http://127.0.0.1:{port}/v1/chat/completions"
@@ -137,14 +167,33 @@ def base_body(alias, prompt, max_tokens, stream=False, **extra):
     return b
 
 def check_tool_answer(payload, stream_events):
-    """Return (ok, why, found) from a non-streaming payload or SSE events."""
+    """Return (ok, why, found) from a non-streaming payload or SSE events.
+    Streaming tool calls arrive in fragments per `index`: accumulate the
+    name from the first delta that has one and concatenate argument
+    fragments, then parse JSON once."""
     calls = []
     if stream_events is not None:
+        if stream_error(stream_events):
+            return False, stream_error(stream_events), None
+        by_index = {}
+        order = []
         for _t, obj in stream_events:
-            if isinstance(obj, dict):
-                for ch in obj.get("choices") or []:
-                    for tc in (ch.get("delta") or {}).get("tool_calls") or []:
-                        calls.append(tc)
+            if not isinstance(obj, dict):
+                continue
+            for ch in obj.get("choices") or []:
+                for tc in (ch.get("delta") or {}).get("tool_calls") or []:
+                    if not isinstance(tc, dict):
+                        continue
+                    idx = tc.get("index", 0)
+                    if idx not in by_index:
+                        by_index[idx] = {"index": idx, "function": {"name": None, "arguments": ""}}
+                        order.append(idx)
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        by_index[idx]["function"]["name"] = fn["name"]
+                    if fn.get("arguments"):
+                        by_index[idx]["function"]["arguments"] += fn["arguments"]
+        calls = [by_index[i] for i in order]
     elif isinstance(payload, dict):
         for ch in payload.get("choices") or []:
             calls.extend((ch.get("message") or {}).get("tool_calls") or [])
@@ -169,7 +218,10 @@ class Canary:
         self.reserved = False
         self.proc = None
         self.proc_name = None
+        self.smoke_proc = None
+        self.step = "reserve"
         self.setup_error = None
+        self.error_traceback = None
 
     def emit(self, result, check, note=""):
         print(f"{result} {check}" + (f": {note}" if note else ""), flush=True)
@@ -182,21 +234,22 @@ class Canary:
 
     def release(self):
         if not self.reserved:
-            return
-        deadline = time.monotonic() + 20
+            return False
+        deadline = time.monotonic() + max(0.0, getattr(self.a, "release_retry", 20.0))
         ok = False
-        while time.monotonic() <= deadline:
+        while True:
             code, _ = http_req("POST", f"{self.a.router.rstrip('/')}/v1/cards",
                                {"release": [self.a.card], "holder": self.a.holder}, timeout=5)
             if code and 200 <= code < 300:
                 ok = True
                 break
+            if time.monotonic() >= deadline:
+                break
             time.sleep(1)
         self.reserved = False
-        if ok:
-            print("PASS release", flush=True)
-        else:
-            print("FAIL release: router did not confirm release", flush=True)
+        self.record("release", "-", "-", "PASS" if ok else "FAIL",
+                    "" if ok else "router did not confirm release")
+        return ok
 
     def reserve(self):
         deadline = time.monotonic() + max(1.0, self.a.ready_timeout)
@@ -212,8 +265,7 @@ class Canary:
             if time.monotonic() >= deadline:
                 raise SetupError("router did not answer reservation")
             time.sleep(0.5)
-        # Clear-wait: poll until residents hold nothing but holder / hold: entries.
-        deadline = time.monotonic() + max(1.0, self.a.ready_timeout)
+        deadline = time.monotonic() + max(1.0, getattr(self.a, "clear_timeout", 300.0))
         while True:
             code, data = http_req("GET", f"{self.a.router.rstrip('/')}/v1/cards", timeout=8)
             clear = False
@@ -221,9 +273,13 @@ class Canary:
                 for c in data["cards"]:
                     if isinstance(c, dict) and c.get("card") == self.a.card:
                         residents = c.get("residents") or []
-                        if isinstance(residents, list):
-                            clear = all(r == self.a.holder or (isinstance(r, str) and r.startswith("hold:"))
-                                        for r in residents)
+                        free = c.get("free_mib")
+                        clear = (c.get("reserved_by") == self.a.holder
+                                 and isinstance(residents, list)
+                                 and all(r == self.a.holder or (isinstance(r, str) and r.startswith("hold:"))
+                                         for r in residents)
+                                 and isinstance(free, (int, float)) and not isinstance(free, bool)
+                                 and free >= getattr(self.a, "min_free_mib", 80000))
                         break
             if clear:
                 self.record("reserve", "-", "-", "PASS", f"card {self.a.card} reserved and clear")
@@ -233,7 +289,32 @@ class Canary:
                 raise SetupError("card not clear")
             time.sleep(0.5)
 
+    def ensure_reserved(self):
+        """Re-reserve if the reservation is gone (e.g. router restart)."""
+        code, data = http_req("GET", f"{self.a.router.rstrip('/')}/v1/cards", timeout=8)
+        if code != 200 or not isinstance(data, dict) or not isinstance(data.get("cards"), list):
+            return
+        for c in data["cards"]:
+            if isinstance(c, dict) and c.get("card") == self.a.card:
+                if c.get("reserved_by") != self.a.holder:
+                    code2, _ = http_req("POST", f"{self.a.router.rstrip('/')}/v1/cards",
+                                        {"reserve": [self.a.card], "holder": self.a.holder,
+                                         "pid": os.getpid()}, timeout=8)
+                    if code2 and 200 <= code2 < 300:
+                        self.reserved = True
+                        print("re-reserved after a router restart", flush=True)
+                    else:
+                        print(f"re-reserve failed (HTTP {code2})", flush=True)
+                return
+
+    def _kill_group(self, proc, sig):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
     def run_smoke(self):
+        self.step = "smoke"
         if self.a.dry_run or self.a.skip_smoke:
             self.record("smoke", "-", "-", "SKIP", "dry-run or --skip-smoke")
             return
@@ -243,47 +324,93 @@ class Canary:
             return
         out_log = Path(self.a.out) / "smoke.log"
         try:
-            with open(out_log, "w", encoding="utf-8") as log:
-                proc = subprocess.run(
-                    [str(script), "--gpu", str(self.a.card), "--flowtilla", str(self.a.flowtilla),
-                     "--basalt", str(self.a.candidate_engine), "--model", str(self.a.pack),
-                     "--alias", str(self.a.alias), "--avoid-port", str(self.a.port)],
-                    stdout=log, stderr=subprocess.STDOUT, timeout=600)
-            rc = proc.returncode
+            log_f = open(out_log, "w", encoding="utf-8")
         except Exception as e:
             self.record("smoke", "-", "-", "FAIL", str(e))
             return
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                [str(script), "--gpu", str(self.a.card), "--flowtilla", str(self.a.flowtilla),
+                 "--basalt", str(self.a.candidate_engine), "--model", str(self.a.pack),
+                 "--alias", str(self.a.alias), "--avoid-port", str(self.a.port)],
+                stdout=log_f, stderr=subprocess.STDOUT, start_new_session=True)
+            self.smoke_proc = proc
+            rc = proc.wait(timeout=getattr(self.a, "smoke_timeout", 1200.0))
+        except subprocess.TimeoutExpired:
+            if proc is not None:
+                self._kill_group(proc, signal.SIGTERM)
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    self._kill_group(proc, signal.SIGKILL)
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+            self.record("smoke", "-", "-", "FAIL", f"timeout after {getattr(self.a, 'smoke_timeout', 1200.0)}s")
+            return
+        except SignalInterrupt:
+            if proc is not None:
+                self._kill_group(proc, signal.SIGTERM)
+                self._kill_group(proc, signal.SIGKILL)
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+            raise
+        except Exception as e:
+            if proc is not None:
+                self._kill_group(proc, signal.SIGTERM)
+                self._kill_group(proc, signal.SIGKILL)
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+            self.record("smoke", "-", "-", "FAIL", str(e))
+            return
+        finally:
+            # Keep the handle until wait() above has finished, then drop it.
+            if self.smoke_proc is proc:
+                self.smoke_proc = None
+            try:
+                log_f.close()
+            except Exception:
+                pass
         self.record("smoke", "-", "-", "PASS" if rc == 0 else "FAIL",
                     f"exit {rc}, output in {out_log.name}" if rc else f"output in {out_log.name}")
 
     def stop_proc(self):
         if not self.proc:
             return
-        proc, self.proc = self.proc, None
+        proc = self.proc
         try:
             os.killpg(proc.pid, signal.SIGTERM)
-        except Exception:
+        except (ProcessLookupError, PermissionError, OSError):
             pass
         deadline = time.monotonic() + 30
         while proc.poll() is None and time.monotonic() < deadline:
             time.sleep(0.2)
-        if proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except Exception:
-                pass
+        # Always SIGKILL the whole group, even if the leader already exited:
+        # a child that ignores SIGTERM must not survive.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
         try:
             proc.wait(timeout=5)
         except Exception:
             pass
+        if self.proc is proc:
+            self.proc = None
 
     def write_config(self, name, engine):
         out = Path(self.a.out)
         cache = out / f"cache-{name}"
         cache.mkdir(parents=True, exist_ok=True)
-        cfg = {"version": 2, "models": [{"alias": self.a.alias, "model": str(self.a.pack),
+        cfg = {"version": 2, "server": {"model-cache-mib": 0}, "models": [{"alias": self.a.alias, "model": str(self.a.pack),
                 "gpu": self.a.card, "engine-bin": str(engine), "max-running": 2,
-                "conversation-cache-dir": str(cache)}]}
+                "conversation-cache-dir": str(cache), "conversation-cache-min-tokens": 1024}]}
         path = out / f"config-{name}.json"
         path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
         return path
@@ -298,11 +425,14 @@ class Canary:
                 code2, data = http_req("GET", f"http://127.0.0.1:{self.a.port}/v1/models", timeout=3)
                 if code2 == 200 and isinstance(data, dict) and isinstance(data.get("data"), list) and \
                         any(isinstance(m, dict) and m.get("id") == self.a.alias for m in data["data"]):
-                    return True
+                    code3, mdata = http_req("GET", f"http://127.0.0.1:{self.a.port}/metrics", timeout=3)
+                    if code3 == 200 and metrics_loaded(mdata, self.a.alias):
+                        return True
             time.sleep(0.2)
         return False
 
     def run_engine(self, name, engine):
+        self.step = f"start:{name}"
         result = {"ready": False, "probes": {}}
         self.engines[name] = result
         cfg_path = self.write_config(name, engine)
@@ -320,17 +450,15 @@ class Canary:
             log_f.close()
             self.mark_not_reached(name)
             return result
-        ready = self.wait_ready(name)
-        result["ready"] = ready
-        result["log"] = str(log_path)
-        if not ready:
-            self.record(f"start:{name}", "-", "-", "FAIL", "not ready within timeout")
-            self.stop_proc()
-            log_f.close()
-            self.mark_not_reached(name)
-            return result
-        self.record(f"start:{name}", "-", "-", "PASS")
         try:
+            ready = self.wait_ready(name)
+            result["ready"] = ready
+            result["log"] = str(log_path)
+            if not ready:
+                self.record(f"start:{name}", "-", "-", "FAIL", "not ready within timeout")
+                self.mark_not_reached(name)
+                return result
+            self.record(f"start:{name}", "-", "-", "PASS")
             self.probe_engine(name, result)
         finally:
             self.stop_proc()
@@ -340,13 +468,14 @@ class Canary:
     def mark_not_reached(self, name):
         for key in ("conversation", "tool", "image", "compare", "perf"):
             self.engines[name]["probes"][key] = {"status": "not reached"}
-        # Per-engine probe lines are "not reached" via SKIP, start already FAILed.
         for key in ("conversation", "tool", "image"):
-            self.emit("SKIP", f"{key}:{name}", "not reached")
+            self.emit("FAIL", f"{key}:{name}", "not reached")
 
     def fetch_props(self, name, result):
-        code, data = http_req("GET", f"http://127.0.0.1:{self.a.port}/props?model={self.a.alias}", timeout=5)
-        code_h, health = http_req("GET", f"http://127.0.0.1:{self.a.port}/health", timeout=5)
+        code, data = http_req("GET", f"http://127.0.0.1:{self.a.port}/props?model={self.a.alias}",
+                              timeout=self.a.request_timeout)
+        code_h, health = http_req("GET", f"http://127.0.0.1:{self.a.port}/health",
+                                  timeout=self.a.request_timeout)
         props = data if isinstance(data, dict) else {}
         modalities = props.get("modalities") if isinstance(props.get("modalities"), dict) else None
         result["props"] = {"status": code, "body": props, "modalities": modalities,
@@ -371,13 +500,20 @@ class Canary:
         self.probe_perf(name, result)
 
     def probe_conversation(self, name, result):
+        self.step = f"conversation:{name}"
+        self.ensure_reserved()
         session = f"upgrade-canary-{os.getpid()}"
         messages, turns = [], []
         ok = True
         for i in range(3):
-            messages.append({"role": "user", "content": f"Turn {i + 1}: remember the number 42."})
+            if i == 0:
+                content = CONV_LONG_TEXT + "\nTurn 1: remember the number 42."
+            else:
+                content = f"Turn {i + 1}: remember the number 42."
+            messages.append({"role": "user", "content": content})
             code, data = http_req("POST", chat_url(self.a.port),
                                   base_body(self.a.alias, "", 16, messages=messages),
+                                  timeout=self.a.request_timeout,
                                   headers={"x-session-id": session})
             turns.append({"turn": i + 1, "status": code, "body": data if isinstance(data, dict) else None})
             if code != 200 or not isinstance(data, dict):
@@ -397,18 +533,30 @@ class Canary:
                   "" if ok else "cached_tokens not > 0 on turn 2/3 or request failed")
 
     def probe_tool(self, name, result):
+        self.step = f"tool:{name}"
+        self.ensure_reserved()
         ok, why = True, ""
         detail = {}
         for stream in (False, True):
             body = base_body(self.a.alias, "What is the weather in Paris?", 32, stream=stream,
                              tools=TOOLS, tool_choice="required")
             if stream:
-                code, events = http_stream(chat_url(self.a.port), body)
-                good, why_s, found = check_tool_answer(None, events if code == 200 else None)
+                code, events = http_stream(chat_url(self.a.port), body, timeout=self.a.request_timeout)
+                if code != 200:
+                    good, why_s, found = False, f"HTTP {code}", None
+                elif events is None:
+                    good, why_s, found = False, "stream returned no events", None
+                else:
+                    good, why_s, found = check_tool_answer(None, events)
                 detail["streaming"] = {"status": code, "ok": good, "found": found}
             else:
-                code, data = http_req("POST", chat_url(self.a.port), body)
-                good, why_s, found = check_tool_answer(data if code == 200 else None, None)
+                code, data = http_req("POST", chat_url(self.a.port), body, timeout=self.a.request_timeout)
+                if code != 200:
+                    good, why_s, found = False, f"HTTP {code}", None
+                elif not isinstance(data, dict):
+                    good, why_s, found = False, "non-JSON response", None
+                else:
+                    good, why_s, found = check_tool_answer(data, None)
                 detail["non_streaming"] = {"status": code, "ok": good, "found": found}
             if not good:
                 ok, why = False, why_s
@@ -416,15 +564,21 @@ class Canary:
         self.emit("PASS" if ok else "FAIL", f"tool:{name}", why)
 
     def probe_image(self, name, result):
+        self.step = f"image:{name}"
+        self.ensure_reserved()
         if not result.get("vision_on"):
-            result["probes"]["image"] = {"status": "SKIP", "why": "vision off"}
-            self.emit("SKIP", f"image:{name}", "vision off")
+            if self.a.vision == "auto" and not isinstance(result.get("props", {}).get("modalities"), dict):
+                note = "cannot tell whether the model reads images"
+            else:
+                note = "vision off"
+            result["probes"]["image"] = {"status": "SKIP", "why": note}
+            self.emit("SKIP", f"image:{name}", note)
             return
         body = {"model": self.a.alias, "temperature": 0, "seed": 1, "max_tokens": 32, "stream": False,
                 "messages": [{"role": "user", "content": [
                     {"type": "text", "text": "What do you see?"},
                     {"type": "image_url", "image_url": {"url": make_png_b64()}}]}]}
-        code, data = http_req("POST", chat_url(self.a.port), body)
+        code, data = http_req("POST", chat_url(self.a.port), body, timeout=self.a.request_timeout)
         content = ""
         if isinstance(data, dict):
             content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
@@ -434,37 +588,65 @@ class Canary:
         self.emit("PASS" if ok else "FAIL", f"image:{name}", "" if ok else f"HTTP {code} or empty content")
 
     def probe_compare(self, name, result):
+        self.step = f"compare:{name}"
+        self.ensure_reserved()
         rows = []
+        ok = True
         for prompt in COMPARE_PROMPTS:
             code, events = http_stream(chat_url(self.a.port),
                                        base_body(self.a.alias, prompt, 48, stream=True,
-                                                 stream_options={"include_usage": True}))
+                                                 stream_options={"include_usage": True}),
+                                       timeout=self.a.request_timeout)
             if code != 200:
-                rows.append({"prompt": prompt, "status": code})
+                rows.append({"prompt": prompt, "status": code, "error": f"HTTP {code}"})
+                ok = False
+                continue
+            if events is None:
+                rows.append({"prompt": prompt, "error": "stream returned no events"})
+                ok = False
+                continue
+            err = stream_error(events)
+            if err:
+                rows.append({"prompt": prompt, "error": err})
+                ok = False
                 continue
             pt, ct, finish = stream_summary(events)
             rows.append({"prompt": prompt, "prompt_tokens": pt, "completion_tokens": ct,
                          "finish_reason": finish, "event_shape": event_shape(events)})
-        ok = all("prompt_tokens" in r for r in rows)
+            if not isinstance(pt, int) or isinstance(pt, bool) or pt <= 0 or not isinstance(finish, str) or not finish:
+                ok = False
         result["probes"]["compare"] = {"status": "PASS" if ok else "FAIL", "prompts": rows}
-        self.emit("PASS" if ok else "FAIL", f"compare:{name}")
+        self.emit("PASS" if ok else "FAIL", f"compare:{name}",
+                  "" if ok else "missing finish_reason or prompt_tokens <= 0 or stream error")
 
     def probe_perf(self, name, result):
+        self.step = f"perf:{name}"
+        self.ensure_reserved()
         sentence = "The quick brown fox jumps over the lazy dog. "
-        prompt = sentence * 200  # ~9000 chars -> ~2250 estimated tokens
+        requested = max(1, self.a.runs)
         runs = []
-        for _ in range(max(1, self.a.runs)):
+        for idx in range(requested):
+            nonce = secrets.token_hex(8)
+            prompt = f"Unique nonce: {nonce}\n" + sentence * 200
             start = time.monotonic()
             code, events = http_stream(chat_url(self.a.port),
                                        base_body(self.a.alias, prompt, 256, stream=True,
-                                                 stream_options={"include_usage": True}))
+                                                 stream_options={"include_usage": True}),
+                                       timeout=self.a.request_timeout)
             if code != 200:
-                runs.append({"status": code})
+                runs.append({"status": f"HTTP {code}"})
+                continue
+            if events is None:
+                runs.append({"status": "stream returned no events"})
+                continue
+            err = stream_error(events)
+            if err:
+                runs.append({"status": err})
                 continue
             first = last = None
             pt = ct = None
             for t, obj in events or []:
-                if isinstance(obj, dict):
+                if isinstance(obj, dict) and "__error__" not in obj:
                     if isinstance(obj.get("usage"), dict):
                         pt = obj["usage"].get("prompt_tokens")
                         ct = obj["usage"].get("completion_tokens")
@@ -476,31 +658,45 @@ class Canary:
                             last = t
                 elif obj == "DONE":
                     last = last or t
-            if first is None or not pt or not ct:
+            if first is None or last is None or not isinstance(pt, int) or isinstance(pt, bool) \
+                    or not isinstance(ct, int) or isinstance(ct, bool):
                 runs.append({"status": "no timing/usage"})
                 continue
             ttft = first - start
-            decode_dur = max(0.001, (last or first) - first)
-            runs.append({"ttft_s": ttft, "decode_tok_s": ct / decode_dur,
-                         "prefill_tok_s": pt / max(0.001, ttft),
+            decode_dur = last - first
+            if ttft <= 0 or decode_dur <= 0 or ct < 2 or pt <= 0:
+                runs.append({"status": "invalid timing"})
+                continue
+            runs.append({"ttft_s": ttft, "decode_tok_s": (ct - 1) / decode_dur,
+                         "prefill_tok_s": pt / ttft,
                          "prompt_tokens": pt, "completion_tokens": ct})
         good = [r for r in runs if "decode_tok_s" in r]
         if good:
             med = {"ttft_s": statistics.median(r["ttft_s"] for r in good),
                    "decode_tok_s": statistics.median(r["decode_tok_s"] for r in good),
                    "prefill_tok_s": statistics.median(r["prefill_tok_s"] for r in good)}
-            result["probes"]["perf"] = {"status": "PASS", "runs": runs, "median": med}
         else:
-            result["probes"]["perf"] = {"status": "FAIL", "runs": runs}
-            med = {}
-        self.emit("PASS" if good else "FAIL", f"perf:{name}")
+            med = None
+        if len(good) == requested and med is not None:
+            result["probes"]["perf"] = {"status": "PASS", "runs": runs, "median": med}
+            self.emit("PASS", f"perf:{name}")
+        else:
+            probe = {"status": "FAIL", "runs": runs}
+            if med is not None:
+                probe["median"] = med
+            result["probes"]["perf"] = probe
+            self.emit("FAIL", f"perf:{name}", f"{len(good)}/{requested} timed runs")
 
     def compare_probe(self, key, check_name):
         cur = self.engines.get("current", {}).get("probes", {}).get(key, {})
         cand = self.engines.get("candidate", {}).get("probes", {}).get(key, {})
         cs, ns = cur.get("status"), cand.get("status")
-        if cs in (None, "not reached", "SKIP") or ns in (None, "not reached", "SKIP"):
-            self.record(check_name, str(cs), str(ns), "SKIP", "not reached" if "not reached" in (cs, ns) or cs is None or ns is None else "skipped on an engine")
+        if cs == "SKIP" or ns == "SKIP":
+            self.record(check_name, str(cs), str(ns), "SKIP", "skipped on an engine")
+            return
+        if cs in (None, "not reached") or ns in (None, "not reached"):
+            engine = "current" if cs in (None, "not reached") else "candidate"
+            self.record(check_name, str(cs), str(ns), "FAIL", f"not reached on {engine}")
             return
         if cs == "PASS" and ns == "PASS":
             self.record(check_name, cs, ns, "PASS")
@@ -518,16 +714,23 @@ class Canary:
         if self.a.vision == "off":
             self.record("vision", "-", "-", "SKIP", "vision off")
         else:
-            cm = self.engines.get("current", {}).get("props", {}).get("modalities")
-            nm = self.engines.get("candidate", {}).get("props", {}).get("modalities")
-            if cm is None or nm is None:
-                self.record("vision", str(cm), str(nm), "SKIP", "no /props modalities")
-            elif cm == nm:
-                self.record("vision", json.dumps(cm, sort_keys=True),
-                            json.dumps(nm, sort_keys=True), "PASS")
+            missing = []
+            mods = {}
+            for eng in ("current", "candidate"):
+                m = self.engines.get(eng, {}).get("props", {}).get("modalities")
+                mods[eng] = m
+                if not isinstance(m, dict):
+                    missing.append(eng)
+            if missing:
+                for eng in missing:
+                    self.record(f"vision:{eng}", "-", "-", "FAIL",
+                                "cannot tell whether the model reads images")
+            elif mods["current"] == mods["candidate"]:
+                self.record("vision", json.dumps(mods["current"], sort_keys=True),
+                            json.dumps(mods["candidate"], sort_keys=True), "PASS")
             else:
-                self.record("vision", json.dumps(cm, sort_keys=True),
-                            json.dumps(nm, sort_keys=True), "FAIL", "vision status fields differ")
+                self.record("vision", json.dumps(mods["current"], sort_keys=True),
+                            json.dumps(mods["candidate"], sort_keys=True), "FAIL", "vision status fields differ")
         self.compare_prompts()
         self.compare_perf()
 
@@ -536,11 +739,30 @@ class Canary:
         cand = self.engines.get("candidate", {}).get("probes", {}).get("compare", {})
         if cur.get("status") in (None, "not reached") or cand.get("status") in (None, "not reached") \
                 or "prompts" not in cur or "prompts" not in cand:
+            engine = "current" if cur.get("status") in (None, "not reached") or "prompts" not in cur else "candidate"
             for i in range(len(COMPARE_PROMPTS)):
-                self.record(f"compare:{i + 1}", "-", "-", "SKIP", "not reached")
+                self.record(f"compare:{i + 1}", "-", "-", "FAIL", f"not reached on {engine}")
+            return
+        if len(cur["prompts"]) != len(cand["prompts"]):
+            for i in range(max(len(cur["prompts"]), len(cand["prompts"]))):
+                self.record(f"compare:{i + 1}", str(len(cur["prompts"])), str(len(cand["prompts"])),
+                            "FAIL", "compare row count differs")
             return
         for i, (c, n) in enumerate(zip(cur["prompts"], cand["prompts"])):
-            if c.get("event_shape") != n.get("event_shape"):
+            if c.get("error") or n.get("error") or "status" in c or "status" in n:
+                self.record(f"compare:{i + 1}", str(c.get("error") or c.get("status")),
+                            str(n.get("error") or n.get("status")), "FAIL", "compare request failed")
+            elif c.get("event_shape") != n.get("event_shape"):
+                self.record(f"compare:{i + 1}", str(c.get("event_shape")), str(n.get("event_shape")),
+                            "FAIL", "event shape differ")
+            elif not isinstance(c.get("prompt_tokens"), int) or isinstance(c.get("prompt_tokens"), bool) \
+                    or not isinstance(n.get("prompt_tokens"), int) or isinstance(n.get("prompt_tokens"), bool) \
+                    or c.get("prompt_tokens", 0) <= 0 or n.get("prompt_tokens", 0) <= 0 \
+                    or not isinstance(c.get("finish_reason"), str) or not c.get("finish_reason") \
+                    or not isinstance(n.get("finish_reason"), str) or not n.get("finish_reason"):
+                self.record(f"compare:{i + 1}", str(c.get("prompt_tokens")), str(n.get("prompt_tokens")),
+                            "FAIL", "missing finish_reason or prompt_tokens <= 0")
+            elif c.get("event_shape") != n.get("event_shape"):
                 self.record(f"compare:{i + 1}", str(c.get("event_shape")), str(n.get("event_shape")),
                             "FAIL", "event shape differ")
             elif c.get("prompt_tokens") != n.get("prompt_tokens"):
@@ -564,9 +786,10 @@ class Canary:
     def compare_perf(self):
         cur = self.engines.get("current", {}).get("probes", {}).get("perf", {})
         cand = self.engines.get("candidate", {}).get("probes", {}).get("perf", {})
-        if "median" not in cur or "median" not in cand:
+        if "median" not in cur or "median" not in cand or cur.get("status") != "PASS" or cand.get("status") != "PASS":
+            engine = "current" if "median" not in cur or cur.get("status") != "PASS" else "candidate"
             for m in ("decode", "prefill", "ttft"):
-                self.record(f"perf:{m}", "-", "-", "SKIP", "not reached")
+                self.record(f"perf:{m}", "-", "-", "FAIL", f"not reached on {engine}")
             return
         th = self.a.threshold
         for key, label, higher_bad in (("decode_tok_s", "decode", False),
@@ -589,8 +812,15 @@ class Canary:
                     "candidate_engine": str(self.a.candidate_engine), "pack": str(self.a.pack),
                     "alias": self.a.alias, "port": self.a.port, "threshold": self.a.threshold,
                     "runs": self.a.runs, "vision": self.a.vision, "dry_run": self.a.dry_run,
-                    "skip_smoke": self.a.skip_smoke},
+                    "skip_smoke": self.a.skip_smoke,
+                    "request_timeout": getattr(self.a, "request_timeout", 300.0),
+                    "clear_timeout": getattr(self.a, "clear_timeout", 300.0),
+                    "min_free_mib": getattr(self.a, "min_free_mib", 80000),
+                    "smoke_timeout": getattr(self.a, "smoke_timeout", 1200.0),
+                    "release_retry": getattr(self.a, "release_retry", 20.0)},
                   "checks": self.checks, "engines": self.engines}
+        if self.error_traceback:
+            report["traceback"] = self.error_traceback
         (out / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
         lines = ["# Upgrade canary report", "",
                  "| check | current | candidate | result | note |",
@@ -606,11 +836,15 @@ class Canary:
         except Exception as e:
             raise SetupError(f"cannot create --out: {e}")
         try:
+            self.step = "reserve"
             self.reserve()
             self.run_smoke()
             self.run_engine("current", self.a.current_engine)
             self.run_engine("candidate", self.a.candidate_engine)
             self.do_compare()
+        except SignalInterrupt:
+            self.record("interrupted", "-", "-", "FAIL", f"interrupted during {self.step}")
+            raise
         finally:
             self.stop_proc()
             self.release()
@@ -623,7 +857,7 @@ def parse_args(argv):
     ap = argparse.ArgumentParser(description="Engine-upgrade canary: current vs candidate engine.")
     ap.add_argument("--card", type=int, default=None)
     ap.add_argument("--router", default="http://127.0.0.1:8000")
-    ap.add_argument("--holder", default="flowtilla-upgrade-canary")
+    ap.add_argument("--holder", default=f"flowtilla-upgrade-canary-{os.getpid()}")
     ap.add_argument("--flowtilla", default=None)
     ap.add_argument("--current-engine", dest="current_engine", default=None)
     ap.add_argument("--candidate-engine", dest="candidate_engine", default=None)
@@ -637,6 +871,11 @@ def parse_args(argv):
     ap.add_argument("--skip-smoke", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--ready-timeout", type=float, default=300.0)
+    ap.add_argument("--clear-timeout", type=float, default=300.0)
+    ap.add_argument("--min-free-mib", type=float, default=80000.0)
+    ap.add_argument("--request-timeout", type=float, default=300.0)
+    ap.add_argument("--smoke-timeout", type=float, default=1200.0)
+    ap.add_argument("--release-retry", type=float, default=20.0)
     args = ap.parse_args(argv)
     if args.card is None or args.card < 0:
         ap.error("--card is required and must be >= 0")
@@ -644,8 +883,10 @@ def parse_args(argv):
         ap.error("--current-engine, --candidate-engine and --pack are required")
     if not (1 <= args.port <= 65535):
         ap.error("--port must be 1-65535")
-    if args.threshold < 0 or args.runs < 1 or args.ready_timeout <= 0:
-        ap.error("bad --threshold/--runs/--ready-timeout")
+    if args.threshold < 0 or args.runs < 1 or args.ready_timeout <= 0 or args.clear_timeout <= 0 \
+            or args.request_timeout <= 0 or args.smoke_timeout <= 0 or args.release_retry < 0 \
+            or args.min_free_mib < 0:
+        ap.error("bad --threshold/--runs/--timeouts/--min-free-mib")
     if args.dry_run and args.flowtilla is None:
         args.flowtilla = str(Path(__file__).resolve().parent / "fake_flowtilla.py")
     if args.flowtilla is None:
@@ -658,6 +899,20 @@ def parse_args(argv):
             ap.error(f"{label} file not found: {p}")
     return args
 
+def _cleanup_and_report(canary, overall="FAIL"):
+    try:
+        canary.stop_proc()
+    except Exception:
+        pass
+    try:
+        canary.release()
+    except Exception:
+        pass
+    try:
+        canary.write_report(overall)
+    except Exception:
+        pass
+
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     signal.signal(signal.SIGINT, _on_signal)
@@ -666,29 +921,15 @@ def main(argv=None):
     try:
         return canary.run()
     except SignalInterrupt as e:
-        try:
-            canary.stop_proc()
-        except Exception:
-            pass
-        try:
-            canary.release()
-        except Exception:
-            pass
-        try:
-            canary.write_report("FAIL")
-        except Exception:
-            pass
+        _cleanup_and_report(canary)
         return e.code
     except SetupError as e:
-        try:
-            canary.stop_proc()
-        except Exception:
-            pass
-        try:
-            canary.release()
-        except Exception:
-            pass
+        _cleanup_and_report(canary)
         print(f"setup error: {e}", file=sys.stderr, flush=True)
+        return 2
+    except Exception:
+        canary.error_traceback = traceback.format_exc()
+        _cleanup_and_report(canary)
         return 2
 
 if __name__ == "__main__":

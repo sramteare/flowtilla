@@ -17,7 +17,14 @@ candidate through `tools/smoke/basalt_smoke.sh`, then boots each engine under
   and SSE event shape are compared (text is not: decode is not
   deterministic);
 - perf: median of `--runs` long-prompt runs — TTFT, decode tok/s and
-  prefill tok/s, compared against `--threshold` percent.
+  prefill tok/s, compared against `--threshold` percent. Each perf run
+  starts its prompt with a unique nonce line, so no run reuses the prefix
+  cache from a previous run.
+- conversation: the first turn uses a fixed generated text of at least
+  ~1500 tokens, and the generated config sets
+  `conversation-cache-min-tokens` to 1024, so the conversation cache
+  applies to that first turn. The generated config also sets
+  `server.model-cache-mib` to 0.
 
 ## Real run
 
@@ -40,7 +47,7 @@ exit path, including SIGINT/SIGTERM.
 `--dry-run` uses `fake_flowtilla.py` next to the script (or `--flowtilla
 fake_flowtilla.py`), skips the smoke step, and otherwise runs the same code
 path. The "engines" are JSON knob files:
-`{"decode_tok_s": 200, "ttft_ms": 50, "drop_tool_call": false,
+`{"decode_tok_s": 200, "ttft_ms": 200, "decode_scale": 1.0, "drop_tool_call": false,
 "vision": true, "finish": "length", "never_ready": false, "usage_chunk": true}`.
 
 ## Report and exit codes

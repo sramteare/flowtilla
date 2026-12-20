@@ -2,17 +2,21 @@
 """Fake flowtilla for the upgrade canary: --config FILE --port P.
 
 Behaviour comes from the model's "engine-bin" path, a small JSON knob file:
-{"decode_tok_s": 200, "ttft_ms": 50, "drop_tool_call": false,
- "vision": true, "finish": "length", "never_ready": false,
- "usage_chunk": true}
-Timings are real sleeps but tiny.
+{"decode_tok_s": 200, "ttft_ms": 200, "decode_scale": 1.0,
+ "drop_tool_call": false, "vision": true, "finish": "length",
+ "never_ready": false, "usage_chunk": true}
+Timings are real sleeps, sized so scheduler jitter is far below 10%.
 """
-import argparse, base64, json, threading, time
+import argparse, base64, json, signal, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-KNOBS_DEFAULT = {"decode_tok_s": 200, "ttft_ms": 50, "drop_tool_call": False,
-                 "vision": True, "finish": "length", "never_ready": False,
-                 "usage_chunk": True}
+KNOBS_DEFAULT = {"decode_tok_s": 200, "ttft_ms": 200, "decode_scale": 1.0,
+                 "drop_tool_call": False, "vision": True, "finish": "length",
+                 "never_ready": False, "usage_chunk": True,
+                 "props_missing": False, "no_modalities": False,
+                 "no_finish": False,                  "perf_no_usage": False,
+                 "perf_fail_first": False, "spawn_stubborn_child": False,
+                 "hang_health": False}
 
 def load_knobs(config):
     knobs = dict(KNOBS_DEFAULT)
@@ -34,6 +38,11 @@ def main():
     ap.add_argument("--port", type=int, required=True)
     args = ap.parse_args()
     knobs = load_knobs(args.config)
+    if knobs.get("spawn_stubborn_child"):
+        child_code = ("import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+                      "time.sleep(3600)  # STUBBORN_CANARY_CHILD")
+        subprocess.Popen([sys.executable, "-c", child_code],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if knobs.get("never_ready"):
         while True:
             time.sleep(3600)
@@ -44,6 +53,7 @@ def main():
     except Exception:
         pass
     sessions = {}
+    perf_seen = {"n": 0}
     lock = threading.Lock()
 
     def prompt_tokens(body):
@@ -61,9 +71,7 @@ def main():
     def completion_count(body):
         mt = int(body.get("max_tokens") or 16)
         if mt >= 256:
-            return 20
-        if knobs.get("finish") == "length":
-            return mt
+            return 70
         return min(12, mt)
 
     def usage(pt, ct, cached=0):
@@ -83,12 +91,22 @@ def main():
             self.wfile.write(data)
         def do_GET(self):
             if self.path == "/health":
+                if knobs.get("hang_health"):
+                    time.sleep(3600)
                 self.send_json(200, {"status": "ok", "images": bool(knobs.get("vision"))})
             elif self.path.startswith("/v1/models"):
                 self.send_json(200, {"object": "list", "data": [{"id": alias, "object": "model"}]})
+            elif self.path == "/metrics":
+                self.send_json(200, {"models": [{"id": alias, "object": "model",
+                                                 "status": {"value": "loaded"}, "asleep": False}]})
             elif self.path.startswith("/props"):
-                self.send_json(200, {"model_alias": alias, "is_sleeping": False,
-                                     "modalities": {"vision": bool(knobs.get("vision")), "video": False}})
+                if knobs.get("props_missing"):
+                    self.send_json(404, {"error": "not found"})
+                elif knobs.get("no_modalities"):
+                    self.send_json(200, {"model_alias": alias, "is_sleeping": False})
+                else:
+                    self.send_json(200, {"model_alias": alias, "is_sleeping": False,
+                                         "modalities": {"vision": bool(knobs.get("vision")), "video": False}})
             else:
                 self.send_json(404, {"error": "not found"})
         def do_POST(self):
@@ -100,6 +118,13 @@ def main():
                 body = json.loads(self.rfile.read(length) or b"{}")
             except Exception:
                 body = {}
+            if int(body.get("max_tokens") or 0) >= 256:
+                with lock:
+                    perf_seen["n"] += 1
+                    first_perf = perf_seen["n"] == 1
+                if knobs.get("perf_fail_first") and first_perf:
+                    self.send_json(500, {"error": "first perf run failed"})
+                    return
             sid = self.headers.get("x-session-id") or ""
             with lock:
                 turn = sessions.get(sid, 0) + 1 if sid else 1
@@ -145,14 +170,25 @@ def main():
                 c["choices"] = [{"index": 0, "delta": delta, "finish_reason": finish}]
                 return c
             self.sse(chunk({"role": "assistant", "content": ""}))
+            # Full ttft only matters for perf runs (max_tokens >= 256); short
+            # prompts cap at 10 ms so their ttft is not compared anyway.
+            ttft_s = knobs.get("ttft_ms", 200) / 1000.0
+            if int(body.get("max_tokens") or 0) < 256:
+                ttft_s = min(ttft_s, 0.01)
             if tname:
-                time.sleep(knobs.get("ttft_ms", 50) / 1000.0)
+                time.sleep(ttft_s)
+                args_json = json.dumps({"city": "Paris"})
+                # Real-server fragmentation: name delta with "" arguments,
+                # then 2+ argument fragments, same index, no name.
                 self.sse(chunk({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
-                                                "function": {"name": tname, "arguments": json.dumps({"city": "Paris"})}}]}))
+                                                 "function": {"name": tname, "arguments": ""}}]}))
+                frags = [args_json[:3], args_json[3:8], args_json[8:]]
+                for frag in frags:
+                    self.sse(chunk({"tool_calls": [{"index": 0, "function": {"arguments": frag}}]}))
                 self.sse(chunk({}, finish="tool_calls"))
             else:
-                time.sleep(knobs.get("ttft_ms", 50) / 1000.0)
-                interval = 1.0 / max(1.0, float(knobs.get("decode_tok_s") or 200))
+                time.sleep(ttft_s)
+                interval = float(knobs.get("decode_scale") or 1.0) / max(1.0, float(knobs.get("decode_tok_s") or 200))
                 words = ["Hello", "world", "from", "the", "fake", "engine", "here."]
                 decode_start = time.monotonic()
                 for i in range(ct):
@@ -160,8 +196,9 @@ def main():
                     if wait > 0:
                         time.sleep(wait)
                     self.sse(chunk({"content": words[i % len(words)] + " "}))
-                self.sse(chunk({}, finish="length" if knobs.get("finish") == "length" else "stop"))
-            if body.get("stream_options", {}).get("include_usage") and knobs.get("usage_chunk", True):
+                self.sse(chunk({}, finish=None if knobs.get("no_finish") else ("length" if knobs.get("finish") == "length" else "stop")))
+            if body.get("stream_options", {}).get("include_usage") and knobs.get("usage_chunk", True) \
+                    and not (knobs.get("perf_no_usage") and int(body.get("max_tokens") or 0) >= 256):
                 u = dict(base)
                 u["choices"] = []
                 u["usage"] = usage(pt, ct, cached)
