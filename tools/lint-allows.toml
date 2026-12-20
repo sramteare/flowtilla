@@ -102,6 +102,26 @@ lints = ["clippy::struct_excessive_bools"]
 reason = "Caps: the five bools are the Python's five separate capability questions (tools, parallel tools, reasoning effort, system role, preserve reasoning); they do not form states"
 
 [[allow]]
+path = "crates/flowtilla-models/src/gemma4_dialect.rs"
+lints = ["clippy::cast_possible_truncation"]
+reason = "literal_tags: OWN_TOKENS has 22 entries, so the mark index never passes 21 and fits the char offset"
+
+[[allow]]
+path = "crates/flowtilla-models/src/gemma4_dialect.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "Gemma4Parser's four bools are the Python parser's four switches, each its own"
+
+[[allow]]
+path = "crates/flowtilla-models/src/gemma4_dialect.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the in-file `#[cfg(test)] mod tests` asserts on parser output; a panic there is the test failing"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/ui_state.rs"
+lints = ["clippy::too_many_lines"]
+reason = "state_key folds every input of the web UI's state frame (model states, load progress, queue and swap, transitions, slots) into one change key, read in one place"
+
+[[allow]]
 path = "crates/flowtilla-router/src/actor/handles.rs"
 lints = ["dead_code"]
 reason = "the `alive` field is never read: its only job is its Drop, which stops the actor when the last live handle goes"
@@ -369,6 +389,11 @@ reason = "the corpus replay's converter carries the route shapes and the gap cla
 path = "crates/flowtilla-engine/tests/basalt_museglimmer_render.rs"
 lints = ["dead_code"]
 reason = "the shared data/basalt_le4/render_models.rs helper set is loaded whole and only part is used"
+
+[[allow]]
+path = "crates/flowtilla-engine/tests/basalt_gemma4_render.rs"
+lints = ["dead_code"]
+reason = "the shared render_models.rs helper set is loaded whole and only part is used"
 
 [[allow]]
 path = "crates/flowtilla-engine/tests/shaping_museglimmer.rs"

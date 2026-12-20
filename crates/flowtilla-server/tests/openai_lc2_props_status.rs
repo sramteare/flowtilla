@@ -22,8 +22,8 @@ use serde_json::json;
 
 /// The basalt facts of the parity rows: context 4096, two slots, the template
 /// `T`, four sampling defaults of which the route keeps three and renames two,
-/// the model file, vision on and video off, autoload on, one dialect cap, no
-/// batch and no elastic KV.
+/// the model file, the engine binary `/opt/engine-a/basalt`, vision on and
+/// video off, autoload on, one dialect cap, no batch and no elastic KV.
 fn basalt_facts() -> Facts {
     let sampling = json!({
         "temperature": 0.6,
@@ -35,6 +35,7 @@ fn basalt_facts() -> Facts {
     Facts {
         engine: "basalt".into(),
         version: Some("0.7.1".into()),
+        engine_bin: Some("/opt/engine-a/basalt".into()),
         n_ctx: 4096,
         total_slots: 2,
         chat_template: "T".into(),
@@ -121,8 +122,9 @@ async fn without_facts_both_routes_answer_exactly_as_today() {
 
 /// The basalt facts answered in full by `/props`: the Python's dict, in the
 /// Python's key order, with the renames (`repeat_penalty`, `repeat_last_n`),
-/// the dropped `mirostat`, the trailing `n_predict`, the `build_info` line and
-/// the `basalt` block.
+/// the dropped `mirostat`, the trailing `n_predict`, the `build_info` line,
+/// the Flowtilla-only `engine_bin` (EU3 step B: the model's engine binary,
+/// after `build_info`, before the `basalt` block) and the `basalt` block.
 #[tokio::test]
 async fn basalt_facts_answer_the_full_props() {
     let server = loaded_server(Some(basalt_facts())).await;
@@ -147,6 +149,7 @@ async fn basalt_facts_answer_the_full_props() {
         "chat_template_caps": {"tools": true},
         "model_path": "/m.gguf",
         "build_info": "basalt 0.7.1",
+        "engine_bin": "/opt/engine-a/basalt",
         "basalt": {
             "version": "0.7.1",
             "capabilities": ["answer_now", "logprobs", "documents"],
@@ -172,9 +175,10 @@ async fn basalt_facts_answer_the_full_props() {
             "chat_template_caps",
             "model_path",
             "build_info",
+            "engine_bin",
             "basalt",
         ],
-        "the Python's key order: {body}"
+        "the Python's key order, the Flowtilla engine_bin after build_info: {body}"
     );
     let params: Vec<&str> = body["default_generation_settings"]["params"]
         .as_object()
@@ -268,7 +272,10 @@ async fn video_without_a_dialect_record_answers_false_by_rule() {
 }
 
 /// The `basalt` block is Basalt's own - another engine gets the `build_info`
-/// line and no block - and the line itself needs the version.
+/// line and no block - and the line itself needs the version. A model whose
+/// facts hold no engine binary (the generic adapter's OpenAI-compatible
+/// child) gets no `engine_bin` key either (EU3 step B): its `/props` is
+/// unchanged from before the key existed.
 #[tokio::test]
 async fn another_engine_gets_the_build_info_line_and_no_basalt_block() {
     let mut facts = basalt_facts();
@@ -284,6 +291,13 @@ async fn another_engine_gets_the_build_info_line_and_no_basalt_block() {
     let (status, body) = server.get_json("/props").await;
     assert_eq!(status, 200, "{body}");
     assert!(body.get("build_info").is_none(), "no version, no build_info: {body}");
+    // EU3 step B: the model with no engine binary has no `engine_bin` key.
+    let mut facts = basalt_facts();
+    facts.engine_bin = None;
+    let server = loaded_server(Some(facts)).await;
+    let (status, body) = server.get_json("/props").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.get("engine_bin").is_none(), "no binary, no engine_bin key: {body}");
 }
 
 /// `/v1/status` of the loaded model with the basalt facts: the two words plus
@@ -355,4 +369,38 @@ async fn the_vision_block_answers_the_facts_vision_record() {
         json!({"enabled": false, "available": false, "error": null}),
         "{body}"
     );
+}
+
+/// EU3 step B: two Basalt models, each launched with its OWN engine binary
+/// (step A's per-model `engine-bin`): `/props?model=` answers each model's
+/// own binary, never a collapse to one value.
+#[tokio::test]
+async fn two_basalt_models_show_their_own_engine_bin_on_props() {
+    let facts_a = {
+        let mut facts = basalt_facts();
+        facts.engine_bin = Some("/opt/engine-a/basalt".into());
+        facts
+    };
+    let facts_b = {
+        let mut facts = basalt_facts();
+        facts.engine_bin = Some("/opt/engine-b/basalt".into());
+        facts
+    };
+    let server = TestServer::start_with(&["A", "B"], Vec::new(), |cfg| {
+        cfg.engine_facts = EngineFacts::from_fn(move |model| {
+            if model == MODEL_A {
+                Some(facts_a.clone())
+            } else {
+                Some(facts_b.clone())
+            }
+        });
+    })
+    .await
+    .expect("server");
+    let (status, body) = server.get_json("/props?model=A").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["engine_bin"], json!("/opt/engine-a/basalt"), "{body}");
+    let (status, body) = server.get_json("/props?model=B").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["engine_bin"], json!("/opt/engine-b/basalt"), "{body}");
 }

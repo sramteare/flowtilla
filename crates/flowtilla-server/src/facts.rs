@@ -17,6 +17,13 @@ pub struct Facts {
     /// The engine's version, if it reports one (Python `engine.info["version"]`).
     pub version: Option<String>,
 
+    /// The engine binary this model was launched with: the per-model `engine-bin`
+    /// (the model's own entry, the `engine` section's, or the command line's
+    /// `--engine-bin` - the merged per-model value the server's Basalt backend
+    /// reads), `None` for engines that have no binary (e.g. an OpenAI-compatible
+    /// child).
+    pub engine_bin: Option<String>,
+
     /// The context the engine serves (`engine.max_context`): `n_ctx`,
     /// `cache_max_tokens`, `context.native` / `max_positions`.
     pub n_ctx: u64,
