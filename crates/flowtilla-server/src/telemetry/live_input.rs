@@ -695,6 +695,20 @@ impl ModelState<'_> {
             engine.insert("known_ctx".to_string(), Value::from(live.known_ctx));
         }
         if let Some(facts) = &self.facts {
+            // EU5 step A fix (H1): the backend kind every configured model
+            // carries, refused or not - `booked_facts` sets `engine` to
+            // `"basalt"` for a Basalt model and `""` for the generic
+            // adapter. `rollback_signals` decides Basalt from this word,
+            // not from the optional `engine_bin` / `flags_checked` /
+            // `not_understood` words a refused model never gets.
+            engine.insert(
+                "backend".to_string(),
+                Value::from(if facts.engine == "basalt" {
+                    "basalt"
+                } else {
+                    "openai_child"
+                }),
+            );
             engine.insert("configured_ctx".to_string(), Value::from(facts.n_ctx));
             // EU3 step B: the engine binary this model was launched with (the
             // per-model `engine-bin`), Flowtilla's own input word - Python's
@@ -866,7 +880,10 @@ fn router_object(
     router.insert("created".to_string(), Value::from(handles.created));
     let mut errors = Map::new();
     for status in statuses {
-        if let Some(error) = &status.error {
+        // EU5 step A fix (M1+M3): the sticky `last_load_error`, not
+        // `error` (Failed-only) - a loading or loaded model keeps its
+        // failed load's entry until a load succeeds after it.
+        if let Some(error) = status.last_load_error.as_ref().or(status.error.as_ref()) {
             errors.insert(status.name.clone(), Value::String(error.clone()));
         }
     }

@@ -1257,6 +1257,12 @@ pub struct ModelStatus {
     pub value: ModelValue,
     /// The last load failure, kept while the row says `failed` (F3).
     pub error: Option<String>,
+    /// The last load failure of any replica, kept until a load succeeds
+    /// after it (EU5 step A fix: `core.errors`, sticky across loading and
+    /// loaded states, unlike `error` above). The `/metrics` live writer
+    /// builds `router.errors` from this, so `rollback_signals` stays
+    /// visible while a model retries or another replica is up.
+    pub last_load_error: Option<String>,
     /// The load's progress percent. The load percent is the engine session's
     /// own measure (task 12d), so a core read answers `None` until it lands.
     pub progress_percent: Option<u8>,

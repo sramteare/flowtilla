@@ -1,10 +1,11 @@
 """Tests for tools/canary/rollback_signal.py against a fake HTTP server."""
 
 import json
+import socket
 import subprocess
 import sys
-import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,16 +19,26 @@ def signal(model="model-a", reason="boot_failed", detail="version gate refused i
 
 
 class FakeMetrics:
-    """A /metrics server answering `payloads` in order (the last one repeats)."""
+    """A server answering `payloads` in order (the last one repeats).
 
-    def __init__(self, payloads):
+    By default only /metrics answers and /v1/rollback_signals 404s (an
+    older router, so the tool falls back). With `serve_primary`, the
+    /v1 route answers instead; `serve_metrics=False` makes /metrics 404
+    so only the primary route can succeed."""
+
+    def __init__(self, payloads, serve_primary=False, serve_metrics=True, port=0):
         self.payloads = list(payloads)
         self.requests = 0
+        self.serve_primary = serve_primary
+        self.serve_metrics = serve_metrics
+        self.port = port
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802 - http.server naming
-                if self.path != "/metrics":
+                if (self.path == "/v1/rollback_signals" and not outer.serve_primary) or (
+                    self.path == "/metrics" and not outer.serve_metrics
+                ) or self.path not in ("/metrics", "/v1/rollback_signals"):
                     self.send_response(404)
                     self.end_headers()
                     return
@@ -43,7 +54,7 @@ class FakeMetrics:
             def log_message(self, format, *args):  # noqa: A002 - http.server naming
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     @property
@@ -134,12 +145,78 @@ class RollbackSignalTests(unittest.TestCase):
             result = run_tool(server.url, "--watch", "0.05", "--timeout", "0.2")
         self.assertEqual(result.returncode, 0, result)
 
-    def test_scratch_dirs_live_under_logs_tmp(self):
-        # The suite's scratch convention: temp dirs under logs/tmp/, never /tmp.
-        logs_tmp = ROOT / "logs" / "tmp"
-        logs_tmp.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=logs_tmp) as scratch:
-            self.assertTrue(Path(scratch).is_relative_to(logs_tmp))
+    def test_primary_route_answers_without_metrics(self):
+        with FakeMetrics([{"rollback_signals": [signal()]}], serve_primary=True, serve_metrics=False) as server:
+            result = run_tool(server.url)
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("SIGNAL model-a boot_failed", result.stdout)
+
+    def test_fallback_to_metrics_on_404(self):
+        with FakeMetrics([{"rollback_signals": [signal()]}], serve_primary=False, serve_metrics=True) as server:
+            result = run_tool(server.url)
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("SIGNAL model-a boot_failed", result.stdout)
+
+    def test_nan_and_infinity_rejected(self):
+        for args in (("--watch", "nan"), ("--watch", "inf"), ("--watch", "-inf"),
+                     ("--watch", "0.1", "--timeout", "inf"), ("--watch", "0"), ("--watch", "-1")):
+            result = run_tool("http://127.0.0.1:1", *args)
+            self.assertEqual(result.returncode, 2, (args, result))
+
+    def test_timeout_without_watch_is_an_error(self):
+        result = run_tool("http://127.0.0.1:1", "--timeout", "1")
+        self.assertEqual(result.returncode, 2, result)
+        self.assertIn("usage", result.stderr.lower())
+
+    def test_malformed_entry_exits_2(self):
+        bad_payloads = [
+            {"rollback_signals": [{"model": "model-a"}]},
+            {"rollback_signals": [{"model": 1, "reason": "boot_failed", "detail": "x", "engine_bin": None}]},
+            {"rollback_signals": [{"model": "model-a", "reason": "boot_failed", "detail": "x", "engine_bin": 3}]},
+            {"rollback_signals": ["not-a-dict"]},
+            {"rollback_signals": "not-a-list"},
+        ]
+        for payload in bad_payloads:
+            with FakeMetrics([payload]) as server:
+                result = run_tool(server.url)
+            self.assertEqual(result.returncode, 2, (payload, result))
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_watch_over_a_closed_port_that_opens_later(self):
+        # Reserve a port, close it, then serve on it after a delay.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        url = f"http://127.0.0.1:{port}"
+
+        def serve_later():
+            time.sleep(0.3)
+            with FakeMetrics([{"rollback_signals": [signal()]}], serve_primary=True, port=port) as server:
+                # Keep the server up while the tool polls: block on the
+                # request count reaching 1, then shut down.
+                deadline = time.monotonic() + 10
+                while server.requests < 1 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                # Stay up briefly so the tool's read completes.
+                time.sleep(0.2)
+
+        thread = threading.Thread(target=serve_later, daemon=True)
+        thread.start()
+        started = time.monotonic()
+        result = run_tool(url, "--watch", "0.05", "--timeout", "5")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("SIGNAL model-a boot_failed", result.stdout)
+        self.assertGreaterEqual(time.monotonic() - started, 0.25)
+
+    def test_watch_no_read_ever_succeeds_exits_2_at_the_deadline(self):
+        with FakeMetrics([{"rollback_signals": []}]) as server:
+            url = server.url
+        started = time.monotonic()
+        result = run_tool(url, "--watch", "0.05", "--timeout", "0.4")
+        elapsed = time.monotonic() - started
+        self.assertEqual(result.returncode, 2, result)
+        self.assertGreaterEqual(elapsed, 0.4)
+        self.assertLess(elapsed, 1.4, "the deadline is not overrun")
 
 
 if __name__ == "__main__":

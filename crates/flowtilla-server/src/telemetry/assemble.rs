@@ -85,6 +85,12 @@ struct EngineIn {
     /// per-model `engine-bin`), Flowtilla's own input word - Python's engine
     /// block has no such key; `None` when the input carries none.
     engine_bin: Option<String>,
+    /// EU5 step A fix (H1): the backend kind every configured model
+    /// carries (`"basalt"` / `"openai_child"`), written by the live writer
+    /// from the model's static facts whether or not its start-up checks
+    /// passed; `None` when the input carries none (hand-built corpus
+    /// inputs). `rollback_signals` decides Basalt from this word.
+    backend: Option<String>,
     /// EU8: `Some(false)` when the model started unchecked; `Some(true)`/
     /// absent render no key.
     flags_checked: Option<bool>,
@@ -1116,6 +1122,11 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         Some(Value::Bool(v)) => Some(*v),
         Some(_) => return Err(format!("{eptr}/flags_checked: expected a boolean or null")),
     };
+    let backend = match eo.get("backend") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(kind)) => Some(kind.clone()),
+        Some(_) => return Err(format!("{eptr}/backend: expected a string or null")),
+    };
     Ok(EngineIn {
         max_context: opt_int_field(eo, "max_context", &eptr)?,
         known_ctx: opt_int_field(eo, "known_ctx", &eptr)?,
@@ -1129,6 +1140,7 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         not_understood,
         engine_bin,
         flags_checked,
+        backend,
     })
 }
 
@@ -1563,25 +1575,32 @@ fn set_at(value: &mut Value, segments: &[String], token: &str) -> bool {
 /// model with both reasons getting two entries, `boot_failed` first:
 /// `{"model", "reason", "detail", "engine_bin"}`.
 ///
-/// `boot_failed` is the model's status being `failed` in the same sense
-/// the `/v1/models` row is: a failed registry slot carrying an error, or a
-/// non-empty `router.errors` entry for a model whose status is still
-/// `unloaded` (a loading or loaded model, its own or a pooled replica's,
-/// never shows `failed` - `service_row`). `not_understood` is the engine
-/// block's counters (summed over replicas by the live writer) adding to
-/// more than zero. A model is Basalt when its engine block carries any
-/// Basalt-only input word - `engine_bin` (EU3), `not_understood` (EU2) or
-/// `flags_checked` (EU8) - which the live writer only ever sets for
-/// Basalt models; the generic adapter sets none and never appears.
-fn rollback_signals(input: &MetricsInput) -> Value {
+/// The list is global: every per-model `/metrics` answer carries the
+/// same list (built from the whole input, never narrowed to the named
+/// model), and `GET /v1/rollback_signals` answers the same list alone.
+///
+/// `boot_failed` is sticky until the model loads successfully: a failed
+/// registry slot carrying an error (a model refused at the start-up
+/// checks), or a non-empty `router.errors` entry. The router keeps
+/// `core.errors` from the first failed load of any replica until a
+/// load succeeds (`load_answered`), and the live writer carries it
+/// through `ModelStatus::last_load_error` regardless of the status
+/// word, so a model retrying (loading) or a pool with another replica
+/// up keeps its `boot_failed` entry; only a successful load after the
+/// failure removes the entry and clears the signal. `not_understood`
+/// is the engine block's counters (summed over replicas by the live
+/// writer) adding to more than zero. A model is Basalt when its engine
+/// block's `backend` word is `"basalt"` - the kind every configured
+/// model carries, refused or not - never from the optional engine
+/// words (`engine_bin`, `not_understood`, `flags_checked`), which a
+/// refused model never gets; the generic adapter (`"openai_child"`)
+/// never appears.
+pub fn rollback_signals(input: &MetricsInput) -> Value {
     let mut by_model: Vec<&ServiceIn> = input.services.iter().collect();
     by_model.sort_by(|a, b| a.model.cmp(&b.model));
     let mut signals: Vec<Value> = Vec::new();
     for svc in by_model {
-        let is_basalt = svc.engine.engine_bin.is_some()
-            || svc.engine.not_understood.is_some()
-            || svc.engine.flags_checked.is_some();
-        if !is_basalt {
+        if svc.engine.backend.as_deref() != Some("basalt") {
             continue;
         }
         let engine_bin = svc
@@ -1597,8 +1616,11 @@ fn rollback_signals(input: &MetricsInput) -> Value {
             row.insert("engine_bin".to_string(), engine_bin.clone());
             Value::Object(row)
         };
-        // boot_failed: a failed registry slot's error, else the errors
-        // entry when the status is still `unloaded` (service_row's branch).
+        // boot_failed: a failed registry slot's error, else the sticky
+        // `router.errors` entry - kept while the model retries or while
+        // another replica is up, cleared only when a load succeeds after
+        // the failure (see the doc comment). No loading/loaded check:
+        // the entry's presence in the input is the stickiness.
         let boot_failed: Option<String> = match input.router.registry.as_ref() {
             Some(slots) => slots
                 .iter()
@@ -1607,18 +1629,6 @@ fn rollback_signals(input: &MetricsInput) -> Value {
             None => None,
         }
         .or_else(|| {
-            let reps: &[String] = match pool_of(input, &svc.model) {
-                Some((_, reps)) => reps,
-                None => &[],
-            };
-            let any_loading = svc.loading
-                || reps
-                    .iter()
-                    .any(|m| replica_of(input, m).is_some_and(|(r, _)| r.loading));
-            let any_loaded = svc.loaded || reps.iter().any(|m| replica_of(input, m).is_some_and(|(r, _)| r.loaded));
-            if any_loading || any_loaded {
-                return None;
-            }
             input
                 .router
                 .errors
@@ -3438,10 +3448,19 @@ mod tests {
         router
     }
 
-    /// A Basalt service: `engine_bin` on its engine block.
+    /// A Basalt service: `backend: "basalt"` and `engine_bin` on its
+    /// engine block.
     fn basalt(model: &str, bin: &str) -> Value {
         let mut svc = service(model);
+        svc["engine"]["backend"] = json!("basalt");
         svc["engine"]["engine_bin"] = json!(bin);
+        svc
+    }
+
+    /// A non-Basalt service: `backend: "openai_child"` on its engine block.
+    fn non_basalt(model: &str) -> Value {
+        let mut svc = service(model);
+        svc["engine"]["backend"] = json!("openai_child");
         svc
     }
 
@@ -3476,11 +3495,85 @@ mod tests {
     }
 
     #[test]
-    fn rollback_a_loaded_model_with_an_error_has_no_boot_failed() {
+    fn rollback_a_loading_model_with_a_sticky_error_keeps_boot_failed() {
+        let mut svc = basalt("model-a", "/opt/engine/basalt");
+        svc["loading"] = json!(true);
+        let got = signals(
+            vec![svc],
+            router(json!({ "errors": { "model-a": "died before READY" } })),
+        );
+        assert_eq!(
+            got,
+            json!([{
+                "model": "model-a",
+                "reason": "boot_failed",
+                "detail": "died before READY",
+                "engine_bin": "/opt/engine/basalt"
+            }])
+        );
+    }
+
+    #[test]
+    fn rollback_a_loaded_model_with_a_sticky_error_keeps_boot_failed() {
         let mut svc = basalt("model-a", "/opt/engine/basalt");
         svc["loaded"] = json!(true);
-        let got = signals(vec![svc], router(json!({ "errors": { "model-a": "stale" } })));
-        assert_eq!(got, json!([]));
+        let got = signals(
+            vec![svc],
+            router(json!({ "errors": { "model-a": "a replica failed" } })),
+        );
+        assert_eq!(
+            got,
+            json!([{
+                "model": "model-a",
+                "reason": "boot_failed",
+                "detail": "a replica failed",
+                "engine_bin": "/opt/engine/basalt"
+            }])
+        );
+    }
+
+    #[test]
+    fn rollback_a_pool_with_one_loaded_replica_and_a_sticky_error_keeps_boot_failed() {
+        let mut svc = basalt("model-a", "/opt/engine/basalt");
+        svc["loaded"] = json!(true);
+        let mut replica = service("model-a#1");
+        replica["loaded"] = json!(false);
+        let got = signals(
+            vec![svc],
+            router(json!({
+                "pools": { "model-a": ["model-a#1"] },
+                "replicas": [replica],
+                "errors": { "model-a": "replica 1 died before READY" }
+            })),
+        );
+        assert_eq!(
+            got,
+            json!([{
+                "model": "model-a",
+                "reason": "boot_failed",
+                "detail": "replica 1 died before READY",
+                "engine_bin": "/opt/engine/basalt"
+            }])
+        );
+    }
+
+    #[test]
+    fn rollback_a_basalt_model_without_engine_bin_but_with_backend_signals() {
+        let mut svc = service("model-a");
+        svc["engine"]["backend"] = json!("basalt");
+        let got = signals(
+            vec![svc],
+            router(json!({ "errors": { "model-a": "no engine binary" } })),
+        );
+        assert_eq!(
+            got,
+            json!([{
+                "model": "model-a",
+                "reason": "boot_failed",
+                "detail": "no engine binary",
+                "engine_bin": null
+            }])
+        );
     }
 
     #[test]
@@ -3550,7 +3643,7 @@ mod tests {
     #[test]
     fn rollback_a_failed_non_basalt_model_has_no_signal() {
         let got = signals(
-            vec![service("model-a")],
+            vec![non_basalt("model-a")],
             router(json!({ "errors": { "model-a": "child exited" } })),
         );
         assert_eq!(got, json!([]));
@@ -3559,6 +3652,7 @@ mod tests {
     #[test]
     fn rollback_counters_without_engine_bin_carry_null() {
         let mut svc = service("model-a");
+        svc["engine"]["backend"] = json!("basalt");
         svc["engine"]["not_understood"] = json!({"malformed": 2, "unknown_word": 0});
         assert_eq!(
             signals(vec![svc], router(json!({}))),

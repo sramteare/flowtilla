@@ -1,26 +1,31 @@
 #!/usr/bin/env python3
-"""EU5 step A: report the rollback signals a Flowtilla /metrics answers.
+"""EU5 step A: report the rollback signals a Flowtilla router answers.
 
-Reads GET /metrics, prints one line per `rollback_signals` entry:
+Reads GET /v1/rollback_signals (falling back to the `rollback_signals`
+key of GET /metrics for an older router without the route, on 404),
+prints one line per `rollback_signals` entry:
 
     SIGNAL <model> <reason>: <detail> (engine <engine_bin>)
 
 Exit status: 1 when there is a signal (for --model, only that model's),
-0 when there is none, 2 when /metrics cannot be read or has no
-`rollback_signals` key (an older router). With --watch S it polls every
-S seconds until a signal appears (exit 1) or --timeout passes (exit 0).
-Standard library only.
+0 when there is none, 2 when the signals cannot be read or are
+malformed. With --watch S it polls every S seconds until a signal
+appears (exit 1) or --timeout passes (exit 0); in watch mode an
+unreadable answer means "not yet" until the deadline, and exit 2 at
+the deadline only when no read ever succeeded. Standard library only.
 """
 
 import argparse
 import json
+import math
 import sys
 import time
 import urllib.error
 import urllib.request
 
-# Per-request bound for one /metrics read; the --timeout budget bounds
-# the whole --watch polling, not a single read.
+# Per-request bound for one read; the --timeout budget bounds the whole
+# --watch polling, not a single read. In watch mode the per-request
+# bound is also clamped to the time left to the deadline.
 READ_TIMEOUT_S = 10.0
 
 
@@ -29,28 +34,62 @@ def positive_float(value):
         number = float(value)
     except ValueError:
         raise argparse.ArgumentTypeError(f"not a number: {value}") from None
-    if number <= 0:
-        raise argparse.ArgumentTypeError(f"must be positive: {value}")
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError(f"must be a finite positive number: {value}")
     return number
 
 
-def fetch_signals(url):
-    """The /metrics `rollback_signals` list, or None when it cannot be read."""
+class MalformedSignals(Exception):
+    """A readable answer whose `rollback_signals` entry is malformed."""
+
+
+def _fetch_once(url, timeout):
+    """One read of `url`: ("ok", signals), ("not_found", None) or
+    ("unreadable", None). Raises MalformedSignals on a readable but
+    malformed document."""
     try:
-        with urllib.request.urlopen(url, timeout=READ_TIMEOUT_S) as response:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
             if response.status != 200:
-                return None
+                return ("not_found" if response.status == 404 else "unreadable"), None
             body = response.read()
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return "not_found", None
+        return "unreadable", None
     except (urllib.error.URLError, OSError, ValueError):
-        return None
+        return "unreadable", None
     try:
         document = json.loads(body)
     except ValueError:
-        return None
+        return "unreadable", None
     if not isinstance(document, dict) or "rollback_signals" not in document:
-        return None
+        return "unreadable", None
     signals = document["rollback_signals"]
-    return signals if isinstance(signals, list) else None
+    if not isinstance(signals, list):
+        raise MalformedSignals("rollback_signals is not a list")
+    for entry in signals:
+        if not isinstance(entry, dict):
+            raise MalformedSignals("a rollback_signals entry is not an object")
+        for key in ("model", "reason", "detail", "engine_bin"):
+            if key not in entry:
+                raise MalformedSignals(f"a rollback_signals entry is missing {key!r}")
+        if not isinstance(entry["model"], str) or not isinstance(entry["reason"], str) or not isinstance(entry["detail"], str):
+            raise MalformedSignals("a rollback_signals entry has a non-string model, reason or detail")
+        if entry["engine_bin"] is not None and not isinstance(entry["engine_bin"], str):
+            raise MalformedSignals("a rollback_signals entry has a non-string engine_bin")
+    return "ok", signals
+
+
+def fetch_signals(base_url, timeout=READ_TIMEOUT_S):
+    """The `rollback_signals` list, or None when it cannot be read.
+
+    Reads /v1/rollback_signals first and falls back to /metrics on a
+    404 (an older router without the route). Raises MalformedSignals
+    on a readable but malformed entry."""
+    kind, signals = _fetch_once(base_url.rstrip("/") + "/v1/rollback_signals", timeout)
+    if kind == "not_found":
+        kind, signals = _fetch_once(base_url.rstrip("/") + "/metrics", timeout)
+    return signals if kind == "ok" else None
 
 
 def print_signals(signals, model):
@@ -65,35 +104,62 @@ def print_signals(signals, model):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Report /metrics rollback signals.")
+    parser = argparse.ArgumentParser(description="Report rollback signals.")
     parser.add_argument("--url", required=True, help="base URL, e.g. http://127.0.0.1:PORT")
     parser.add_argument("--model", default=None, help="only report this model's signals")
     parser.add_argument("--watch", type=positive_float, default=None, help="poll every S seconds")
     parser.add_argument("--timeout", type=positive_float, default=None, help="watch budget in seconds")
     args = parser.parse_args(argv)
+    if args.timeout is not None and args.watch is None:
+        parser.error("--timeout requires --watch")
 
-    url = args.url.rstrip("/") + "/metrics"
     if args.watch is None:
-        signals = fetch_signals(url)
+        try:
+            signals = fetch_signals(args.url)
+        except MalformedSignals as error:
+            print(f"rollback_signal: malformed rollback_signals: {error}", file=sys.stderr)
+            return 2
         if signals is None:
-            print("rollback_signal: /metrics cannot be read or has no rollback_signals key", file=sys.stderr)
+            print("rollback_signal: rollback_signals cannot be read", file=sys.stderr)
             return 2
         return 1 if print_signals(signals, args.model) else 0
 
     deadline = None if args.timeout is None else time.monotonic() + args.timeout
+    ever_read = False
     while True:
-        signals = fetch_signals(url)
-        if signals is None:
-            print("rollback_signal: /metrics cannot be read or has no rollback_signals key", file=sys.stderr)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return 2 if not ever_read else 0
+            timeout = min(READ_TIMEOUT_S, remaining)
+        else:
+            timeout = READ_TIMEOUT_S
+        try:
+            signals = fetch_signals(args.url, timeout)
+        except MalformedSignals as error:
+            print(f"rollback_signal: malformed rollback_signals: {error}", file=sys.stderr)
             return 2
+        if signals is None:
+            # Not yet: the router may be restarting. Exit 2 only when
+            # no read ever succeeded by the deadline.
+            if deadline is None:
+                time.sleep(args.watch)
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return 2 if not ever_read else 0
+            time.sleep(min(args.watch, remaining))
+            continue
+        ever_read = True
         if print_signals(signals, args.model):
             return 1
-        if deadline is not None and time.monotonic() >= deadline:
-            return 0
         if deadline is None:
             time.sleep(args.watch)
         else:
-            time.sleep(min(args.watch, max(0.0, deadline - time.monotonic())))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return 0
+            time.sleep(min(args.watch, remaining))
 
 
 if __name__ == "__main__":
