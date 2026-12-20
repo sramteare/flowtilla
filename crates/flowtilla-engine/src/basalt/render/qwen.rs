@@ -21,7 +21,7 @@ type Rendered = (String, Vec<(usize, usize)>, Vec<usize>);
 ///
 /// The parent's 400 `invalid_request_error` for the template's request
 /// errors and 500 `server_error` for its other failures.
-pub(super) fn render(
+pub fn render(
     model: &RenderModel,
     template: &ChatTemplate,
     messages: &Value,

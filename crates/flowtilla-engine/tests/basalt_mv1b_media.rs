@@ -31,10 +31,10 @@ use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::lines::Lines;
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, EncodeOutcome, SessionHandle, SinkMaker};
-use flowtilla_engine::basalt::render::deepseek41;
-use flowtilla_engine::basalt::render::{media_dialect, qwen4_effort_hook, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{qwen4_effort_hook, RenderModel};
 use flowtilla_engine::basalt::vision::prompt::{self, MediaItem, MediaKind};
 use flowtilla_engine::basalt::vision::video::VideoRows;
+use flowtilla_engine::family::Renderer;
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, FinishReason, GenEvent, GenRequest, Lease, Prompt, ReasoningSpec, Role, ToolChoice,
     ToolSpec,
@@ -43,7 +43,9 @@ use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::tree;
 use flowtilla_models::bpe::{bytes_to_unicode, Bpe};
 use flowtilla_models::deepseek41_encoding::IMAGE_PLACEHOLDER;
-use flowtilla_models::qwen4_encoding::EncodeOptions;
+
+#[path = "support/renderers.rs"]
+mod renderers;
 
 /// The bound of every await: the slowest case waits out the fake's encode
 /// delay and the pipeline's round trip.
@@ -230,11 +232,11 @@ fn qwen_forced_opening(name: Option<&str>) -> String {
 }
 
 /// A Qwen4-dialect render on the vision stand-in tokenizer: the media path's
-/// template kind decides the dialect's media values (`render::media_dialect`).
+/// renderer decides the dialect's media values.
 fn qwen4_model() -> RenderModel {
     RenderModel {
         caps: Map::new(),
-        template: RenderTemplate::Qwen4(EncodeOptions::default()),
+        renderer: Arc::new(renderers::Qwen4Renderer::new()),
         tok: vision_tok(),
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
@@ -1198,12 +1200,7 @@ async fn a_video_over_an_encoder_that_reads_none_is_refused() {
 /// family's `video_pad` is "", so the request refuses before any read.
 #[tokio::test]
 async fn a_video_on_a_model_that_reads_none_is_refused() {
-    let engine = Engine::start_with(
-        "ds41_video",
-        &[],
-        Some(flowtilla_engine::basalt::render::deepseek41::render_model(vision_tok())),
-    )
-    .await;
+    let engine = Engine::start_with("ds41_video", &[], Some(renderers::deepseek41_model(vision_tok()))).await;
     let messages = vec![ChatMessage::new(Role::User, vec![video(VIDEO)])];
     let mut stream = engine.generate(media_request(messages)).await;
     match bounded!(stream.next()) {
@@ -1301,37 +1298,36 @@ async fn a_cancelled_request_never_reaches_gen() {
     engine.backend.unload().await.expect("the engine unloads");
 }
 
-/// The media gate reads the dialect's media values from the render's template
-/// family (`render::media_dialect`): the five kits' templates answer the
-/// five families' words.
+/// The media gate reads the dialect's media values from the render's
+/// renderer: the five kits' renderers answer the five families' words.
 #[test]
 fn the_media_dialect_follows_the_templates_family() {
-    let qwen4 = media_dialect(&RenderTemplate::Qwen4(EncodeOptions::default()));
+    let qwen4 = renderers::Qwen4Renderer::new().media();
     assert_eq!(qwen4.image_pad, "<|image_pad|>");
     assert_eq!(qwen4.image_start, "<|vision_start|>");
     assert_eq!(qwen4.video_pad, "<|video_pad|>");
     assert_eq!(qwen4.video_marker, "<|vision_start|><|video_pad|><|vision_end|>");
     assert_eq!(qwen4.video_max_tokens, 12288);
-    let jinja = media_dialect(&RenderTemplate::Jinja(fake_template()));
+    let jinja = renderers::JinjaRenderer::new(fake_template()).media();
     assert_eq!(jinja.image_pad, prompt::QWEN.image_pad);
     assert_eq!(jinja.image_start, prompt::QWEN.image_start);
     assert_eq!(jinja.video_pad, prompt::QWEN.video_pad);
     assert_eq!(jinja.video_marker, prompt::QWEN.video_marker);
     assert_eq!(jinja.video_max_tokens, prompt::QWEN.video_max_tokens);
-    let ds41 = media_dialect(&RenderTemplate::DeepSeek41);
+    let ds41 = renderers::DeepSeek41Renderer.media();
     assert_eq!(ds41.image_pad, IMAGE_PLACEHOLDER);
     assert_eq!(ds41.image_start, "");
     assert_eq!(ds41.video_pad, "");
     assert_eq!(ds41.video_marker, "");
     // P4: the Gemma 4 family reads no video; its image pad is `<|image|>` and
     // the token its pad run follows is `<|image>` (the renderer's block).
-    let gemma4 = media_dialect(&RenderTemplate::Gemma4(fake_template()));
+    let gemma4 = renderers::Gemma4Renderer::new(fake_template()).media();
     assert_eq!(gemma4.image_pad, "<|image|>");
     assert_eq!(gemma4.image_start, "<|image>");
     assert_eq!(gemma4.video_pad, "");
     assert_eq!(gemma4.video_marker, "");
     assert_eq!(gemma4.video_max_tokens, 0);
-    let glimmer = media_dialect(&RenderTemplate::MuseGlimmer(fake_template()));
+    let glimmer = renderers::MuseGlimmerRenderer::new(fake_template()).media();
     assert_eq!(glimmer.image_pad, prompt::MUSEGLIMMER.image_pad);
     assert_eq!(glimmer.image_start, "");
     assert_eq!(glimmer.video_pad, prompt::MUSEGLIMMER.video_pad);
@@ -1354,7 +1350,7 @@ fn fake_template() -> flowtilla_models::jinja::ChatTemplate {
 /// - it runs, and its GENI carries the expanded placeholder run.
 #[tokio::test]
 async fn an_image_only_request_on_a_model_that_reads_no_video_still_runs() {
-    let engine = Engine::start_with("ds41_image", &[], Some(deepseek41::render_model(vision_tok()))).await;
+    let engine = Engine::start_with("ds41_image", &[], Some(renderers::deepseek41_model(vision_tok()))).await;
     let messages = vec![ChatMessage::new(
         Role::User,
         vec![ContentPart::Text("watch ".to_string()), image(PNG)],

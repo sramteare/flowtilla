@@ -14,7 +14,7 @@
 //! `mark_think_literals` / `unmark_think_literals` around the render exactly
 //! as `ServicePrompt.render_text` does for a non-segmented template - the
 //! Rust arm does the same marking, so the Python side must too. The replay
-//! builds the model with `gemma4::render_model` and overrides
+//! builds the model with the families crate's Gemma 4 `render_model` and overrides
 //! `literal_tags` with `gemma4_dialect::literal_tags` over the corpus'
 //! `controls` (the dialect's own tokens; the stand-in tokenizer carries
 //! other control tokens), and derives thinking / preserve from the case's
@@ -38,20 +38,24 @@
 //! `invalid_request_error` or a 500 `server_error` refusal both satisfy
 //! it; requiring the 400 would fail the one such case in the corpus.
 
-use flowtilla_engine::basalt::render::{gemma4, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{gemma4, RenderModel};
 use flowtilla_engine::outcome::EngineError;
+use flowtilla_families::gemma4::engines::basalt as gemma4_basalt;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::gemma4_dialect;
 use serde_json::Value;
 
-#[path = "data/basalt_le4/render_models.rs"]
+#[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
 mod render_models;
 
 use render_models::fake_bpe;
 
 /// The corpus, relative to this crate's directory (the tests run with the
 /// package root as the working directory).
-const CORPUS: &str = "tests/data/gemma4/render_corpus.json";
+const CORPUS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../flowtilla-engine/tests/data/gemma4/render_corpus.json"
+);
 
 type Rendered = (String, Vec<(usize, usize)>, Vec<usize>);
 
@@ -63,7 +67,7 @@ fn corpus() -> Value {
 fn corpus_model(corpus: &Value) -> RenderModel {
     let source = corpus["template"].as_str().expect("the corpus carries the template");
     let tok: &'static Bpe = Box::leak(Box::new(fake_bpe()));
-    let mut model = gemma4::render_model(tok, source).expect("the corpus' template compiles");
+    let mut model = gemma4_basalt::render_model(tok, source).expect("the corpus' template compiles");
     let controls: Vec<&str> = corpus["controls"]
         .as_array()
         .expect("the corpus carries the controls")
@@ -74,16 +78,9 @@ fn corpus_model(corpus: &Value) -> RenderModel {
     model
 }
 
-fn corpus_template(model: &RenderModel) -> &flowtilla_models::jinja::ChatTemplate {
-    match &model.template {
-        RenderTemplate::Gemma4(template) => template,
-        RenderTemplate::Qwen4(_)
-        | RenderTemplate::Jinja(_)
-        | RenderTemplate::DeepSeek41
-        | RenderTemplate::MuseGlimmer(_) => {
-            panic!("the corpus model is the Gemma 4 kind, got {:?}", model.template)
-        }
-    }
+fn corpus_template(corpus: &Value) -> flowtilla_models::jinja::ChatTemplate {
+    let source = corpus["template"].as_str().expect("the corpus carries the template");
+    flowtilla_models::jinja::ChatTemplate::new(source).expect("the corpus' template compiles")
 }
 
 /// (thinking, preserve) from the case's `kwargs_after` - the kwargs after
@@ -153,7 +150,7 @@ fn render_matches_the_gemma4_render_corpus() {
     let corpus = corpus();
     let cases = corpus["cases"].as_array().expect("the corpus has cases");
     let model = corpus_model(&corpus);
-    let template = corpus_template(&model);
+    let template = corpus_template(&corpus);
     let mut checked = 0usize;
     let mut mismatches: Vec<String> = Vec::new();
     for case in cases {
@@ -161,7 +158,7 @@ fn render_matches_the_gemma4_render_corpus() {
         let (thinking, preserve) = case_inputs(case);
         let tools = case.get("tools").filter(|v| !v.is_null()).cloned();
         let result: Result<Rendered, EngineError> =
-            gemma4::render(&model, template, &case["messages"], tools.as_ref(), thinking, preserve);
+            gemma4::render(&model, &template, &case["messages"], tools.as_ref(), thinking, preserve);
         checked += 1;
         if let Some(error) = case.get("error") {
             check_refusal(name, error, &result, &mut mismatches);

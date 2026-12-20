@@ -11,8 +11,8 @@
 //! (basalt @ v0.10.0, `serve/service_prompt.py` 114-145) does with each case:
 //! the rendered prompt, the plain spans where special-token text stays plain
 //! (UTF-8 byte offsets, `plain_bytes`), the cuts, or the error it raised. The
-//! replay builds the `RenderModel` with `museglimmer::render_model` over the
-//! corpus' template and the byte-per-char stand-in tokenizer
+//! replay builds the `RenderModel` with the families crate's Muse Glimmer
+//! `render_model` over the corpus' template and the byte-per-char stand-in tokenizer
 //! (`render_models::fake_bpe`, as `basalt_ds41_render.rs` uses it), but
 //! OVERRIDES `literal_tags` with `museglimmer_dialect::literal_tags` over the
 //! corpus' `controls` - the generator's `self.literals` are the real pack's
@@ -23,21 +23,25 @@
 //! the model's `effort_level`, and today the case's `current_date` (the clock
 //! case's `clock`).
 
-use flowtilla_engine::basalt::render::{museglimmer, render, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{museglimmer, render, RenderModel};
 use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, Role, ToolSpec};
 use flowtilla_engine::outcome::EngineError;
+use flowtilla_families::museglimmer::engines::basalt as glimmer_basalt;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::museglimmer_dialect;
 use serde_json::{json, Value};
 
-#[path = "data/basalt_le4/render_models.rs"]
+#[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
 mod render_models;
 
 use render_models::fake_bpe;
 
 /// The corpus, relative to this crate's directory (the tests run with the
 /// package root as the working directory).
-const CORPUS: &str = "tests/data/museglimmer/render_corpus.json";
+const CORPUS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../flowtilla-engine/tests/data/museglimmer/render_corpus.json"
+);
 
 /// The arm's answer: the rendered text, the plain spans (UTF-8 byte offsets)
 /// and the cuts - `museglimmer::render`'s `Rendered`, spelled out here.
@@ -64,14 +68,14 @@ fn corpus() -> Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{CORPUS}: {e}"))
 }
 
-/// The model the corpus renders with: `museglimmer::render_model` over the
+/// The model the corpus renders with: the families crate's `render_model` over the
 /// corpus' template and the stand-in tokenizer, with `literal_tags` overridden
 /// with the corpus' `controls` (the stand-in's own control tokens are not the
 /// pack's; the marks must be the generator's).
 fn corpus_model(corpus: &Value) -> RenderModel {
     let source = corpus["template"].as_str().expect("the corpus carries the template");
     let tok: &'static Bpe = Box::leak(Box::new(fake_bpe()));
-    let mut model = museglimmer::render_model(tok, source).expect("the corpus' template compiles");
+    let mut model = glimmer_basalt::render_model(tok, source).expect("the corpus' template compiles");
     let controls: Vec<&str> = corpus["controls"]
         .as_array()
         .expect("the corpus carries the controls")
@@ -83,16 +87,9 @@ fn corpus_model(corpus: &Value) -> RenderModel {
 }
 
 /// The arm's template of the corpus model.
-fn corpus_template(model: &RenderModel) -> &flowtilla_models::jinja::ChatTemplate {
-    match &model.template {
-        RenderTemplate::MuseGlimmer(template) => template,
-        RenderTemplate::Qwen4(_)
-        | RenderTemplate::Jinja(_)
-        | RenderTemplate::DeepSeek41
-        | RenderTemplate::Gemma4(_) => {
-            panic!("the corpus model is the Glimmer kind, got {:?}", model.template)
-        }
-    }
+fn corpus_template(corpus: &Value) -> flowtilla_models::jinja::ChatTemplate {
+    let source = corpus["template"].as_str().expect("the corpus carries the template");
+    flowtilla_models::jinja::ChatTemplate::new(source).expect("the corpus' template compiles")
 }
 
 /// One case's arm inputs (thinking, effort, today): the derivation
@@ -224,7 +221,7 @@ fn render_matches_the_museglimmer_render_corpus() {
     let corpus = corpus();
     let cases = corpus["cases"].as_array().expect("the corpus has cases");
     let model = corpus_model(&corpus);
-    let template = corpus_template(&model);
+    let template = corpus_template(&corpus);
     let mut checked = 0usize;
     let mut differs = 0usize;
     let mut mismatches: Vec<String> = Vec::new();
@@ -234,7 +231,7 @@ fn render_matches_the_museglimmer_render_corpus() {
         let tools = case_tools(case);
         let result = museglimmer::render(
             &model,
-            template,
+            &template,
             &case["messages"],
             tools.as_ref(),
             thinking,

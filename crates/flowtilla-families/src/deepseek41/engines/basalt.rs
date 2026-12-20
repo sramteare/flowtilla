@@ -1,16 +1,73 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
-use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
+use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
+use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::deepseek41_dialect::DeepseekParser;
+use flowtilla_models::deepseek41_dialect::{self, DeepseekParser};
+use flowtilla_models::literals::control_literals;
 use serde_json::Value;
 
 use crate::kit::{stop_ids_of, tokenizer_of};
 
 pub use super::super::DEEPSEEK41_STOP_TEXTS;
+
+/// The `DeepSeek41` family's prompt renderer: MF2's `DeepseekTemplate`, which
+/// carries no state.
+#[derive(Debug)]
+pub struct DeepSeek41Renderer;
+
+impl Renderer for DeepSeek41Renderer {
+    fn media(&self) -> MediaDialect {
+        media()
+    }
+
+    fn source(&self) -> &'static str {
+        "deepseek41 encoder (serve/models/deepseek41_encoding.py)"
+    }
+
+    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
+        flowtilla_engine::basalt::render::deepseek41::render(
+            model,
+            input.messages,
+            input.tools,
+            input.thinking,
+            input.effort,
+            input.preserve,
+        )
+    }
+}
+
+/// Build the `DeepSeek41` chat render of one model: MF2's `DeepseekTemplate`
+/// (basalt @ 0db0a4faa, serve/models/deepseek41.py 260-261: `template` hands
+/// back a `DeepseekTemplate` and ignores the pack's Jinja source) over the
+/// model's own leaked tokenizer, with the dialect's values - `nothink_lead`
+/// `CALLS_GAP` (259), `forced_opening` (271-273), the identity `effort_level`
+/// (244-245), `minimal_off` true (the base `minimal_effort = False`,
+/// serve/models/__init__.py 38, not overridden) and the DSML-aware literal
+/// tags (267-269) over the tokenizer's control literals.
+#[must_use]
+pub fn render_model(tok: &'static Bpe) -> RenderModel {
+    // serve/service.py 181: `self._literals = dialect.literal_tags(
+    // control_literals(tok))`.
+    let controls = control_literals(tok);
+    let refs: Vec<&str> = controls.iter().map(String::as_str).collect();
+    RenderModel {
+        renderer: Arc::new(DeepSeek41Renderer),
+        tok,
+        no_think_lead: deepseek41_dialect::NOTHINK_LEAD.to_string(),
+        forced_opening: deepseek41_dialect::forced_opening,
+        // Python's default; the config cannot set it yet.
+        fit_max_tokens: false,
+        effort_level: flowtilla_engine::basalt::render::deepseek41::effort_level,
+        minimal_off: true,
+        literal_tags: deepseek41_dialect::literal_tags(&refs),
+        caps: flowtilla_engine::basalt::render::deepseek41::caps_json(),
+    }
+}
 
 /// Build the DeepSeek-V4.1 shaping kit of one configured model from its
 /// pack's tokenizer sections: the `ShapeModel<Bpe, DeepseekParser>` the
@@ -102,7 +159,7 @@ impl Family for DeepSeek41 {
     }
 
     fn render_model(&self, tok: &'static Bpe, _sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
-        Some(flowtilla_engine::basalt::render::deepseek41::render_model(tok))
+        Some(render_model(tok))
     }
 
     fn effort_level(level: &str) -> Result<String, String> {

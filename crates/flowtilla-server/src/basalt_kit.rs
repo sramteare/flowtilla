@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use flowtilla_engine::basalt::pack::{dialect_for, pack_info, DialectKind, Pack};
-use flowtilla_engine::basalt::render::{deepseek41, gemma4, museglimmer, RenderModel};
+use flowtilla_engine::basalt::render::RenderModel;
 pub use flowtilla_engine::family::{KitError, KitSettings};
 use flowtilla_engine::shaping::ShapeModel;
 use flowtilla_models::bpe::Bpe;
@@ -228,10 +228,10 @@ pub fn museglimmer_shape_model(
 /// Qwen4 render ([`qwen4_render_of`]'s); the Qwen dialect gets
 /// [`flowtilla_families::qwen::engines::basalt::render_model`] over the pack's own template;
 /// `DeepSeek41` gets the `DeepseekTemplate` render
-/// ([`deepseek41::render_model`], which ignores the pack's template as
+/// ([`flowtilla_families::deepseek41::engines::basalt::render_model`], which ignores the pack's template as
 /// Python's `DeepSeek41.template` does, serve/models/deepseek41.py 260-261);
-/// `Gemma4` gets [`gemma4::render_model`] over the pack's own template;
-/// `MuseGlimmer` gets [`museglimmer::render_model`] over the pack's own
+/// `Gemma4` gets [`flowtilla_families::gemma4::engines::basalt::render_model`] over the pack's own template;
+/// `MuseGlimmer` gets [`flowtilla_families::museglimmer::engines::basalt::render_model`] over the pack's own
 /// template (Python's `MuseGlimmer.template(source)` compiles it,
 /// serve/models/museglimmer.py 274-275), so a template-less `MuseGlimmer`
 /// pack gets no render either; a template-less Qwen, Gemma or `MuseGlimmer`
@@ -253,29 +253,31 @@ pub fn render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
         },
         // The DeepSeek41 chat render (lane E, PK3b's waiting half): MF2's
         // `DeepseekTemplate` over the model's own leaked tokenizer, with the
-        // dialect's values and the identity effort (deepseek41::render_model).
+        // dialect's values and the identity effort (flowtilla_families::deepseek41::engines::basalt::render_model).
         // Python's `DeepSeek41.template` ignores the pack's template (basalt @
         // 0db0a4faa, serve/models/deepseek41.py 260-261), so this reads the
         // template no more than the dialect check above does.
-        DialectKind::DeepSeek41 => Some(deepseek41::render_model(tok)),
+        DialectKind::DeepSeek41 => Some(flowtilla_families::deepseek41::engines::basalt::render_model(tok)),
         // The Gemma 4 chat render (P4): the pack's own Jinja template behind
-        // the dialect's `_Renderer` (gemma4::render_model), with the dialect's
+        // the dialect's `_Renderer` (flowtilla_families::gemma4::engines::basalt::render_model), with the dialect's
         // values, the identity effort and the caps. Python's `Gemma4.template`
         // compiles the pack's template (basalt @ 0db0a4faa,
         // serve/models/gemma4.py 416-417).
         DialectKind::Gemma4 => match template {
-            Some(template) => gemma4::render_model(tok, &template),
+            Some(template) => flowtilla_families::gemma4::engines::basalt::render_model(tok, &template),
             // rust_differs: as the Qwen family's arm above - Python falls back
             // to the bundled `serve/chat_template.jinja` for a pack without
             // its own template (`serve/server.py` 496-497); this port has no
             // copy of it, so such a pack's message lists stay refused.
             None => None,
         },
-        // The Muse Glimmer chat render (museglimmer::render_model): the
+        // The Muse Glimmer chat render (flowtilla_families::museglimmer::engines::basalt::render_model): the
         // pack's own Jinja template compiled behind the dialect's values.
         // Python's `MuseGlimmer.template(source)` compiles the pack's own
         // template (basalt @ v0.10.0, serve/models/museglimmer.py 274-275),
         // so - as the Qwen arm above - a pack without one gets no render.
-        DialectKind::MuseGlimmer => template.and_then(|t| museglimmer::render_model(tok, &t)),
+        DialectKind::MuseGlimmer => {
+            template.and_then(|t| flowtilla_families::museglimmer::engines::basalt::render_model(tok, &t))
+        }
     }
 }

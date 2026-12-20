@@ -22,7 +22,7 @@ type Rendered = (String, Vec<(usize, usize)>, Vec<usize>);
 /// # Errors
 ///
 /// The parent's 400 `invalid_request_error` for the encoder's request errors.
-pub(super) fn render(
+pub fn render(
     _model: &RenderModel,
     base: &EncodeOptions,
     messages: &Value,

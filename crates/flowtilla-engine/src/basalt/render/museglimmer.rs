@@ -7,16 +7,14 @@
 //! result named after its turn's n-th call, each call's arguments string as
 //! the object the template has no parser for.
 
-use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::{ChatTemplate, TemplateError};
-use flowtilla_models::literals::control_literals;
 use flowtilla_models::museglimmer_dialect;
 use flowtilla_models::qwen4_dialect::EffortInput;
 use serde_json::{json, Map, Value};
 
 use crate::outcome::EngineError;
 
-use super::{RenderModel, RenderTemplate};
+use super::RenderModel;
 
 /// The pieces the parent's template match carries on for one render.
 type Rendered = (String, Vec<(usize, usize)>, Vec<usize>);
@@ -57,39 +55,6 @@ pub fn effort_hook(level: &str) -> Result<String, String> {
 #[must_use]
 pub fn caps_json() -> Map<String, Value> {
     super::caps_json(&museglimmer_dialect::CAPS)
-}
-
-/// Build the Muse Glimmer chat render of one model: the pack's Jinja chat
-/// template (basalt @ v0.10.0, serve/models/museglimmer.py 274-275: `template`
-/// hands back the pack's template behind `_Renderer`) over the model's own
-/// leaked tokenizer, with the dialect's values - `no_think_lead` "" (the base
-/// dialect's, serve/models/__init__.py 26; the dialect does not override it),
-/// `forced_opening` (291-295), the [`effort_hook`], `minimal_off` true (the
-/// base `minimal_effort = False`, serve/models/__init__.py 38, not overridden)
-/// and the literal tags (286-289) over the tokenizer's control literals.
-///
-/// `None` when the template does not compile: Python's `ChatTemplate(source)`
-/// raises at `MuseGlimmer.template`, and the server refuses the pack there;
-/// the engine carries that as no render model at all.
-#[must_use]
-pub fn render_model(tok: &'static Bpe, source: &str) -> Option<RenderModel> {
-    let template = ChatTemplate::new(source).ok()?;
-    // serve/service.py 181: `self._literals = dialect.literal_tags(
-    // control_literals(tok))`.
-    let controls = control_literals(tok);
-    let refs: Vec<&str> = controls.iter().map(String::as_str).collect();
-    Some(RenderModel {
-        template: RenderTemplate::MuseGlimmer(template),
-        tok,
-        no_think_lead: String::new(),
-        forced_opening: museglimmer_dialect::forced_opening,
-        // Python's default; the config cannot set it yet.
-        fit_max_tokens: false,
-        effort_level: effort_hook,
-        minimal_off: true,
-        literal_tags: museglimmer_dialect::literal_tags(&refs),
-        caps: caps_json(),
-    })
 }
 
 /// The Muse Glimmer arm of the render's template match (the parent's

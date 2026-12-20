@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
-use flowtilla_engine::basalt::render::{RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
-use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
+use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
+use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::ChatTemplate;
@@ -12,6 +14,34 @@ use flowtilla_models::qwen4_dialect::EffortInput;
 use serde_json::{Map, Value};
 
 use crate::kit::{stop_ids_of, template_of, tokenizer_of};
+
+/// The Qwen family's prompt renderer: the pack's compiled Jinja template.
+#[derive(Debug)]
+pub struct QwenRenderer {
+    template: ChatTemplate,
+}
+
+impl Renderer for QwenRenderer {
+    fn media(&self) -> MediaDialect {
+        media()
+    }
+
+    fn source(&self) -> &str {
+        self.template.source()
+    }
+
+    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
+        flowtilla_engine::basalt::render::qwen::render(
+            model,
+            &self.template,
+            input.messages,
+            input.tools,
+            input.thinking,
+            input.effort,
+            input.preserve,
+        )
+    }
+}
 
 /// The dialect's stop texts both ported Qwen dialects spell: `stop_texts =
 /// (IM_END, "<|endoftext|>")` (`basalt @ 0db0a4faa, serve/models/qwen4.py
@@ -107,7 +137,7 @@ pub fn render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderMo
     Some(RenderModel {
         // `Qwen.template(source) = frontend.ChatTemplate(source)`
         // (`serve/models/qwen.py`): the pack's own Jinja template.
-        template: RenderTemplate::Jinja(template),
+        renderer: Arc::new(QwenRenderer { template }),
         tok,
         // `nothink_lead` "" (`serve/models/__init__.py` 26): the Qwen
         // family's lead, which Qwen does not set.

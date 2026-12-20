@@ -23,10 +23,13 @@ mod render_helpers;
 /// the byte-per-char stand-in tokenizer, the Qwen family's forced opening and the effort hooks.
 #[path = "data/basalt_le4/render_models.rs"]
 mod render_models;
+
 /// C1a round 3b run 2a: the rendered prompt's ids - the session's background encode, the park at
 /// a continuation and the resume (`data/le1b_r2/rendered_ids.rs`).
 #[path = "data/le1b_r2/rendered_ids.rs"]
 mod rendered_ids;
+#[path = "support/renderers.rs"]
+mod renderers;
 /// C1a round 3b run 2b-2: the continuation's `reply=` and the prompt's ids against Python's own
 /// `PromptText.ids()` on the lc5b tokenizer (`data/le1b_r2/reply_golden.rs`), split out with this
 /// file for the rules' 400-line cap.

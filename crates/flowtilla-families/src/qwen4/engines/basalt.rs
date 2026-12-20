@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use flowtilla_engine::basalt::pack::is_qwen4_template;
-use flowtilla_engine::basalt::render::{qwen4_effort_hook, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::qwen4_effort_hook;
+use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
-use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
+use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
+use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::parse::CALL_START;
@@ -16,6 +19,38 @@ use crate::kit::{stop_ids_of, tokenizer_of};
 pub use super::super::MARKED_TAGS;
 
 pub use super::super::STOP_TEXTS;
+
+/// The Qwen4 family's prompt renderer: the segment encoder's keyword options.
+#[derive(Debug)]
+pub struct Qwen4Renderer {
+    base: EncodeOptions,
+}
+
+impl Renderer for Qwen4Renderer {
+    fn media(&self) -> MediaDialect {
+        media()
+    }
+
+    fn joins_text(&self) -> bool {
+        false
+    }
+
+    fn source(&self) -> &'static str {
+        "qwen4 encoder (serve/models/qwen4_encoding.py)"
+    }
+
+    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
+        flowtilla_engine::basalt::render::qwen4::render(
+            model,
+            &self.base,
+            input.messages,
+            input.tools,
+            input.thinking,
+            input.effort,
+            input.preserve,
+        )
+    }
+}
 
 /// Build the qwen4 shaping kit of one configured model from its pack's
 /// tokenizer sections: the `ShapeModel<Bpe, Qwen4Parser>` to hand to
@@ -115,7 +150,9 @@ pub fn render_model(tok: &'static Bpe) -> RenderModel {
     RenderModel {
         // `Qwen4Template()`: the segment encoder's default keyword options
         // (`serve/models/qwen4.py` 35-58).
-        template: RenderTemplate::Qwen4(EncodeOptions::default()),
+        renderer: Arc::new(Qwen4Renderer {
+            base: EncodeOptions::default(),
+        }),
         tok,
         // `no_think_lead` "" (`serve/models/__init__.py` 26): the Qwen
         // family's lead, which Qwen4 does not set.

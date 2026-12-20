@@ -225,12 +225,15 @@ pub trait Family: Send + Sync + 'static {
 
 /// One family's prompt renderer (Python's `template()` object). Runs once per request, so it is `dyn`.
 pub trait Renderer: Send + Sync + std::fmt::Debug {
-    /// The family's media values (today `media_dialect(&model.template)`).
+    /// The family's media values.
     fn media(&self) -> MediaDialect;
-    /// Whether a message's text parts reach the template joined (today the `join_text` matches!): true for every
-    /// family but Qwen4, whose encoder reads the per-part list.
-    fn joins_text(&self) -> bool;
-    /// The template source `/props` answers (today `template_source_of`).
+    /// Whether a message's text parts reach the template joined. Qwen4 is
+    /// the one family that overrides it (its encoder reads the per-part
+    /// list); every other family takes this default.
+    fn joins_text(&self) -> bool {
+        true
+    }
+    /// The template source `/props` answers.
     fn source(&self) -> &str;
     /// The family's part of `render_text`: the prompt text with its plain spans and cut points.
     ///

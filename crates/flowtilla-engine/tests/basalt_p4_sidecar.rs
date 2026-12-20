@@ -32,13 +32,15 @@ use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::lines::Lines;
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
-use flowtilla_engine::basalt::render::{qwen4_effort_hook, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{qwen4_effort_hook, RenderModel};
 use flowtilla_engine::generate::{ChatMessage, ContentPart, FinishReason, GenEvent, GenRequest, Lease, Prompt, Role};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::tree;
 use flowtilla_models::bpe::{bytes_to_unicode, Bpe};
 use flowtilla_models::deepseek41_encoding::IMAGE_PLACEHOLDER;
-use flowtilla_models::qwen4_encoding::EncodeOptions;
+
+#[path = "support/renderers.rs"]
+mod renderers;
 
 /// The bound of every await: the slowest case waits out the fake's encode and
 /// the pipeline's round trip.
@@ -233,7 +235,7 @@ fn qwen_forced_opening(name: Option<&str>) -> String {
 fn qwen4_model() -> RenderModel {
     RenderModel {
         caps: Map::new(),
-        template: RenderTemplate::Qwen4(EncodeOptions::default()),
+        renderer: Arc::new(renderers::Qwen4Renderer::new()),
         tok: vision_tok(),
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,

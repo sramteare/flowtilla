@@ -6,15 +6,18 @@
 //! when anything was marked (branch C), else returns the plain render (branch
 //! B).
 
-use flowtilla_engine::basalt::render::{render, RenderModel, RenderTemplate};
+use flowtilla_engine::basalt::render::{render, RenderModel};
 use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, Role, ToolCall};
+use flowtilla_families::qwen::engines::basalt as qwen_basalt;
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::jinja::ChatTemplate;
 
-#[path = "data/basalt_le4/render_models.rs"]
+#[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
 mod render_models;
 
 use render_models::{base_effort, fake_bpe, qwen_forced_opening};
+
+const _: fn(&str) -> Result<String, String> = base_effort;
+const _: fn(Option<&str>) -> String = qwen_forced_opening;
 
 fn tok() -> &'static Bpe {
     Box::leak(Box::new(fake_bpe()))
@@ -27,20 +30,12 @@ fn tok() -> &'static Bpe {
 const SRC: &str = "{% for m in messages %}[{{ m.role }}]{{ m.content }}{% if m.tool_calls %}{{ m.tool_calls | tojson }}{% endif %}{% endfor %}";
 
 /// A Jinja model on the default literal tags (`literal_tags(&[])`: the
-/// `LITERAL_TAGS` list, frontend.py 258-266), otherwise as the route file's
-/// `jinja_model` builds it.
+/// `LITERAL_TAGS` list, frontend.py 258-266), built with the families
+/// crate's Qwen `render_model`.
 fn model() -> RenderModel {
-    RenderModel {
-        caps: serde_json::Map::new(),
-        template: RenderTemplate::Jinja(ChatTemplate::new(SRC).expect("the template compiles")),
-        tok: tok(),
-        no_think_lead: String::new(),
-        forced_opening: qwen_forced_opening,
-        fit_max_tokens: false,
-        effort_level: base_effort,
-        minimal_off: false,
-        literal_tags: flowtilla_models::qwen_dialect::literal_tags(&[]),
-    }
+    let mut model = qwen_basalt::render_model(tok(), SRC).expect("the template compiles");
+    model.literal_tags = flowtilla_models::qwen_dialect::literal_tags(&[]);
+    model
 }
 
 fn text(role: Role, body: &str) -> ChatMessage {

@@ -1957,7 +1957,7 @@ struct Booked {
 /// One checked model's backend, the `/props` caps its render carries (lane E's
 /// DeepSeek hook; empty where the dialect's caps are not ported) and the
 /// `/props` `chat_template` its render answers (ENGINE-FACTS P3: Python's
-/// `svc.template.source`, [`template_source_of`] - the named encoder's source,
+/// `svc.template.source`, [`flowtilla_engine::family::Renderer::source`] - the named encoder's source,
 /// a Jinja render's own template text, or empty where the render is none or the
 /// engine is the generic adapter) - and, since `MV1b` slice 1, the two start-up
 /// facts the route's media check reads: whether the model's dialect reads video
@@ -2659,7 +2659,10 @@ fn basalt_backend(
         .map_or_else(serde_json::Map::new, |render| render.caps.clone());
     // The `/props` `chat_template` the model's render answers (ENGINE-FACTS P3:
     // Python's `svc.template.source`, `serve/handler.py` 968).
-    let template_source = template_source_of(render.as_ref().map(|render| &render.template));
+    let template_source = render
+        .as_ref()
+        .map(|render| render.renderer.source().to_string())
+        .unwrap_or_default();
     let served = match render.clone() {
         Some(render) => served.with_render(render),
         None => served,
@@ -2680,44 +2683,6 @@ fn basalt_backend(
         flags_checked,
         known,
     })
-}
-
-/// The `/props` `chat_template` of a Basalt model's render (ENGINE-FACTS P3):
-/// Python's `svc.template.source` (`serve/handler.py` 968) - the named encoder's
-/// source for the two dialects whose template IS an encoder (`Qwen4Template`'s
-/// `serve/models/qwen4.py` 27, `DeepseekTemplate`'s `serve/models/deepseek41.py`
-/// 40) and, for a Jinja template, the template's OWN source text: Python's
-/// base `Template` keeps the text it compiled (`serve/frontend.py` 65:
-/// `self.source = source`), and the render's [`ChatTemplate::source`]
-/// ([`flowtilla_models::jinja::ChatTemplate::source`]) carries the same string,
-/// so `/props` answers it verbatim - and the same for the Gemma 4 and the
-/// Muse Glimmer renders, whose templates ARE the pack's Jinja template behind
-/// the dialect's `_Renderer`, which keeps the source (`serve/models/gemma4.py`
-/// 366-368: `self.source = source`; basalt @ v0.10.0,
-/// `serve/models/museglimmer.py` 274-275: `_Renderer.source = source`), so
-/// their arms answer that very source too.
-/// No render - an unported dialect or a
-/// template-less Qwen pack, whose message lists stay refused - answers `""`:
-/// there is no live model's template to name, and the empty string is the
-/// documented "no source", not a figure.
-fn template_source_of(template: Option<&flowtilla_engine::basalt::render::RenderTemplate>) -> String {
-    use flowtilla_engine::basalt::render::RenderTemplate;
-    match template {
-        Some(RenderTemplate::Qwen4(_)) => "qwen4 encoder (serve/models/qwen4_encoding.py)".to_string(),
-        Some(RenderTemplate::DeepSeek41) => "deepseek41 encoder (serve/models/deepseek41_encoding.py)".to_string(),
-        // The Jinja arm, the Gemma 4 arm and the Muse Glimmer arm answer the
-        // SAME thing - the template's own source text - because both renders'
-        // templates are the pack's own Jinja template behind the dialect's
-        // `_Renderer`, which keeps the source (`serve/models/gemma4.py`
-        // 366-368: `self.source = source`; basalt @ v0.10.0,
-        // serve/models/museglimmer.py 274-275: `_Renderer.source = source`),
-        // as the base `Template` does, so `/props` answers that source
-        // verbatim for all three (one arm: clippy::match_same_arms).
-        Some(RenderTemplate::Jinja(render) | RenderTemplate::Gemma4(render) | RenderTemplate::MuseGlimmer(render)) => {
-            render.source().to_string()
-        }
-        None => String::new(),
-    }
 }
 
 /// The engine release's BUILD.json version seed (ENGINE-FACTS P3), read the way
@@ -2764,7 +2729,7 @@ fn build_version(engine_bin: &str) -> Option<String> {
 /// - `total_slots`/`batch`: the replica's live [`flowtilla_engine::backend::LiveFacts`] at read time
 ///   (`serve/service.py` 1080, 1086), 0 here - a replica whose backend publishes
 ///   no facts (the generic adapter) keeps the 0;
-/// - `chat_template`: [`template_source_of`]'s answer - the named encoder's
+/// - `chat_template`: [`flowtilla_engine::family::Renderer::source`]'s answer - the named encoder's
 ///   source, a Jinja render's own template text (Python's `Template.source`), or
 ///   empty where the render is none;
 /// - `sampling_defaults`: the already-ordered merged map the booking wrote
@@ -5513,7 +5478,7 @@ mod tests {
     /// protocol - `dialect_for` answers the plain Qwen dialect (`QWEN_ARCHS`
     /// without the Qwen4 signal) - plus the pack's own
     /// `tokenizer/chat_template.jinja` (`pack_dialect` reads it and `render_of`
-    /// builds `RenderTemplate::Jinja` over it), so the booked `chat_template`
+    /// builds a `QwenRenderer` over it), so the booked `chat_template`
     /// fact is the template's own source text.
     fn efp3a_qwen_pack(name: &str, template: &str) -> Result<String, String> {
         const META: &[u8] = br#"{"name":"efp3a","gguf_kv":{"general.architecture":"qwen35moe"}}"#;
@@ -5853,7 +5818,7 @@ mod tests {
     /// Jinja template IS that text (`serve/frontend.py` 65:
     /// `self.source = source`) - not the empty string the facts answered
     /// before. A Qwen-dialect pack (a `qwen35moe` meta, no chat protocol, its
-    /// own `tokenizer/chat_template.jinja`) renders `RenderTemplate::Jinja`,
+    /// own `tokenizer/chat_template.jinja`) renders through a `QwenRenderer`,
     /// and the booked fact answers the template verbatim.
     #[test]
     fn the_jinja_render_answers_the_template_source_as_its_chat_template() -> Result<(), String> {

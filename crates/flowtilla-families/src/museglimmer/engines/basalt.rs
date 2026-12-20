@@ -1,16 +1,82 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
-use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings};
+use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
+use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::museglimmer_dialect::GlimmerParser;
+use flowtilla_models::jinja::ChatTemplate;
+use flowtilla_models::literals::control_literals;
+use flowtilla_models::museglimmer_dialect::{self, GlimmerParser};
 use serde_json::Value;
 
 use crate::kit::{stop_ids_of, template_of, tokenizer_of};
 
 pub use super::super::MUSEGLIMMER_STOP_TEXTS;
+
+/// The Muse Glimmer family's prompt renderer: the pack's compiled Jinja
+/// template behind the dialect's `_Renderer`.
+#[derive(Debug)]
+pub struct MuseGlimmerRenderer {
+    template: ChatTemplate,
+}
+
+impl Renderer for MuseGlimmerRenderer {
+    fn media(&self) -> MediaDialect {
+        media()
+    }
+
+    fn source(&self) -> &str {
+        self.template.source()
+    }
+
+    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
+        flowtilla_engine::basalt::render::museglimmer::render(
+            model,
+            &self.template,
+            input.messages,
+            input.tools,
+            input.thinking,
+            input.effort,
+            &flowtilla_engine::basalt::render::museglimmer::utc_today(),
+        )
+    }
+}
+
+/// Build the Muse Glimmer chat render of one model: the pack's Jinja chat
+/// template (basalt @ v0.10.0, serve/models/museglimmer.py 274-275: `template`
+/// hands back the pack's template behind `_Renderer`) over the model's own
+/// leaked tokenizer, with the dialect's values - `no_think_lead` "" (the base
+/// dialect's, serve/models/__init__.py 26; the dialect does not override it),
+/// `forced_opening` (291-295), the `effort_hook`, `minimal_off` true (the
+/// base `minimal_effort = False`, serve/models/__init__.py 38, not overridden)
+/// and the literal tags (286-289) over the tokenizer's control literals.
+///
+/// `None` when the template does not compile: Python's `ChatTemplate(source)`
+/// raises at `MuseGlimmer.template`, and the server refuses the pack there;
+/// the engine carries that as no render model at all.
+#[must_use]
+pub fn render_model(tok: &'static Bpe, source: &str) -> Option<RenderModel> {
+    let template = ChatTemplate::new(source).ok()?;
+    // serve/service.py 181: `self._literals = dialect.literal_tags(
+    // control_literals(tok))`.
+    let controls = control_literals(tok);
+    let refs: Vec<&str> = controls.iter().map(String::as_str).collect();
+    Some(RenderModel {
+        renderer: Arc::new(MuseGlimmerRenderer { template }),
+        tok,
+        no_think_lead: String::new(),
+        forced_opening: museglimmer_dialect::forced_opening,
+        // Python's default; the config cannot set it yet.
+        fit_max_tokens: false,
+        effort_level: flowtilla_engine::basalt::render::museglimmer::effort_hook,
+        minimal_off: true,
+        literal_tags: museglimmer_dialect::literal_tags(&refs),
+        caps: flowtilla_engine::basalt::render::museglimmer::caps_json(),
+    })
+}
 
 /// Build the Muse Glimmer shaping kit of one configured model from its
 /// pack's tokenizer sections: the `ShapeModel<Bpe, GlimmerParser>` the
@@ -109,7 +175,7 @@ impl Family for MuseGlimmer {
 
     fn render_model(&self, tok: &'static Bpe, sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
         let template = template_of(sections)?;
-        flowtilla_engine::basalt::render::museglimmer::render_model(tok, template)
+        render_model(tok, template)
     }
 
     fn effort_level(level: &str) -> Result<String, String> {
