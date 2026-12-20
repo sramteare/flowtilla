@@ -36,7 +36,7 @@ use flowtilla_models::bpe::Bpe;
 
 use super::render_helpers::junction_bpe;
 use super::render_models::{fake_bpe, qwen_forced_opening};
-use crate::fixture::{collect, ids, maker, sink_n, Served, BUDGET, MAX_NEW, WRAP_UP};
+use crate::fixture::{collect, collect_within, ids, maker, sink_n, Served, BUDGET, MAX_NEW, WRAP_UP};
 use crate::renderers;
 
 /// The bound of every await: the fake decodes one token per 20 ms (`fake_batch.py` 20, 240).
@@ -61,12 +61,6 @@ const BATCHED_WORDS: [&str; 5] = ["--max-running", "2", "--ready", "512", "--con
 /// finished (`batch_release.rs` 88-98: the `End` goes out and the state becomes the background
 /// drain, which `finished()` waits for).
 const BDONE_WAIT_S: Duration = Duration::from_secs(2);
-
-/// The slack over [`BDONE_WAIT_S`] the "wait" end is waited for: the deadline is the session's own
-/// clock and the park that follows it is the loop's next `act`, so the release of the encode is
-/// bounded to arrive after it - a release that lands early would find a request that has not
-/// parked yet and be answered by nothing at all.
-const WAIT_SLACK: Duration = Duration::from_millis(1000);
 
 /// The context the fake advertises (`--ready`) and the words every rendered test starts it with:
 /// TWO slots, because the fake advertises `text_prompt=1` only with `--max-running` at 2 or more
@@ -166,33 +160,44 @@ pub async fn refusal(stream: &mut GenStream) -> EngineError {
     }
 }
 
+/// The deadline of the recording polls below: a bound, never a pacing - the poll returns as
+/// soon as the line appears, and only this deadline turns a missing line into a failure.
+const LINE_WAIT: Duration = Duration::from_secs(30);
+
 /// Wait, bounded, until the recording holds `count` run lines.
 pub async fn wait_for_runs(engine: &Served, count: usize) {
-    for _ in 0..600 {
+    let deadline = tokio::time::Instant::now() + LINE_WAIT;
+    loop {
         if engine.runs_so_far().len() >= count {
             return;
         }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the engine never wrote {count} run line(s): {:?}",
+            engine.runs_so_far()
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    panic!("the engine never wrote {count} run line(s): {:?}", engine.runs_so_far());
 }
 
 /// Wait, bounded, until the recording holds a line that starts with `head` - one of the session's
 /// own writes to the engine (`BSTOP` is the slot release's, `GEN`/`BGEN` a run's).
 async fn wait_for_line(engine: &Served, head: &str) {
-    for _ in 0..600 {
+    let deadline = tokio::time::Instant::now() + LINE_WAIT;
+    loop {
         if String::from_utf8_lossy(&engine.recording_so_far())
             .lines()
             .any(|line| line.starts_with(head))
         {
             return;
         }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the recording never held a line starting with {head:?}: {}",
+            String::from_utf8_lossy(&engine.recording_so_far())
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    panic!(
-        "the recording never held a line starting with {head:?}: {}",
-        String::from_utf8_lossy(&engine.recording_so_far())
-    );
 }
 
 /// The encode gate of (s2), (c1) and (c2): the runtime's ONE blocking thread, taken by a task that
@@ -429,10 +434,12 @@ fn a_cancel_while_parked_on_a_finished_core_ends_through_the_step_path() {
 /// 2. the recording holds the cancel's `BSTOP 0`, the slot stream's own (`batch_slot.rs` 124),
 ///    which only a cancel delivered in the slot stream writes; the leave that follows therefore
 ///    hands THAT slot to the release drain;
-/// 3. the `PFREE` comes `BDONE_WAIT_S` after the leave and not at once: a drain that had seen the
-///    `BDONE` answers "done" at once and ends the core `Ended` (`batch_release.rs` 66-74). Only a
-///    drain that ran out with the `BDONE` held answers "wait", and "wait" is the one ending that
-///    leaves the core draining (`batch_release.rs` 84-97);
+/// 3. the `PFREE` is waited for as an event (`wait_for_line`), and it does not come before
+///    `BDONE_WAIT_S` after the leave: a drain that had seen the `BDONE` answers "done" at once
+///    and ends the core `Ended` (`batch_release.rs` 66-74). Only a drain that ran out with the
+///    `BDONE` held answers "wait", and "wait" is the one ending that leaves the core draining
+///    (`batch_release.rs` 84-97) - so a `PFREE` before `BDONE_WAIT_S` would mean the drain saw a
+///    `BDONE` (answered "done"), and no core was left draining;
 /// 4. the request then PARKS - no `Done`/`Error`/close within `PARK_WAIT`, one run line - which is
 ///    `pass_step`'s `Wait` over a core `finish` did not find finished.
 #[test]
@@ -474,12 +481,18 @@ fn a_cancel_while_parked_on_a_draining_core_sends_no_second_gen() {
         wait_for_line(&engine, "BSTOP").await;
         // The close hands that slot to the release drain, whose `until` is the cancel's
         // `BDONE_WAIT_S` (`batch_release.rs` 44-48).
+        let left_at = tokio::time::Instant::now();
         stream.state().leave();
-        // `BDONE_WAIT_S` and the slack over it: the drain runs out with the `BDONE` still held and
-        // answers "wait" - the `PFREE` and the request's `End` over a core that is not finished,
-        // and then the park on the empty cell.
-        tokio::time::sleep(BDONE_WAIT_S + WAIT_SLACK).await;
+        // The drain runs out with the `BDONE` still held and answers "wait" - the `PFREE` and
+        // the request's `End` over a core that is not finished, and then the park on the empty
+        // cell. Waited for as an event, not paced by a sleep: the assert pins that the `PFREE`
+        // came on the WAIT path, i.e. not before `BDONE_WAIT_S` (100 ms of scheduling slack).
         wait_for_line(&engine, "PFREE").await;
+        assert!(
+            left_at.elapsed() + Duration::from_millis(100) >= BDONE_WAIT_S,
+            "the PFREE came before BDONE_WAIT_S, so the drain saw a BDONE and answered \"done\": \
+             no core was left draining"
+        );
         // The request is PARKED on that draining core: the encode is still held, so nothing ends
         // it - no `Done`, no `Error`, no close, and no second run.
         let parked = tokio::time::timeout(PARK_WAIT, async {
@@ -497,13 +510,13 @@ fn a_cancel_while_parked_on_a_draining_core_sends_no_second_gen() {
         );
         // The encode is released while the `BDONE` is still held.
         gate.release().await;
-        let ended = collect(&mut stream).await;
+        let ended = collect_within(&mut stream, Duration::from_secs(30), "the cancelled request").await;
         let runs = engine.runs();
         // The gate opens: the held `BDONE` travels, the background drain frees the slot and the
         // session goes on with the next request.
         engine.release_bdone();
         let mut second = engine.generate(messages_req(), 1).await;
-        let after = collect(&mut second).await;
+        let after = collect_within(&mut second, Duration::from_secs(30), "the following request").await;
         let all = engine.runs();
         engine.unload().await;
         assert_eq!(
