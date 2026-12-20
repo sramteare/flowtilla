@@ -94,6 +94,10 @@ struct EngineIn {
     conversation: Value,
     conversation_totals: Option<Value>,
     console_prom_totals: Option<Value>,
+    /// EU2 step B: the engine-reply figures the input's engine block carries
+    /// (`{"malformed": n, "unknown_word": n}`), `None` when it carries none -
+    /// which is every input but the one this server's own Basalt models write.
+    not_understood: Option<Value>,
 }
 
 /// One parsed service input (a lead of `services` or a `router.replicas`
@@ -763,6 +767,11 @@ fn carryable(pointer: &str) -> bool {
         // the static words carried whole.
         | ["telemetry", "history" | "static", ..]
     ) || matches!(
+        // /engine/not_understood: EU2 step B - the engine-reply figures carried
+        // whole, read by nothing (the rollback signal reads them off /metrics).
+        rest,
+        ["engine", "not_understood", ..]
+    ) || matches!(
         // /live/slots/<key>: the slot stats carried whole - every key but
         // the queue_depth, which the pool merge SUMS into live.queued
         // (router.py 808, 815): a pooled value that is summed, not copied.
@@ -1087,6 +1096,13 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
             return Err(format!("{eptr}/console_prom_totals: expected an object or null"));
         }
     };
+    // EU2 step B: the engine-reply figures, optional - an input that carries
+    // none (every one but this server's own Basalt models') leaves them out.
+    let not_understood = match eo.get("not_understood") {
+        None | Some(Value::Null) => None,
+        Some(v) if v.is_object() => Some(v.clone()),
+        Some(_) => return Err(format!("{eptr}/not_understood: expected an object or null")),
+    };
     // EU3 step B: Flowtilla's own word - the engine binary this model was
     // launched with; `null` or absent is "no binary" (the generic adapter's
     // OpenAI-compatible child), a wrong type is the parse's error.
@@ -1110,6 +1126,7 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         conversation: Value::Object(conversation),
         conversation_totals,
         console_prom_totals,
+        not_understood,
         engine_bin,
         flags_checked,
     })
@@ -2146,6 +2163,18 @@ fn engine_block(asm: &mut Assembler, svc: &ServiceIn, in_ptr: &str) -> EngineBlo
             _ => Value::Null,
         },
     );
+    // EU2 step B: the engine-reply figures, carried whole when the input's engine
+    // block carries them (a Flowtilla addition Python has no counterpart for).
+    if let Some(pair) = &svc.engine.not_understood {
+        engine.insert(
+            "not_understood".to_string(),
+            asm.carry(
+                pair,
+                &format!("{in_ptr}/engine/not_understood"),
+                "/engine/not_understood",
+            ),
+        );
+    }
     // EU3 step B, last so every existing key keeps its place and order:
     // Flowtilla's own word - the engine binary this model was launched with
     // (the per-model `engine-bin`); Python's engine block has no such key,

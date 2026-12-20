@@ -284,6 +284,9 @@ impl Task {
             }
             // An error ends the request whatever pass it is in.
             End::Error(session_error) => {
+                // EU2 fix 2: counting a not-understood line is the pump's
+                // (post-READY) and the handshake's (pre-READY), once per
+                // line; the request still fails exactly as before.
                 // TM9: the error ending adds the request's figures before its terminal
                 // (serve/service.py 2282-2309's `finally` runs for every ending).
                 req.note_ending(None);

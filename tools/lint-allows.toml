@@ -97,6 +97,11 @@ lints = ["clippy::too_many_arguments"]
 reason = "media_pipeline takes the parked request's eight distinct inputs: the request, its media, the shared cache, the session job channel, the resolved sidecar, the render model, and the two context figures"
 
 [[allow]]
+path = "crates/flowtilla-engine/src/basalt/backend/ready.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "handshake takes the eight distinct inputs: the stdout pipe, the control channel pair, the ready bound, the video watch, the INFO words, the version gate, and the not-understood counters"
+
+[[allow]]
 path = "crates/flowtilla-hw/src/card_stats.rs"
 lints = ["clippy::disallowed_types"]
 reason = "KeptCards' std Mutex guards only the kept card list; no await is held under it; its only caller is the card_stats sampler on TM7's own thread"

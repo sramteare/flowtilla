@@ -107,6 +107,12 @@ fn engine_known() -> BTreeSet<String> {
 #[allow(clippy::too_many_lines)] // the Python's one table over every option
 fn test_every_model_option_by_both_paths() {
     let cases: Vec<(&str, Vec<&str>, Value, Vec<&str>)> = vec![
+        (
+            "allow-unverified-engine",
+            vec!["--allow-unverified-engine"],
+            json!(true),
+            vec!["--allow-unverified-engine"],
+        ),
         // EU3: `engine-bin` is a model option now - an absolute path, so the
         // config file's directory join leaves it as written.
         (
