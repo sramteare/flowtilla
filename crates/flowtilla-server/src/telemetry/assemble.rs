@@ -3464,6 +3464,18 @@ mod tests {
         svc
     }
 
+    /// One `boot_failed` rollback-signal row, as `rollback_signals` builds
+    /// it: the model, the reason, the sticky error's text and the model's
+    /// engine binary (`None`: no binary, the row's `null`).
+    fn boot_failed_row(model: &str, detail: &str, engine_bin: Option<&str>) -> Value {
+        json!({
+            "model": model,
+            "reason": "boot_failed",
+            "detail": detail,
+            "engine_bin": engine_bin.map(str::to_string)
+        })
+    }
+
     #[test]
     fn rollback_no_models_is_an_empty_list() {
         assert_eq!(signals(vec![], router(json!({}))), json!([]));
@@ -3485,12 +3497,11 @@ mod tests {
         );
         assert_eq!(
             got,
-            json!([{
-                "model": "model-a",
-                "reason": "boot_failed",
-                "detail": "version gate refused it",
-                "engine_bin": "/opt/engine/basalt"
-            }])
+            json!([boot_failed_row(
+                "model-a",
+                "version gate refused it",
+                Some("/opt/engine/basalt")
+            )])
         );
     }
 
@@ -3504,12 +3515,11 @@ mod tests {
         );
         assert_eq!(
             got,
-            json!([{
-                "model": "model-a",
-                "reason": "boot_failed",
-                "detail": "died before READY",
-                "engine_bin": "/opt/engine/basalt"
-            }])
+            json!([boot_failed_row(
+                "model-a",
+                "died before READY",
+                Some("/opt/engine/basalt")
+            )])
         );
     }
 
@@ -3523,12 +3533,11 @@ mod tests {
         );
         assert_eq!(
             got,
-            json!([{
-                "model": "model-a",
-                "reason": "boot_failed",
-                "detail": "a replica failed",
-                "engine_bin": "/opt/engine/basalt"
-            }])
+            json!([boot_failed_row(
+                "model-a",
+                "a replica failed",
+                Some("/opt/engine/basalt")
+            )])
         );
     }
 
@@ -3548,12 +3557,11 @@ mod tests {
         );
         assert_eq!(
             got,
-            json!([{
-                "model": "model-a",
-                "reason": "boot_failed",
-                "detail": "replica 1 died before READY",
-                "engine_bin": "/opt/engine/basalt"
-            }])
+            json!([boot_failed_row(
+                "model-a",
+                "replica 1 died before READY",
+                Some("/opt/engine/basalt")
+            )])
         );
     }
 
@@ -3565,15 +3573,7 @@ mod tests {
             vec![svc],
             router(json!({ "errors": { "model-a": "no engine binary" } })),
         );
-        assert_eq!(
-            got,
-            json!([{
-                "model": "model-a",
-                "reason": "boot_failed",
-                "detail": "no engine binary",
-                "engine_bin": null
-            }])
-        );
+        assert_eq!(got, json!([boot_failed_row("model-a", "no engine binary", None)]));
     }
 
     #[test]
@@ -3624,12 +3624,7 @@ mod tests {
         assert_eq!(
             got,
             json!([
-                {
-                    "model": "model-a",
-                    "reason": "boot_failed",
-                    "detail": "died before READY",
-                    "engine_bin": "/opt/engine/basalt"
-                },
+                boot_failed_row("model-a", "died before READY", Some("/opt/engine/basalt")),
                 {
                     "model": "model-a",
                     "reason": "not_understood",
@@ -3674,12 +3669,7 @@ mod tests {
         assert_eq!(
             got,
             json!([
-                {
-                    "model": "alpha",
-                    "reason": "boot_failed",
-                    "detail": "refused",
-                    "engine_bin": "/opt/a/basalt"
-                },
+                boot_failed_row("alpha", "refused", Some("/opt/a/basalt")),
                 {
                     "model": "zeta",
                     "reason": "not_understood",
@@ -3703,12 +3693,11 @@ mod tests {
         );
         assert_eq!(
             got,
-            json!([{
-                "model": "model-a",
-                "reason": "boot_failed",
-                "detail": "engine died before READY",
-                "engine_bin": "/opt/engine/basalt"
-            }])
+            json!([boot_failed_row(
+                "model-a",
+                "engine died before READY",
+                Some("/opt/engine/basalt")
+            )])
         );
     }
 }
