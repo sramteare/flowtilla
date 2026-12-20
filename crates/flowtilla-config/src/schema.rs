@@ -34,6 +34,7 @@ pub const MODEL_OPTIONS: &[&str] = &[
     "idle-unload",
     "min-free-vram-mib",
     "fit-max-tokens",
+    "wire-tap",
     "allow-unverified-engine",
     "grammar",
     "reasoning-effort",
@@ -57,7 +58,7 @@ pub const MODEL_OPTIONS: &[&str] = &[
 const MIGRATION_TOOL: &str = "tools/migrations/config_v1_to_v2.py";
 
 const ENTRY_OPTIONS: &[&str] = &["model", "alias"];
-const CONFIG_PATHS: &[&str] = &["model", "tokenizer", "image-dir", "engine-bin"];
+const CONFIG_PATHS: &[&str] = &["model", "tokenizer", "image-dir", "engine-bin", "wire-tap"];
 
 /// A refused config: the Python `ValueError` text, carried verbatim.
 ///
@@ -148,6 +149,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "typical"
         | "video-max-tokens"
         | "vision"
+        | "wire-tap"
         | "xtc-probability"
         | "xtc-threshold" => OptKind::Value,
         _ => return None,
@@ -395,6 +397,15 @@ fn option_words(
 ) -> Result<Vec<String>, ConfigError> {
     let name = placements::config_name(key);
     let flag = format!("--{name}");
+    if name == "wire-tap" {
+        if let Value::String(text) = value {
+            if text.trim().is_empty() {
+                return Err(error(format!(
+                    "{where_}.{key}: an empty value is not a wire-tap directory"
+                )));
+            }
+        }
+    }
     if name == "vision" {
         return vision_mode(value)
             .map(|mode| vec!["--vision".to_string(), mode])
@@ -890,6 +901,13 @@ fn load_model_entry(
         } else {
             entry_engine.push((name, engine_words(key, value)?));
         }
+    }
+    // An entry's own `wire-tap` is for Basalt models only; the "engine"
+    // section's is not refused here - it applies to the file's Basalt models.
+    if entry_model.iter().any(|(k, _)| k == "wire-tap") && backend.as_deref() == Some("openai_child") {
+        return Err(error(format!(
+            "{where_}.wire-tap: wire-tap applies to Basalt models only (model \"{model}\", backend \"openai_child\")"
+        )));
     }
     // An entry's own `engine-bin` is for Basalt models only; the "engine"
     // section's is not refused here - it applies to the file's Basalt models.

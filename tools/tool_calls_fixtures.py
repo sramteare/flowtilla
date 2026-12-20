@@ -17,10 +17,14 @@ import json
 import os
 import sys
 from pathlib import Path
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
 REFERENCE = "BASALT_REF"
-if not os.environ.get(REFERENCE):
-    sys.exit(f"tools/tool_calls_fixtures.py needs {REFERENCE}: the Basalt v0.10.0 @ a4cfc94f7 checkout")
 sys.path.insert(0, os.environ[REFERENCE])
 
 from serve.output_parser import OutputParser  # noqa: E402
