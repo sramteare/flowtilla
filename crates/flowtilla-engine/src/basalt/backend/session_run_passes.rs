@@ -7,7 +7,7 @@
 //! STOPs and drains a pass to its DONE before anything else): the next pass starts where the
 //! previous pass's core is gone - its drain read the DONE that ended it - and never before.
 
-use crate::basalt::session::{Core, End, Now, Output, SessionError, SessionSpec, NOT_UNDERSTOOD};
+use crate::basalt::session::{Core, End, Now, Output, SessionError, SessionSpec};
 use crate::outcome::EngineError;
 
 use super::session_map::{engine_end_error, engine_error};
@@ -284,22 +284,12 @@ impl Task {
             }
             // An error ends the request whatever pass it is in.
             End::Error(session_error) => {
-                // EU2 step B: a reply the engine sent in a form the wire reader could not read is
-                // counted once, here - the one place an `End::Error` becomes the request's error.
-                // `req.ending` is spent by `note_ending` below, so a second ending of this request
-                // (a death landing on a core whose request already ended) adds nothing.
-                let first = !req.ending;
+                // EU2 fix 2: counting a not-understood line is the pump's
+                // (post-READY) and the handshake's (pre-READY), once per
+                // line; the request still fails exactly as before.
                 // TM9: the error ending adds the request's figures before its terminal
                 // (serve/service.py 2282-2309's `finally` runs for every ending).
                 req.note_ending(None);
-                if first {
-                    if let SessionError::Engine { message, raw } = &session_error {
-                        if message.starts_with(NOT_UNDERSTOOD) {
-                            self.not_understood.note_malformed();
-                            tracing::warn!(model = %self.model, line = %raw, "engine reply not understood");
-                        }
-                    }
-                }
                 req.producer.error(engine_error(&session_error));
             }
         }

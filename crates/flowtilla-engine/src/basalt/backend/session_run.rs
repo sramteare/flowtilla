@@ -58,13 +58,6 @@ pub(crate) struct BackendLinks {
     /// The backend's telemetry cell (TM9): the INFO words the side drain feeds after
     /// READY, and the counters the task's requests add and end with.
     pub(crate) tm9: Tm9Cell,
-    /// EU2 step B: the model's engine-reply counters. A request that ends on a `SessionError::Engine`
-    /// whose message starts with [`NOT_UNDERSTOOD`](crate::basalt::session::NOT_UNDERSTOOD) adds one
-    /// `malformed` here - once per failed request, at the one place an `End::Error` is turned into
-    /// the request's error. Kept across a respawn: the figures belong to the model.
-    pub(crate) not_understood: super::not_understood::Cell,
-    /// The model's name, for the `malformed` log line (`model = ...`).
-    pub(crate) model: String,
     /// The state of the sleep family, read at the moment a core would start: a request the task
     /// takes while this is not [`SuspendState::Awake`] never opens one (the fix run fe3 DS
     /// re-check b NEW-1; Python's FIFO and `sleep_lock` hold requests back across the whole
@@ -349,12 +342,6 @@ pub(super) struct Task {
     /// cell's current generation, Python's `if self.proc is proc` (process.py 525), so a
     /// task whose engine has been respawned adds nothing to the new process's figures.
     pub(super) tm9: Tm9Cell,
-    /// EU2 step B: the model's engine-reply counters, and the model's name for the
-    /// `malformed` log line. Unlike [`Self::tm9`] these are NOT generation-guarded and
-    /// NOT reset by a respawn: a reply the engine could not be read as is a fact
-    /// about the model's engine, whichever process wrote it.
-    pub(super) not_understood: super::not_understood::Cell,
-    pub(super) model: String,
     /// This task's engine's generation - the number its counter writes are guarded with.
     pub(super) generation: u64,
     /// The loop's own sender (C1a round 3b): [`SessionTask::spawn`] sets it from the `tx` it
@@ -422,14 +409,7 @@ impl Task {
         bounds: SilenceBounds,
         generation: u64,
     ) -> Self {
-        let BackendLinks {
-            door,
-            suspend,
-            tm9,
-            not_understood,
-            model,
-            ..
-        } = links;
+        let BackendLinks { door, suspend, tm9, .. } = links;
         let batch = usize::try_from(ready.slots).unwrap_or(0);
         let board = SlotBoard::new(batch);
         let marker = Mark::of(&board);
@@ -458,8 +438,6 @@ impl Task {
             ctl_closed: false,
             suspend,
             tm9,
-            not_understood,
-            model,
             generation,
             // `SessionTask::spawn` sets it from the `tx` it makes for the pumps (C1a round 3b);
             // a task built here has no way back into the loop, so no encode is spawned.

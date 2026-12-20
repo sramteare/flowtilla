@@ -45,7 +45,6 @@ use crate::process::spawn::{spawn, SpawnRequest, Supervised};
 use crate::process::stop::{StopBounds, StopOutcome};
 use crate::process::tree::read_tree;
 
-use super::reader;
 use super::state::RunState;
 
 use ending::{answer_end, end_child, reap_tick, Ending, Rung};
@@ -156,13 +155,6 @@ pub(crate) struct Owner {
     /// the reaped one and the stopped one - are it while it holds (P629-630).
     /// A new start clears it (Python's `self.silent_note = None`, P328).
     pub silent: watch::Sender<Option<String>>,
-    /// EU2 step B: the model's engine-reply counters. The `unknown_word` one is
-    /// written here, where a `LogUnparsed` line is written - the one place every
-    /// post-READY unparsed line is handled, so a line is counted once. The cell
-    /// outlives the process: a respawn keeps the count.
-    pub not_understood: super::not_understood::Cell,
-    /// The model's name, for the `unknown_word` log line (`model = ...`).
-    pub model: String,
 }
 
 impl Owner {
@@ -183,8 +175,6 @@ impl Owner {
             stop_bounds,
             log_path,
             silent,
-            not_understood,
-            model,
         } = self;
         let Some((mut child, side, pid)) = start_child(&request, reply, &run, generation, writer_name) else {
             return;
@@ -236,17 +226,9 @@ impl Owner {
                     }
                 }
                 Ok(Command::WriteLine { bytes, reply: answer }) => side.forward(bytes, answer),
-                Ok(Command::LogUnparsed { line }) => {
-                    startfail::append_unparsed(&log_path, &line);
-                    // EU2 step B: a line whose first word looks like a protocol word this
-                    // router does not know is a missed engine change showing on the wire. The
-                    // line still goes to the engine log as it came (above); this counts it once
-                    // - the only place a post-READY unparsed line is handled - and says so.
-                    if reader::unknown_protocol_word(&line) {
-                        not_understood.note_unknown_word();
-                        tracing::warn!(model = %model, line = %line, "engine reply word not understood");
-                    }
-                }
+                // EU2 fix 2: the line goes to the engine log as it came;
+                // counting it is the pump's, once per post-READY line.
+                Ok(Command::LogUnparsed { line }) => startfail::append_unparsed(&log_path, &line),
                 Ok(Command::LastErr { text }) => last_err = Some(text),
                 Err(RecvTimeoutError::Timeout) => {
                     if let Some(exit) = reap_tick(&mut child, &log_path, &silent, last_err.as_deref(), pid, generation)

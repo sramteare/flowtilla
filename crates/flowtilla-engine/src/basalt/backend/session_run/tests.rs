@@ -54,9 +54,6 @@ fn task_of_gen(tm9: &Tm9Cell, generation: u64, slots: u32) -> Task {
         door,
         figures: conv::new_cell(),
         tm9: tm9.clone(),
-        // EU2 step B: a fresh pair of zeros - these tasks end no engine reply.
-        not_understood: crate::basalt::backend::not_understood::new_cell(),
-        model: "unit".to_string(),
         suspend: watch::channel(SuspendState::Awake).1,
         render: None,
         // MV1b slice 6: the media book the unit tasks carry but never spend -

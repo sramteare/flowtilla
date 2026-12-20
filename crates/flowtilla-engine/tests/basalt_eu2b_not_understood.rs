@@ -212,6 +212,48 @@ for raw in sys.stdin.buffer:
     )
 }
 
+/// A stub printing one extra line after READY, then reading stdin for QUIT.
+fn extra_line_stub(dir: &Path, name: &str, extra: &str) -> String {
+    write_stub::write_stub(
+        dir,
+        name,
+        &format!(
+            "import sys\nprint('INFO engine=stub batch_slots=2', flush=True)\nprint('READY 4096 stop', flush=True)\nprint('{extra}', flush=True)\nfor raw in sys.stdin.buffer:\n    if raw.strip() == b'QUIT':\n        break\n"
+        ),
+    )
+}
+
+/// A stub printing an unknown word before a good INFO and READY.
+fn pre_ready_stub(dir: &Path) -> String {
+    write_stub::write_stub(
+        dir,
+        "pre_ready_unknown_engine.py",
+        r"import sys
+print('ENCM 3 ok', flush=True)
+print('INFO engine=stub batch_slots=2', flush=True)
+print('READY 4096 stop', flush=True)
+for raw in sys.stdin.buffer:
+    if raw.strip() == b'QUIT':
+        break
+",
+    )
+}
+
+/// A stub printing only a good INFO and READY, then reading stdin for QUIT.
+fn good_ready_stub(dir: &Path) -> String {
+    write_stub::write_stub(
+        dir,
+        "good_ready_engine.py",
+        r"import sys
+print('INFO engine=stub batch_slots=2', flush=True)
+print('READY 4096 stop', flush=True)
+for raw in sys.stdin.buffer:
+    if raw.strip() == b'QUIT':
+        break
+",
+    )
+}
+
 struct KillGuard {
     pid: u32,
     identity: Option<(u64, u32)>,
@@ -406,4 +448,77 @@ async fn not_understood_the_count_survives_a_restart() {
         "and the new engine's reply adds to it"
     );
     bounded!(backend.unload()).expect("QUIT ends the second stub");
+}
+
+/// EU2 fix 2 (H1): a malformed PMATCH with no request waiting still counts,
+/// once, in the pump - idle lines are not dropped.
+#[tokio::test]
+async fn not_understood_idle_malformed_pmatch_counts() {
+    let dir = scratch("idle_pmatch");
+    let (backend, _inbox, _guard) = start_one(
+        &dir,
+        extra_line_stub(&dir, "idle_pmatch_engine.py", "PMATCH 1 3:4:turnX"),
+        1,
+    )
+    .await;
+    let view = wait_view(&backend, (1, 0)).await;
+    assert_eq!(view.not_understood.malformed, 1);
+    assert_eq!(view.not_understood.unknown_word, 0);
+    bounded!(backend.unload()).expect("QUIT ends the stub");
+}
+
+/// EU2 fix 2 (M1): a bare known word moves exactly one counter - malformed,
+/// not `unknown_word` as well.
+#[tokio::test]
+async fn not_understood_bare_info_counts_malformed_only() {
+    let dir = scratch("bare_info");
+    let (backend, _inbox, _guard) = start_one(&dir, extra_line_stub(&dir, "bare_info_engine.py", "INFO"), 1).await;
+    let view = wait_view(&backend, (1, 0)).await;
+    assert_eq!(view.not_understood.malformed, 1);
+    assert_eq!(view.not_understood.unknown_word, 0);
+    bounded!(backend.unload()).expect("QUIT ends the stub");
+}
+
+/// EU2 fix 2 (M2): a no-space prefix of a known word is an unknown word,
+/// not silently nothing.
+#[tokio::test]
+async fn not_understood_done_extra_counts_unknown_word() {
+    let dir = scratch("done_extra");
+    let (backend, _inbox, _guard) =
+        start_one(&dir, extra_line_stub(&dir, "done_extra_engine.py", "DONE_EXTRA 1"), 1).await;
+    let view = wait_view(&backend, (0, 1)).await;
+    assert_eq!(view.not_understood.unknown_word, 1);
+    assert_eq!(view.not_understood.malformed, 0);
+    bounded!(backend.unload()).expect("QUIT ends the stub");
+}
+
+/// EU2 fix 2 (M3): a line before READY is counted by the handshake, and
+/// warned about, before the start returns.
+#[tokio::test]
+async fn not_understood_pre_ready_unknown_word_counts() {
+    let captured = install_capture();
+    let dir = scratch("pre_ready");
+    let (backend, _inbox, _guard) = start_one(&dir, pre_ready_stub(&dir), 1).await;
+    let view = wait_view(&backend, (0, 1)).await;
+    assert_eq!(view.not_understood.unknown_word, 1);
+    assert_eq!(view.not_understood.malformed, 0);
+    let saw_warn = {
+        let warns = captured.lock().expect("the capture lock is free");
+        warns
+            .iter()
+            .any(|w| w.contains("ENCM 3 ok") && w.contains("engine reply word not understood"))
+    };
+    assert!(saw_warn, "the pre-READY warn names the line");
+    bounded!(backend.unload()).expect("QUIT ends the stub");
+}
+
+/// EU2 fix 2 (M3): lines the handshake understands count nothing.
+#[tokio::test]
+async fn not_understood_pre_ready_good_lines_count_nothing() {
+    let dir = scratch("pre_ready_good");
+    let (backend, _inbox, _guard) = start_one(&dir, good_ready_stub(&dir), 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(backend.not_understood().malformed, 0);
+    assert_eq!(backend.not_understood().unknown_word, 0);
+    bounded!(backend.unload()).expect("QUIT ends the stub");
 }

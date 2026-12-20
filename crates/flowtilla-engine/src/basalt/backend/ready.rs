@@ -161,6 +161,7 @@ pub(crate) struct VersionGateInput<'a> {
 /// version gate ([`version_gate`]) weighs the engine's version against
 /// [`wire::VERIFIED_ENGINE_VERSION`]: a newer engine fails the start unless
 /// the model set `allow-unverified-engine`.
+#[allow(clippy::too_many_arguments)] // tools/lint-allows.toml: the handshake's eight distinct inputs
 pub(crate) async fn handshake(
     stdout: ChildStdout,
     control_tx: &UnboundedSender<RoutedLine>,
@@ -169,6 +170,7 @@ pub(crate) async fn handshake(
     video_state: &watch::Sender<Option<String>>,
     words: &InfoWordsCell,
     gate: &VersionGateInput<'_>,
+    not_understood: &super::not_understood::Cell,
 ) -> Result<ReadyOk, HandshakeFail> {
     let (pipe_back_tx, mut pipe_back_rx) = unbounded_channel();
     let (eof_tx, mut eof_rx) = unbounded_channel();
@@ -195,6 +197,11 @@ pub(crate) async fn handshake(
             line = control_rx.recv() => match line {
                 None => return Err(HandshakeFail::Died { reason: None, unparsed }),
                 Some(line) => {
+                    // EU2 fix 2: the one pre-READY counting place - every
+                    // line read before READY is classified, not only the
+                    // logged ones. Lines the handshake understands (INFO,
+                    // READY, auto flags) classify as `None`.
+                    note_not_understood(not_understood, gate.model, &line.text);
                     if reader::logged_unparsed(&line.text) {
                         unparsed.push(line.text.clone());
                     }
@@ -308,6 +315,22 @@ fn version_gate(model: &str, allow_unverified_engine: bool, raw_version: Option<
     ))
 }
 
+/// EU2 fix 2: classify one line and count + warn it once, in the one
+/// place for its phase (the handshake pre-READY, the pump post-READY).
+fn note_not_understood(not_understood: &super::not_understood::Cell, model: &str, line: &str) {
+    match reader::not_understood(line) {
+        Some(reader::NotUnderstood::Malformed) => {
+            not_understood.note_malformed();
+            tracing::warn!(model = %model, line = %line, "engine reply not understood");
+        }
+        Some(reader::NotUnderstood::UnknownWord) => {
+            not_understood.note_unknown_word();
+            tracing::warn!(model = %model, line = %line, "engine reply word not understood");
+        }
+        None => {}
+    }
+}
+
 /// `_pump` (process.py:513-583) as a thread: route every line with the
 /// engine's real slot count, stamp the two counters, put the line in its
 /// queue, terminate and publish EOF on a fatal line, and close every queue
@@ -353,14 +376,10 @@ pub(crate) fn pump(
             });
         }
         let text = wire::unframe(&line).to_string();
-        // EU2 fix 1: a malformed line of a KNOWN protocol word (the session's
-        // PROMPT/PMATCH replies excluded - it counts those itself) is counted
-        // and warned about here, once per line: the one place every post-READY
-        // stdout line passes. It still routes below exactly as before.
-        if reader::malformed_known_word(&line) {
-            not_understood.note_malformed();
-            tracing::warn!(model = %model, line = %text, "engine reply not understood");
-        }
+        // EU2 fix 2: the one post-READY counting place - every line is
+        // classified once here, whether or not a request is alive, and the
+        // line still routes below exactly as before.
+        note_not_understood(not_understood, model, &text);
         let routed = reader::route(&line, batch_slots);
         let fatal = matches!(routed.dest, Dest::Fatal);
         // The FATAL branch's `silent_note` (P546, P549), taken before the

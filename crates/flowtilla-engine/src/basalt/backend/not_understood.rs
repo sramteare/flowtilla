@@ -4,10 +4,10 @@
 //!
 //! Atomics behind an `Arc`, never reset: the counters belong to the MODEL, not to one engine
 //! process, so a respawn (a promoted engine that keeps failing) shows a rising number - the rollback
-//! signal reads it later. The session task writes `malformed` (its `End::Error` is the request's end,
-//! once per failed request) and the owner thread writes `unknown_word` (where a `LogUnparsed` line is
-//! written), both from threads the backend's own readers do not run on - the workspace bans locks
-//! (plan §7), the same reason [`Tm9`](crate::basalt::metrics_agg::Tm9) is atomics.
+//! signal reads it later. The pump writes both counters for post-READY lines and the
+//! handshake for pre-READY lines, once per line each, from threads the backend's own
+//! readers do not run on - the workspace bans locks (plan §7), the same reason
+//! [`Tm9`](crate::basalt::metrics_agg::Tm9) is atomics.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

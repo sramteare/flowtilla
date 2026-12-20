@@ -204,9 +204,6 @@ impl BasaltBackend {
                 door,
                 figures: Arc::clone(&self.conv_figures),
                 tm9: Arc::clone(&self.tm9),
-                // EU2 step B: the model's engine-reply counters and its name.
-                not_understood: Arc::clone(&self.not_understood),
-                model: self.log_name.clone(),
                 suspend: self.suspend.watch_state(),
                 render,
                 vision: Arc::clone(vision),
