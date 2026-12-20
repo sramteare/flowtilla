@@ -23,6 +23,7 @@ pub const CONFIG_VERSION: i64 = 2;
 
 /// A model entry's own options, and what it may also inherit from "engine".
 pub const MODEL_OPTIONS: &[&str] = &[
+    "engine-bin",
     "gpu",
     "gpu-mode",
     "gpu-share",
@@ -56,7 +57,7 @@ pub const MODEL_OPTIONS: &[&str] = &[
 const MIGRATION_TOOL: &str = "tools/migrations/config_v1_to_v2.py";
 
 const ENTRY_OPTIONS: &[&str] = &["model", "alias"];
-const CONFIG_PATHS: &[&str] = &["model", "tokenizer", "image-dir"];
+const CONFIG_PATHS: &[&str] = &["model", "tokenizer", "image-dir", "engine-bin"];
 
 /// A refused config: the Python `ValueError` text, carried verbatim.
 ///
@@ -370,6 +371,19 @@ pub(crate) fn answer_room(text: &str) -> Result<String, String> {
     }
 }
 
+/// Refuse an empty or whitespace-only `engine-bin` at this occurrence,
+/// before path joining - every occurrence, even one an entry overrides.
+fn blank_engine_bin(where_: &str, key: &str, value: &Value, detail: &str) -> Result<(), ConfigError> {
+    if let Value::String(text) = value {
+        if text.trim().is_empty() {
+            return Err(error(format!(
+                "{where_}.{key}: an empty value is not an engine binary ({detail})"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The command-line words of one server option from a config file, so every
 /// command-line check applies.
 fn option_words(
@@ -446,7 +460,13 @@ fn option_words(
             )));
         }
         let mut text = scalar(item);
-        if CONFIG_PATHS.contains(&name.as_str()) && !text.is_empty() {
+        // A bare `engine-bin` name (no '/', not '~') keeps the PATH lookup,
+        // as the command line's `--engine-bin basalt` does; other paths, and
+        // every other CONFIG_PATHS name, resolve against the config dir.
+        if CONFIG_PATHS.contains(&name.as_str())
+            && !text.is_empty()
+            && !(name == "engine-bin" && !text.contains('/') && !text.starts_with('~'))
+        {
             text = here.join(expanduser(&text)).to_string_lossy().into_owned();
         }
         words.push(flag.clone());
@@ -637,9 +657,7 @@ fn load_config(path: &Path, card_count: u32) -> Result<LoadedConfig, ConfigError
     for (key, value) in &server {
         let name = placements::config_name(key);
         if name == "engine-bin" {
-            return Err(error(
-                "server.engine-bin: engine-bin is set by basalt serve".to_string(),
-            ));
+            return Err(error("server.engine-bin: engine-bin is set by basalt serve"));
         }
         if is_entry_option(&name) || is_model_option(&name) {
             return Err(error(format!(
@@ -658,6 +676,9 @@ fn load_config(path: &Path, card_count: u32) -> Result<LoadedConfig, ConfigError
     let mut shared_engine: Vec<(String, Vec<String>)> = Vec::new();
     for (key, value) in &shared {
         let name = placements::config_name(key);
+        if name == "engine-bin" {
+            blank_engine_bin("engine", key, value, "the engine section")?;
+        }
         if is_entry_option(&name) {
             return Err(error(format!("engine.{key}: set it in a model entry")));
         }
@@ -833,8 +854,7 @@ fn load_model_entry(
     let mut entry_model: Vec<(String, Vec<String>)> = Vec::new();
     let mut entry_engine: Vec<(String, Vec<String>)> = Vec::new();
     let mut placements: Vec<placements::Placement> = Vec::new();
-    let mut backend: Option<String> = None;
-    let mut profile: Option<String> = None;
+    let (mut backend, mut profile): (Option<String>, Option<String>) = (None, None);
     for (key, value) in entry {
         let name = placements::config_name(key);
         if name == "placements" {
@@ -855,12 +875,12 @@ fn load_model_entry(
                     )));
                 }
             };
-            if name == "backend" {
-                backend = Some(word);
-            } else {
-                profile = Some(word);
-            }
+            let slot = if name == "backend" { &mut backend } else { &mut profile };
+            *slot = Some(word);
         } else if is_entry_option(&name) || is_model_option(&name) {
+            if name == "engine-bin" {
+                blank_engine_bin(where_, key, value, &format!("model \"{model}\""))?;
+            }
             let kind = server_option(&name).unwrap_or(OptKind::Value);
             entry_model.push((name, option_words(where_, key, value, kind, here)?));
         } else if server_option(&name).is_some() {
@@ -870,6 +890,13 @@ fn load_model_entry(
         } else {
             entry_engine.push((name, engine_words(key, value)?));
         }
+    }
+    // An entry's own `engine-bin` is for Basalt models only; the "engine"
+    // section's is not refused here - it applies to the file's Basalt models.
+    if entry_model.iter().any(|(k, _)| k == "engine-bin") && backend.as_deref() == Some("openai_child") {
+        return Err(error(format!(
+            "{where_}.engine-bin: engine-bin applies to Basalt models only (model \"{model}\", backend \"openai_child\")"
+        )));
     }
     if !placements.is_empty() {
         let given =

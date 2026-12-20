@@ -876,3 +876,43 @@ fn launch_sends_the_model_path_absolute() {
     let at = argv::flag_index(same, "--model").expect("the model is named");
     assert_eq!(same[at + 1], "/packs/A.basalt");
 }
+
+/// EU3: the engine argv of a model whose config entry names its own
+/// `engine-bin` - built from the model's config the way the server builds
+/// it: the merge reads the model's binary (`ModelSettings::get`), the
+/// spec carries the entry's words (`LaunchSpec::from_model_spec`).
+/// `argv[0]` is THAT model's binary, and the entry's `--engine-bin` word -
+/// a router flag (`LaunchSpec::flags`), never an engine word - does not
+/// reach the engine's argv.
+#[test]
+fn the_model_s_own_engine_bin_argv_starts_with_the_model_s_binary() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let path = dir.join("eu3a_engine_bin.json");
+    std::fs::write(
+        &path,
+        r#"{"models": [{"model": "packs/A.basalt", "engine-bin": "/opt/engine-a/basalt"}]}"#,
+    )
+    .expect("the config writes");
+    let loaded = flowtilla_config::schema::load_config_file_with_profiles(&path, 0).expect("the config loads");
+    let words = vec!["--config".to_string(), path.display().to_string()];
+    let cli = flowtilla_config::cli::parse_server_cli(&words).expect("the command line parses");
+    let settings = flowtilla_config::cli::model_settings(&loaded.file, &cli).expect("the merge stands");
+    let engine_bin = settings[0].get("--engine-bin").expect("the model's engine-bin");
+    assert_eq!(
+        engine_bin, "/opt/engine-a/basalt",
+        "the merged value is the literal the config entry set, not a derived one"
+    );
+    let want = engine_bin.to_string();
+    let spec = LaunchSpec::from_model_spec(&loaded.models[0]);
+    let got = argv::launch(&spec, engine_bin, None, &all_switches_off());
+    let launch_argv = &got[0].argv;
+    assert_eq!(
+        launch_argv.first(),
+        Some(&want),
+        "argv[0] is the model's binary: {launch_argv:?}"
+    );
+    assert!(
+        !launch_argv.iter().any(|word| word == "--engine-bin"),
+        "the entry's --engine-bin word never reaches the engine: {launch_argv:?}"
+    );
+}

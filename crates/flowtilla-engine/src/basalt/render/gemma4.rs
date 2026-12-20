@@ -219,16 +219,8 @@ pub fn render(
     thinking: bool,
     preserve: Option<bool>,
 ) -> Result<Rendered, EngineError> {
-    let (render_messages, render_tools, changed) = match messages {
-        Value::Array(msgs) => {
-            let (marked, marked_tools, changed) =
-                flowtilla_models::literals::mark_think_literals(msgs, tools, &model.literal_tags);
-            (Value::Array(marked), marked_tools, changed)
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => {
-            (messages.clone(), tools.cloned(), false)
-        }
-    };
+    let (render_messages, render_tools, changed) =
+        super::messages::marked_messages(messages, tools, &model.literal_tags);
     // The renderer's two passes around the template: the tied messages and the
     // wrapped tools (a non-array messages carries no turns to tie).
     let tied = match &render_messages {

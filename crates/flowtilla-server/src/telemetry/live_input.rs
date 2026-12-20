@@ -696,6 +696,12 @@ impl ModelState<'_> {
         }
         if let Some(facts) = &self.facts {
             engine.insert("configured_ctx".to_string(), Value::from(facts.n_ctx));
+            // EU3 step B: the engine binary this model was launched with (the
+            // per-model `engine-bin`), Flowtilla's own input word - Python's
+            // engine block has no such key; absent where the facts hold none.
+            if let Some(engine_bin) = &facts.engine_bin {
+                engine.insert("engine_bin".to_string(), Value::from(engine_bin.clone()));
+            }
         }
         if let Some(generation) = generation_of_replicas(self.replicas) {
             engine.insert("gen".to_string(), Value::from(generation.0));
