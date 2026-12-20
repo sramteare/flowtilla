@@ -9,15 +9,22 @@ moved file must not break the trail. The existing line citations stay
 until their line is touched.
 
 usage:
-  tools/cite_check.py [--base REF]
+  tools/cite_check.py [--base REF | --range A..B]
 
 The diff is the one between the merge base with REF and the working
 tree, for ``crates/**/*.rs`` only: committed, staged and unstaged
 tracked changes plus untracked ``.rs`` files. REF defaults to
 ``$CITE_BASE`` when set, else the first of ``origin/integration/2026-12-21``,
 ``origin/main`` and ``main`` that resolves (the step_pytools base logic
-in tools/check.sh). Every ADDED line (``+`` in the unified diff, not
-context and not a removal) that mentions a ``serve/<path>.py`` and
+in tools/check.sh). With ``--range A..B`` the diff is exactly
+``git diff A B`` over ``crates/**/*.rs`` instead (for a merge commit M
+use ``M^1..M``), and no base resolution or untracked files apply.
+An ADDED line whose whitespace-normalised text (stripped, runs of
+whitespace collapsed to one space) equals a REMOVED line anywhere in
+the same diff is a pure move, not a touched line: pairing is
+one-to-one, each added line consuming one matching removed occurrence,
+and moved lines are not checked. Every other ADDED line (``+`` in the
+unified diff, not context and not a removal) that mentions a ``serve/<path>.py`` and
 carries a line-number citation for that file -- a number right after
 the file token, optionally after a backtick, a colon, a space,
 ``line(s)`` or ``L`` (``serve/x.py:123``, ``serve/x.py:123-140``,
@@ -42,6 +49,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 DEFAULT_CANDIDATES = (
@@ -127,45 +135,88 @@ def resolve_base(root: Path, explicit: str | None) -> str | None:
     return None
 
 
-def added_lines_from_diff(diff: str) -> list[tuple[str, int, str]]:
-    """(path, new-file line number, content) for every added line.
+def _normalize(line: str) -> str:
+    """Strip and collapse runs of whitespace to one space."""
+    return " ".join(line.split())
 
-    Only ``+`` lines in a hunk count; context (`` ``) and removed
-    (``-``) lines advance or do not advance the new-file counter as
-    usual, and ``+++``/``---`` headers are never content. Files
-    outside ``crates/`` and non-``.rs`` files are skipped.
+
+def _is_rs(path: str | None) -> bool:
+    return bool(path) and path.startswith("crates/") and path.endswith(".rs")
+
+
+def parse_diff(diff: str) -> tuple[list[tuple[str, int, str]], Counter[str]]:
+    """(added lines, multiset of normalised removed lines) for a diff.
+
+    Added entries are (path, new-file line number, content) for every
+    ``+`` line in a hunk. Removed entries are the whitespace-normalised
+    contents of every ``-`` line, counted per occurrence, from any
+    ``crates/**/*.rs`` file. Context (`` ``) advances the new-file
+    counter, removals do not; ``+++``/``---`` headers are never
+    content. Files outside ``crates/`` and non-``.rs`` files are
+    skipped (removals use the ``a/`` side, additions the ``b/`` side,
+    so a deleted file still contributes its removed lines).
     """
-    results: list[tuple[str, int, str]] = []
-    current: str | None = None
+    added: list[tuple[str, int, str]] = []
+    removed: Counter[str] = Counter()
+    added_current: str | None = None
+    removed_current: str | None = None
     new_lineno = 0
     for raw in diff.splitlines():
         if raw.startswith("diff --git "):
-            current = None
+            m = re.match(r"diff --git a/(\S+) b/(\S+)", raw)
+            removed_current = m.group(1) if m else None
+            added_current = None
             continue
         if raw.startswith("+++ "):
             target = raw[4:].strip()
             if target == "/dev/null":
-                current = None
+                added_current = None
             elif target.startswith("b/"):
-                current = target[2:]
+                added_current = target[2:]
             else:
-                current = target
+                added_current = target
             continue
         if raw.startswith("@@ "):
             m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", raw)
             new_lineno = int(m.group(1)) if m else 0
             continue
-        if current is None or not current.startswith("crates/") or not current.endswith(".rs"):
-            continue
         if raw.startswith("+") and not raw.startswith("+++"):
-            results.append((current, new_lineno, raw[1:]))
-            new_lineno += 1
-        elif raw.startswith(" ") :
-            new_lineno += 1
+            if _is_rs(added_current):
+                added.append((added_current, new_lineno, raw[1:]))  # type: ignore[arg-type]
+                new_lineno += 1
+        elif raw.startswith(" "):
+            if _is_rs(added_current):
+                new_lineno += 1
         elif raw.startswith("-") and not raw.startswith("---"):
-            pass
+            if _is_rs(removed_current):
+                removed[_normalize(raw[1:])] += 1
         # `\ No newline at end of file` and other markers: no increment.
-    return results
+    return added, removed
+
+
+def added_lines_from_diff(diff: str) -> list[tuple[str, int, str]]:
+    return parse_diff(diff)[0]
+
+
+def filter_moved(
+    added: list[tuple[str, int, str]], removed: Counter[str]
+) -> tuple[list[tuple[str, int, str]], int]:
+    """Drop added lines that are pure moves; return (kept, moved count).
+
+    One-to-one and deterministic, in added-line order: each added line
+    consumes one matching removed occurrence if one remains.
+    """
+    remaining = Counter(removed)
+    kept: list[tuple[str, int, str]] = []
+    moved = 0
+    for item in added:
+        key = _normalize(item[2])
+        if remaining.get(key, 0) > 0:
+            remaining[key] -= 1
+            moved += 1
+        else:
+            kept.append(item)
+    return kept, moved
 
 
 def untracked_rs_lines(root: Path) -> list[tuple[str, int, str]]:
@@ -195,11 +246,18 @@ def main(argv: list[str] | None = None) -> int:
         prog="cite_check.py",
         description="Flag line-number citations of serve/*.py in added Rust lines.",
     )
-    parser.add_argument(
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
         "--base", metavar="REF", default=None,
         help="ref to diff against via its merge base with HEAD "
              "(default: $CITE_BASE, else origin/integration/2026-12-21, "
              "origin/main, main)",
+    )
+    group.add_argument(
+        "--range", metavar="A..B", default=None,
+        help="check exactly `git diff A B` over crates/**/*.rs instead "
+             "of merge-base..working tree (for a merge commit M use "
+             "M^1..M)",
     )
     args = parser.parse_args(argv)
 
@@ -210,23 +268,47 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    base = resolve_base(root, args.base)
-    if base is None:
-        shown = args.base or os.environ.get("CITE_BASE") or ", ".join(DEFAULT_CANDIDATES)
-        print(
-            f"error: no base ref resolves (tried: {shown}); "
-            "set CITE_BASE to a ref, or pass --base REF",
-            file=sys.stderr,
-        )
-        return 2
 
-    diff = run_git(root, "-c", "core.quotePath=false", "diff", "--no-renames",
-                   "--unified=3", base)
-    if diff.returncode != 0:
-        print(f"error: git diff {base} failed: {diff.stderr.strip()}", file=sys.stderr)
-        return 2
+    if args.range is not None:
+        parts = args.range.split("..")
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            print(
+                f"error: --range must be A..B, got: {args.range}",
+                file=sys.stderr,
+            )
+            return 2
+        start, end = parts
+        for ref in (start, end):
+            if run_git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
+                print(f"error: --range endpoint does not resolve: {ref}", file=sys.stderr)
+                return 2
+        diff = run_git(root, "-c", "core.quotePath=false", "diff", "--no-renames",
+                       "--unified=3", start, end, "--", ":(glob)crates/**/*.rs")
+        if diff.returncode != 0:
+            print(f"error: git diff {start} {end} failed: {diff.stderr.strip()}", file=sys.stderr)
+            return 2
+        added, removed = parse_diff(diff.stdout)
+        vs = args.range
+    else:
+        base = resolve_base(root, args.base)
+        if base is None:
+            shown = args.base or os.environ.get("CITE_BASE") or ", ".join(DEFAULT_CANDIDATES)
+            print(
+                f"error: no base ref resolves (tried: {shown}); "
+                "set CITE_BASE to a ref, or pass --base REF",
+                file=sys.stderr,
+            )
+            return 2
+        diff = run_git(root, "-c", "core.quotePath=false", "diff", "--no-renames",
+                       "--unified=3", base)
+        if diff.returncode != 0:
+            print(f"error: git diff {base} failed: {diff.stderr.strip()}", file=sys.stderr)
+            return 2
+        added, removed = parse_diff(diff.stdout)
+        added = added + untracked_rs_lines(root)
+        vs = base
 
-    added = added_lines_from_diff(diff.stdout) + untracked_rs_lines(root)
+    added, moved = filter_moved(added, removed)
     hits = 0
     for path, lineno, line in added:
         for serve_path in offending_serve_paths(line):
@@ -235,8 +317,8 @@ def main(argv: list[str] | None = None) -> int:
     if hits:
         return 1
     print(
-        f"cite check: OK - no line-number citations in {len(added)} added line(s) "
-        f"in crates/**/*.rs vs {base}"
+        f"cite check: OK - no line-number citations in {len(added) + moved} added line(s) "
+        f"({moved} moved line(s)) in crates/**/*.rs vs {vs}"
     )
     return 0
 

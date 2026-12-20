@@ -31,6 +31,7 @@ CHECK_SH = REPO_ROOT / "tools" / "check.sh"
 TMP_BASE = REPO_ROOT / "logs" / "tmp"
 
 LIB = "crates/example/src/lib.rs"
+OTHER = "crates/example/src/b.rs"
 
 
 def run_git(repo, *args):
@@ -246,6 +247,63 @@ class CiteCheckTest(unittest.TestCase):
             self.assertIn("CITE_BASE", rc.stdout + rc.stderr)
         finally:
             shutil.rmtree(repo2, ignore_errors=True)
+
+    # pure moves: a moved citation line is not touched ----------------------
+    def _land_citation_on_main(self):
+        run_git(self.repo, "checkout", "-q", "main")
+        self.write(LIB, "// see serve/router.py:123\n// baseline\n")
+        self.commit_all("old citation on main")
+        run_git(self.repo, "checkout", "-q", "-b", "move-work", "main")
+        self.base_rev = run_git(self.repo, "rev-parse", "HEAD").strip()
+
+    def test_moved_citation_verbatim_passes(self):
+        self._land_citation_on_main()
+        self.write(LIB, "// baseline\n")
+        self.write(OTHER, "// see serve/router.py:123\n")
+        rc = self.check()
+        self.assert_passes(rc)
+        self.assertIn("1 moved", rc.stdout)
+
+    def test_moved_citation_indentation_only_passes(self):
+        self._land_citation_on_main()
+        self.write(LIB, "// baseline\n")
+        self.write(OTHER, "    // see serve/router.py:123\n")
+        rc = self.check()
+        self.assert_passes(rc)
+        self.assertIn("1 moved", rc.stdout)
+
+    def test_moved_and_edited_citation_is_flagged(self):
+        self._land_citation_on_main()
+        self.write(LIB, "// baseline\n")
+        self.write(OTHER, "// see serve/router.py:124\n")
+        rc = self.check()
+        self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+        self.assertIn(f"{OTHER}:1:", rc.stdout)
+        self.assertIn("cite serve/router.py::Symbol, not line numbers", rc.stdout)
+
+    def test_moved_added_twice_removed_once_one_flagged(self):
+        self._land_citation_on_main()
+        self.write(LIB, "// baseline\n")
+        self.write(OTHER, "// see serve/router.py:123\n// see serve/router.py:123\n")
+        rc = self.check()
+        self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+        self.assertEqual(rc.stdout.count("cite serve/router.py::Symbol"), 1, rc.stdout)
+        self.assertIn(f"{OTHER}:2:", rc.stdout)
+
+    # --range: exactly that commit range --------------------------------------
+    def test_range_checks_only_that_range(self):
+        # Commit 1 adds a bad citation; commit 2 adds only a clean line.
+        self.append(LIB, "// see serve/router.py:123\n")
+        self.commit_all("bad citation")
+        bad_rev = run_git(self.repo, "rev-parse", "HEAD").strip()
+        self.append(LIB, "// clean\n")
+        self.commit_all("clean")
+        clean_rev = run_git(self.repo, "rev-parse", "HEAD").strip()
+        rc = run_checker(self.repo, "--range", f"{self.base_rev}..{bad_rev}")
+        self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+        self.assertIn("cite serve/router.py::Symbol", rc.stdout)
+        rc = run_checker(self.repo, "--range", f"{bad_rev}..{clean_rev}")
+        self.assert_passes(rc)
 
     # check.sh step -----------------------------------------------------------
     def test_check_sh_cite_step(self):

@@ -87,7 +87,11 @@ upstream release, so a moved file must not break the trail. The `cite`
 step of `tools/check.sh` runs `tools/cite_check.py` over the diff of
 `crates/**/*.rs` against the merge base with `origin/integration/2026-12-21`
 (or `origin/main`, `main`, `$CITE_BASE`, or `--base REF`) and flags every
-added line that cites a `serve/*.py` file by line number. The existing
+added line that cites a `serve/*.py` file by line number. An added line
+whose whitespace-normalised text equals a removed line in the same diff
+is a pure move, not a touched line, and is not flagged (pairing is
+one-to-one); `--range A..B` checks exactly `git diff A B` instead, so a
+merge commit `M` can be checked with `--range M^1..M`. The existing
 line citations stay until their line is touched.
 
 ## Moving a pin
