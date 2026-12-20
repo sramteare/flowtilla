@@ -451,6 +451,20 @@ step_cite() {
   return $rc
 }
 
+# manifest -- golden-manifest gate: every tools/basalt-ref.toml entry's
+# rust paths exist and every python spec has the right shape. No
+# --basalt-dir, so the symbol-exists check prints SKIP lines (expected);
+# no Basalt checkout is needed.
+step_manifest() {
+  require python3 "install python3 >= 3.11 (https://www.python.org)" || return 1
+  local rc=0
+  python3 "$ROOT/tools/goldens/run.py" --verify-manifest || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "manifest: a golden in tools/basalt-ref.toml names a missing rust path or a malformed python spec - a code move must update the entry's rust paths (see tools/goldens/README.md)"
+  fi
+  return $rc
+}
+
 step_taplo() {
   require taplo "cargo install taplo-cli --locked" || return 1
   taplo fmt --check
@@ -890,7 +904,7 @@ self_test_runner() {
 
 # ----------------------------------------------------------------- main ----
 
-FAST_STEPS=(fmt clippy deny deps cycles machete typos paths cite taplo allows owners dup pytools test doctest)
+FAST_STEPS=(fmt clippy deny deps cycles machete typos paths cite manifest taplo allows owners dup pytools test doctest)
 SLOW_STEPS=(deny-fetch miri mutants fuzz loom coverage)
 ALL_STEPS=("${FAST_STEPS[@]}" "${SLOW_STEPS[@]}" versions)
 
@@ -898,7 +912,7 @@ usage() {
   cat <<'USAGE'
 usage: tools/check.sh [fast|slow|all|versions] [--only STEP]...
 
-  fast      fmt clippy deny deps cycles machete typos paths cite taplo allows owners dup pytools test doctest   (default)
+  fast      fmt clippy deny deps cycles machete typos paths cite manifest taplo allows owners dup pytools test doctest   (default)
   slow      deny-fetch miri mutants fuzz loom coverage
   all       fast + slow
   versions  write tools/versions.txt with one version line per tool

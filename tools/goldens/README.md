@@ -76,7 +76,7 @@ without one it prints
 `SKIP <stem>: python symbols not checked (no --basalt-dir for <ref>)`
 instead of `OK`, and if no entry's python symbols could be checked it
 ends with a line saying so. A `ref = "none"` entry with `python`
-entries is `BAD`.
+entries is `BAD`. `tools/check.sh fast` runs this manifest check (the `manifest` step, without `--basalt-dir`), and a code move must update the manifest in the same PR.
 
 ## Citing the Python reference in Rust code
 
