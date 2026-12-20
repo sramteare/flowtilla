@@ -1,0 +1,1197 @@
+{
+ "cases": [
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "own turn: the session's slot continues",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "same slot without turn: an unowned slot",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "turn but no session",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": null,
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "turn on another session's slot",
+   "owner": [
+    "B",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "turn on that slot for its own session",
+   "owner": [
+    "B",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "B",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "turn on an unowned slot",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    1000,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    1000,
+    0,
+    0,
+    0
+   ],
+   "name": "turn but the match is the whole prompt",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    1500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    1200,
+    0,
+    0,
+    0
+   ],
+   "name": "turn but the match is past the prompt",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "name": "turn but no match",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "turn and a full match anyway",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    800,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    600,
+    0,
+    0
+   ],
+   "name": "two own turns: the longer",
+   "owner": [
+    "A",
+    "A",
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0,
+    1
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    800,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    600,
+    0,
+    0
+   ],
+   "name": "two own slots, turn on the shorter only",
+   "owner": [
+    "A",
+    "A",
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    800,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    600,
+    0,
+    0
+   ],
+   "name": "two own slots, turn on the longer only",
+   "owner": [
+    "A",
+    "A",
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    1
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    400,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    400,
+    0,
+    0
+   ],
+   "name": "own turn vs own full continuation (longer)",
+   "owner": [
+    "A",
+    "A",
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    3000,
+    2000,
+    0,
+    0
+   ],
+   "meet": [
+    1500,
+    1800,
+    0,
+    0
+   ],
+   "name": "own turn vs unowned shared head",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 4000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    3000,
+    2000,
+    0,
+    0
+   ],
+   "meet": [
+    1500,
+    1800,
+    0,
+    0
+   ],
+   "name": "same without turn",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 4000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    200,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    200,
+    0,
+    0
+   ],
+   "name": "own turn vs unowned full continuation",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    true,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "turn on a busy own slot",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "pinned, own turn",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": true,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    true,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "pinned, own slot busy",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": true,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    9,
+    9,
+    9
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "all slots another session's, turn",
+   "owner": [
+    "B",
+    "B",
+    "B",
+    "B"
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    9,
+    9,
+    9
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "all slots this session's, turn",
+   "owner": [
+    "B",
+    "B",
+    "B",
+    "B"
+   ],
+   "pin": false,
+   "session": "B",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    9,
+    9,
+    9
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "all slots this session's, no turn",
+   "owner": [
+    "B",
+    "B",
+    "B",
+    "B"
+   ],
+   "pin": false,
+   "session": "B",
+   "size": 1000,
+   "turns": [],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "turn index past the slots",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    7
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 1
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "cancelled": [
+    true,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "turn on a cancelled own slot",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": 0
+  },
+  {
+   "busy": [
+    true,
+    true,
+    true,
+    true
+   ],
+   "cancelled": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    500,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    300,
+    0,
+    0,
+    0
+   ],
+   "name": "nothing free",
+   "owner": [
+    "A",
+    null,
+    null,
+    null
+   ],
+   "pin": false,
+   "session": "A",
+   "size": 1000,
+   "turns": [
+    0
+   ],
+   "used": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "want": null
+  }
+ ],
+ "command": "$BASALT_REF/.venv/bin/python -I tools/pmatch_turn_fixtures.py",
+ "source": "Basalt v0.10.0 @ a4cfc94f7, serve/engine/process_slots.py"
+}
