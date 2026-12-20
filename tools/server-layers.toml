@@ -82,7 +82,14 @@
 # acyclicity gate sees the concrete `routes` -> `telemetry` edge). Its handlers
 # are `super`-children that reach it back via the up-navigation rule, not
 # listed here, so it reaches no handler.
-routes = ["security", "model_text", "facts", "telemetry", "recorder", "routes::live"]
+routes = [
+  "security",
+  "model_text",
+  "facts",
+  "telemetry",
+  "recorder",
+  "routes::live",
+]
 
 # `body` is the shared response builder (JSON/text/error bodies, the status and
 # retry-after map onto HTTP). Its only intra-crate edge is up to the `routes`
@@ -124,7 +131,12 @@ routes = ["security", "model_text", "facts", "telemetry", "recorder", "routes::l
   "routes::turn",
 ]
 "routes::control" = ["routes::body", "routes::gates"]
-"routes::ops" = ["routes::body", "routes::gates", "routes::live", "routes::turn"]
+"routes::ops" = [
+  "routes::body",
+  "routes::gates",
+  "routes::live",
+  "routes::turn",
+]
 "routes::responses" = [
   "routes::body",
   "routes::error_map",
