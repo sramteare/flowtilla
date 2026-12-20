@@ -38,7 +38,7 @@ pub mod logs;
 mod media;
 mod messages;
 pub mod monitor;
-pub mod ops;
+mod ops;
 pub mod pricing;
 mod pyjson;
 mod responses;

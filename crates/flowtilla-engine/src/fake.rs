@@ -124,6 +124,8 @@ pub enum FakeTrace {
     Refused(String),
     /// The dump never resolves (`std::future::pending()`): a hung engine.
     Hang,
+    /// The dump answers with this engine error verbatim.
+    Error(EngineError),
 }
 
 /// The lifecycle state of one [`FakeBackend`].
@@ -808,6 +810,7 @@ impl Backend for FakeBackend {
                     message: message.clone(),
                 }),
                 FakeTrace::Hang => std::future::pending().await,
+                FakeTrace::Error(err) => Err(err.clone()),
             }
         }
     }

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flowtilla_engine::fake::{FakeBackend, FakeTrace};
+use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::testing::TestServer;
 use serde_json::json;
@@ -22,6 +23,7 @@ use serde_json::json;
 const NO_TRACE: &str = "this engine cannot dump a trace";
 const TRACE_TIMEOUT: &str = "the engine did not answer the TRACE command";
 const NOT_RUNNING: &str = "the engine is not running";
+const TRACE_REFUSED: &str = "the engine refused the trace dump";
 
 fn trace_engine(answer: FakeTrace) -> Arc<FakeBackend> {
     Arc::new(FakeBackend::builder("basalt").trace(answer).build())
@@ -76,6 +78,39 @@ async fn trace_refusal_carries_the_engines_text() {
 }
 
 #[tokio::test]
+async fn trace_empty_refusal_answers_the_default_409() {
+    for refusal in ["", "  "] {
+        let server = raised_trace(FakeTrace::Refused(refusal.to_string())).await;
+        let (status, body) = server.post("/v1/trace", json!({})).await;
+        assert_eq!(status, 409, "refusal {refusal:?}: {body}");
+        assert_eq!(body["error"]["type"], "server_error", "{body}");
+        assert_eq!(body["error"]["message"], TRACE_REFUSED, "refusal {refusal:?}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn trace_busy_answers_500_with_the_error_text() {
+    let server = raised_trace(FakeTrace::Error(EngineError::Busy)).await;
+    let (status, body) = server.post("/v1/trace", json!({})).await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body["error"]["type"], "server_error", "{body}");
+    assert_eq!(body["error"]["message"], "the engine is busy", "{body}");
+}
+
+#[tokio::test]
+async fn trace_engine_timed_out_answers_504() {
+    let server = raised_trace(FakeTrace::Error(EngineError::TimedOut {
+        op: "trace",
+        after_s: 15,
+    }))
+    .await;
+    let (status, body) = server.post("/v1/trace", json!({})).await;
+    assert_eq!(status, 504, "{body}");
+    assert_eq!(body["error"]["type"], "server_error", "{body}");
+    assert_eq!(body["error"]["message"], TRACE_TIMEOUT, "{body}");
+}
+
+#[tokio::test]
 async fn trace_hang_answers_504_on_the_route_timeout() {
     let engine = trace_engine(FakeTrace::Hang);
     let server = TestServer::start_with(
@@ -117,6 +152,42 @@ async fn trace_with_no_engine_up_answers_503() {
 }
 
 #[tokio::test]
+async fn trace_with_shown_model_but_no_backend_answers_503() {
+    // A resident shown model with no backend registered (`Vec::new()`):
+    // the view names a replica, but the router holds no backend for it.
+    let server = TestServer::start(&["basalt"], Vec::new())
+        .await
+        .expect("the server starts");
+    let (status, body) = server.post("/v1/trace", json!({})).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["type"], "server_error", "{body}");
+    assert_eq!(body["error"]["message"], NOT_RUNNING, "{body}");
+}
+
+#[tokio::test]
+async fn trace_bad_control_body_is_the_400() {
+    let server = TestServer::start(&["basalt"], Vec::new())
+        .await
+        .expect("the server starts");
+    // Unparsable: the decoder's own text, as the other control routes.
+    let (status, body) = server.post_json("/v1/trace", b"{bad".to_vec(), &[]).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["type"], "invalid_request_error", "{body}");
+    let decoder_text = serde_json::from_str::<serde_json::Value>("{bad")
+        .unwrap_err()
+        .to_string();
+    assert_eq!(body["error"]["message"], decoder_text, "{body}");
+    // A JSON array: the non-object answer.
+    let (status, body) = server.post_json("/v1/trace", b"[]".to_vec(), &[]).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": {"type": "invalid_request_error", "message": "send a JSON object"}}),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn the_trace_route_is_control_gated() {
     let server = TestServer::start(&["basalt"], Vec::new())
         .await
@@ -126,11 +197,19 @@ async fn the_trace_route_is_control_gated() {
         .post_json("/v1/trace", b"{}".to_vec(), &[("content-type", "text/plain")])
         .await;
     assert_eq!(status, 415);
-    // A foreign page: the `/v1/` page check's 403.
-    let (status, _body) = server
+    // A foreign page, no key: the `/v1/` page check (`foreign_page`) 403.
+    let (status, body) = server
         .post_json("/v1/trace", b"{}".to_vec(), &[("origin", "http://evil.example.com")])
         .await;
-    assert_eq!(status, 403);
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["type"], "forbidden", "{body}");
+    assert_eq!(
+        body["error"]["message"],
+        "web pages of http://evil.example.com may not use this server without an API key; \
+         start the server with --api-key KEY, or add the page's host with \
+         --allowed-host (or its origin with --cors-origin)",
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -148,8 +227,9 @@ async fn the_trace_route_asks_the_key() {
         .post_json("/v1/trace", b"{}".to_vec(), &[("authorization", "Bearer wrong")])
         .await;
     assert_eq!(status, 401);
-    // The right key but a foreign page: the `/v1/` page check's 403.
-    let (status, _body) = server
+    // The right key but a foreign page: with a key the `/v1/` page check
+    // is skipped and the own-page check answers, with its own 403 text.
+    let (status, body) = server
         .post_json(
             "/v1/trace",
             b"{}".to_vec(),
@@ -159,7 +239,12 @@ async fn the_trace_route_asks_the_key() {
             ],
         )
         .await;
-    assert_eq!(status, 403);
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": {"message": "a trace dump can be written only from the server's own page"}}),
+        "{body}"
+    );
 }
 
 #[tokio::test]

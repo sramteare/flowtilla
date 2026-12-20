@@ -526,16 +526,6 @@ pub enum ParkOutcome {
 /// again. The reason a refusal has lives in the core's own RAM books.
 pub type ParkCheck = Box<dyn FnOnce(Parked) -> bool + Send>;
 
-/// One replica's engine: the only surface the router's actor sees of it
-/// (`docs/design.md` §4.1). Every method maps one Python `ProcessEngine`
-/// operation; each future must be `Send` (the actor runs them on workers).
-///
-/// Dispatch: methods return `impl Future` (no async-trait), so the trait is
-/// not object-safe. The server holds its backends as an enum over the
-/// concrete backends (the Basalt process engine, the generic OpenAI-HTTP
-/// child of plan §"engine profiles", and `FakeBackend`) implementing
-/// `Backend` by matching on the variant; the enum itself lands with the
-/// real backends, not before.
 /// The flight-recorder dump of one engine: where the engine wrote it.
 ///
 /// Python: the `{"path": <file>}` `ProcessEngine.trace` returns for a
@@ -548,6 +538,16 @@ pub struct TraceDump {
     pub path: String,
 }
 
+/// One replica's engine: the only surface the router's actor sees of it
+/// (`docs/design.md` §4.1). Every method maps one Python `ProcessEngine`
+/// operation; each future must be `Send` (the actor runs them on workers).
+///
+/// Dispatch: methods return `impl Future` (no async-trait), so the trait is
+/// not object-safe. The server holds its backends as an enum over the
+/// concrete backends (the Basalt process engine, the generic OpenAI-HTTP
+/// child of plan §"engine profiles", and `FakeBackend`) implementing
+/// `Backend` by matching on the variant; the enum itself lands with the
+/// real backends, not before.
 pub trait Backend: Send + Sync + 'static {
     /// Start the engine: spawn it, report the pid tree through `on_spawn` as
     /// soon as it exists (echoing `generation`), then wait for readiness up
