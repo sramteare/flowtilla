@@ -148,6 +148,7 @@ class FakeRouter:
         self.reserve_status = None
         self.hide_reserved = False
         self.reserve_delay = 0.0
+        self.reserve_refused_delay = 0.0
         self.lock = threading.Lock()
         outer = self
 
@@ -181,6 +182,11 @@ class FakeRouter:
                 if "reserve" in payload:
                     card = int(payload["reserve"][0])
                     if outer.reserve_status:
+                        if (
+                            400 <= outer.reserve_status < 500
+                            and outer.reserve_refused_delay
+                        ):
+                            time.sleep(outer.reserve_refused_delay)
                         self.send_response(outer.reserve_status)
                         self.end_headers()
                         return
@@ -198,6 +204,8 @@ class FakeRouter:
                             code = 200
                     if outer.reserve_delay:
                         time.sleep(outer.reserve_delay)
+                    if code == 409 and outer.reserve_refused_delay:
+                        time.sleep(outer.reserve_refused_delay)
                     self.send_response(code)
                     self.end_headers()
                     return
@@ -520,15 +528,16 @@ class TestRun(CanaryTestBase):
         self.start_supervisor()
         self.assertTrue(self.wait_ready(), self.read_log())
         self.router.forget()
-        deadline = time.monotonic() + 4
-        second = None
-        while time.monotonic() < deadline:
-            rs = self.router.reserves()
-            if len(rs) >= 2:
-                second = rs[1]
-                break
-            time.sleep(0.1)
-        self.assertIsNotNone(second, self.router.calls)
+        self.assertTrue(
+            self.wait_for(
+                lambda: "re-reserved after a router restart" in self.read_log(),
+                timeout=30,
+            ),
+            self.read_log(),
+        )
+        rs = self.router.reserves()
+        self.assertGreaterEqual(len(rs), 2, self.router.calls)
+        second = rs[1]
         self.assertIn("re-reserved after a router restart", self.read_log())
         self.assertEqual(second[2]["reserve"], [2])
         self.assertEqual(second[2]["holder"], "flowtilla-canary")
@@ -538,9 +547,32 @@ class TestRun(CanaryTestBase):
         self.router.reservations[2] = {"holder": "incumbent", "pid": 1, "time": 0.0}
         self.router.hide_reserved = True
         self.router.reserve_status = 409
-        self.start_supervisor(extra=["--ready-timeout", "30"])
+        self.start_supervisor(extra=["--interval", "10", "--ready-timeout", "30"])
         self.assertTrue(
-            self.wait_for(lambda: self.router.reserves(), timeout=15), self.router.calls
+            self.wait_for(
+                lambda: "reserve refused (HTTP 409)" in self.read_log(), timeout=20
+            ),
+            self.read_log(),
+        )
+        self.sup.send_signal(signal.SIGTERM)
+        self.assertIsNotNone(self.wait_exit(timeout=20), self.read_log())
+        self.assertEqual(self.router.releases(), [], self.router.calls)
+        self.assertEqual(self.router.reservations[2]["holder"], "incumbent")
+
+    def test_unreserved_card_is_not_released_slow_refusal(self):
+        # Same as test_unreserved_card_is_not_released, but the 409 reply is
+        # delayed 2s: the log-line wait (not router.reserves()) guarantees
+        # SIGTERM lands in the sleep after RESERVE_PENDING was cleared.
+        self.router.reservations[2] = {"holder": "incumbent", "pid": 1, "time": 0.0}
+        self.router.hide_reserved = True
+        self.router.reserve_status = 409
+        self.router.reserve_refused_delay = 2.0
+        self.start_supervisor(extra=["--interval", "10", "--ready-timeout", "30"])
+        self.assertTrue(
+            self.wait_for(
+                lambda: "reserve refused (HTTP 409)" in self.read_log(), timeout=20
+            ),
+            self.read_log(),
         )
         self.sup.send_signal(signal.SIGTERM)
         self.assertIsNotNone(self.wait_exit(timeout=20), self.read_log())
