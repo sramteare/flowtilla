@@ -16,14 +16,14 @@
 //! [`museglimmer_shape_model`] is the `MuseGlimmer` kit over `GlimmerParser`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::path::{Path, PathBuf};
 
 use flowtilla_engine::basalt::pack::{dialect_for, pack_info, DialectKind, Pack};
 use flowtilla_engine::basalt::render::{
     deepseek41, gemma4, museglimmer, qwen4_effort_hook, RenderModel, RenderTemplate,
 };
-use flowtilla_engine::shaping::{AnswerRoom, DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
+pub use flowtilla_engine::family::{KitError, KitSettings};
+use flowtilla_engine::shaping::{DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::{Bpe, BpeError};
 use flowtilla_models::deepseek41_dialect::DeepseekParser;
 use flowtilla_models::gemma4_dialect::Gemma4Parser;
@@ -80,108 +80,6 @@ const MUSEGLIMMER_STOP_TEXTS: [&str; 2] = [
     flowtilla_models::museglimmer_dialect::EOT,
     flowtilla_models::museglimmer_dialect::END_TEXT,
 ];
-
-/// The service-side settings the kit copies into every request's shaping.
-#[derive(Debug, Clone, Copy)]
-pub struct KitSettings {
-    /// `thinking_loop_tokens` (`basalt @ 0db0a4faa, serve/service.py 277`).
-    pub thinking_loop_tokens: i64,
-    /// `reasoning_budget_tokens` (`serve/service.py 274`): the default
-    /// thinking budget; `Some(0)` (Python's `0`: none) is stored as `None`,
-    /// the way `reasoning_budget` reads a `0` or less as none (S345-373).
-    pub reasoning_budget_tokens: Option<i64>,
-    /// `answer_room` (`serve/service.py 275`: `"auto"` or a fixed reserve).
-    pub answer_room: AnswerRoom,
-}
-
-/// Why [`qwen4_shape_model`] cannot build the kit.
-#[derive(Debug)]
-pub enum KitError {
-    /// A tokenizer file the dir must hold is missing or unreadable
-    /// (`tokenizer_of` reads every `TOKENIZER_NEEDED` section,
-    /// `basalt @ 0db0a4faa, serve/server.py 357-365`).
-    Unreadable {
-        /// The file that could not be read.
-        file: PathBuf,
-        /// The OS error.
-        source: std::io::Error,
-    },
-    /// The pack's sections miss a `TOKENIZER_NEEDED` file: Python's
-    /// `ModelError` of `build_model` (`basalt @ 0db0a4faa,
-    /// serve/server.py 428-431`: `tokenizer missing: <names>`, the missing
-    /// `TOKENIZER_NEEDED` names joined by ", ").
-    Missing(Vec<String>),
-    /// `tokenizer.json` is not the JSON object holding the `pre` field
-    /// (`serve/server.py 365`).
-    BadJson {
-        /// The file that did not parse.
-        file: PathBuf,
-        /// Why it did not parse.
-        message: String,
-    },
-    /// The pack's `pre` names a pre-tokenizer the tokenizer port does not
-    /// cover: [`Bpe::from_parts`] refuses it ([`BpeError::UnsupportedPre`])
-    /// and the kit maps that refusal unchanged. Which pres are allowed is the
-    /// tokenizer's call (`flowtilla-models/src/bpe.rs`: `"qwen4"` and
-    /// `"qwen35"` today), not this kit's - a new pre needs no change here
-    /// (integrator decision 2026-12-10: more pres are coming, joyai-llm in
-    /// `MF2b`).
-    UnsupportedPre(String),
-    /// The pack's `pre` is a pre-tokenizer the tokenizer builds, but this
-    /// kit's shaping dialect is qwen4 only (`Qwen4Parser`, the qwen4 marks
-    /// and the qwen4 stop texts): a pre whose dialect is not wired here gets
-    /// its own refusal, with its own words. The pack's own dialect arrives
-    /// with `PK1`/`PK2` (integrator decision 2026-12-10).
-    NoDialect(String),
-    /// The sections do not build a tokenizer (`Bpe::from_parts`).
-    Tokenizer(BpeError),
-    /// A tag the reply parser reads by id is not a single control token of
-    /// this pack: Python's `ValueError` of the `marks` property
-    /// (`basalt @ 0db0a4faa, serve/service.py 136-147`).
-    TagNotControl(String),
-}
-
-impl fmt::Display for KitError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unreadable { file, source } => {
-                write!(f, "the tokenizer file {} cannot be read: {source}", file.display())
-            }
-            Self::Missing(names) => write!(f, "tokenizer missing: {}", names.join(", ")),
-            Self::BadJson { file, message } => {
-                write!(f, "the tokenizer file {} is not valid JSON: {message}", file.display())
-            }
-            Self::UnsupportedPre(pre) => {
-                write!(f, "the pre-tokenizer {pre:?} is not supported by the tokenizer port")
-            }
-            Self::NoDialect(pre) => write!(
-                f,
-                "the pre-tokenizer {pre:?} has no shaping dialect wired yet (the pack's dialect arrives with PK1/PK2)"
-            ),
-            Self::Tokenizer(e) => write!(f, "the tokenizer files do not build a tokenizer: {e}"),
-            Self::TagNotControl(tag) => {
-                write!(
-                    f,
-                    "the tokenizer has no control token {tag:?}, which this model's replies are read by"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for KitError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Unreadable { source, .. } => Some(source),
-            Self::Tokenizer(e) => Some(e),
-            Self::Missing(_)
-            | Self::BadJson { .. }
-            | Self::UnsupportedPre(_)
-            | Self::NoDialect(_)
-            | Self::TagNotControl(_) => None,
-        }
-    }
-}
 
 /// The `Bpe` the sections describe, leaked ONCE (the kits' one leak: see
 /// [`qwen4_shape_model`]'s docs), plus the `pre` `tokenizer.json` names
