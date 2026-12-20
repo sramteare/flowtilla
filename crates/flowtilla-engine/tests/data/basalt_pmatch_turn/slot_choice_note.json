@@ -1,0 +1,419 @@
+{
+ "cases": [
+  {
+   "busy": [
+    false,
+    true,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    3000,
+    0,
+    0
+   ],
+   "meet": [
+    100,
+    2000,
+    0,
+    0
+   ],
+   "name": "busy best: it is busy",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "session": null,
+   "size": 5000,
+   "slot": 0,
+   "turns": [],
+   "want": "slot 0 takes a prompt of 5000 tokens (holds 100 of it); slot 1 holds 2000 of them (3000 held) but is not continued: it is busy"
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    3000,
+    0,
+    0
+   ],
+   "meet": [
+    100,
+    2000,
+    0,
+    0
+   ],
+   "name": "parts from it, no turn checkpoint",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "session": null,
+   "size": 5000,
+   "slot": 0,
+   "turns": [],
+   "want": "slot 0 takes a prompt of 5000 tokens (holds 100 of it); slot 1 holds 2000 of them (3000 held) but is not continued: the prompt parts from it at token 2000 of 3000 and no turn checkpoint of it ends there"
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    1500,
+    0,
+    0
+   ],
+   "meet": [
+    100,
+    2000,
+    0,
+    0
+   ],
+   "name": "holds less ranks first: m >= held",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "session": null,
+   "size": 5000,
+   "slot": 0,
+   "turns": [],
+   "want": "slot 0 takes a prompt of 5000 tokens (holds 100 of it); slot 1 holds 2000 of them (1500 held) but is not continued: a slot that holds less of it ranks first"
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    3000,
+    0,
+    0
+   ],
+   "meet": [
+    100,
+    2000,
+    0,
+    0
+   ],
+   "name": "own turn takes the third branch",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "session": null,
+   "size": 5000,
+   "slot": 0,
+   "turns": [
+    1
+   ],
+   "want": "slot 0 takes a prompt of 5000 tokens (holds 100 of it); slot 1 holds 2000 of them (3000 held) but is not continued: a slot that holds less of it ranks first"
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "meet": [],
+   "name": "empty meet",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "session": null,
+   "size": 5000,
+   "slot": 0,
+   "turns": [],
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    3000,
+    0,
+    0
+   ],
+   "meet": [
+    100,
+    2000,
+    0,
+    0
+   ],
+   "name": "no eligible slot",
+   "owner": [
+    "B",
+    "B",
+    "B",
+    "B"
+   ],
+   "session": "A",
+   "size": 5000,
+   "slot": 0,
+   "turns": [],
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    3000,
+    0,
+    0
+   ],
+   "meet": [
+    100,
+    2000,
+    0,
+    0
+   ],
+   "name": "best is the chosen slot",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "session": null,
+   "size": 5000,
+   "slot": 1,
+   "turns": [],
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    3000,
+    0,
+    0
+   ],
+   "meet": [
+    100,
+    1023,
+    0,
+    0
+   ],
+   "name": "below SHARED_HEAD_MIN",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "session": null,
+   "size": 5000,
+   "slot": 0,
+   "turns": [],
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    2000,
+    0,
+    0
+   ],
+   "meet": [
+    100,
+    1024,
+    0,
+    0
+   ],
+   "name": "at SHARED_HEAD_MIN",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "session": null,
+   "size": 5000,
+   "slot": 0,
+   "turns": [],
+   "want": "slot 0 takes a prompt of 5000 tokens (holds 100 of it); slot 1 holds 1024 of them (2000 held) but is not continued: the prompt parts from it at token 1024 of 2000 and no turn checkpoint of it ends there"
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "meet": [
+    2000,
+    2000,
+    0,
+    0
+   ],
+   "name": "m <= meet[slot] (tie, first max)",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "session": null,
+   "size": 5000,
+   "slot": 1,
+   "turns": [],
+   "want": null
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    3000,
+    3000,
+    0
+   ],
+   "meet": [
+    100,
+    2000,
+    2000,
+    0
+   ],
+   "name": "tie for best: first max is named",
+   "owner": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "session": null,
+   "size": 5000,
+   "slot": 0,
+   "turns": [],
+   "want": "slot 0 takes a prompt of 5000 tokens (holds 100 of it); slot 1 holds 2000 of them (3000 held) but is not continued: the prompt parts from it at token 2000 of 3000 and no turn checkpoint of it ends there"
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    9999,
+    3000,
+    0
+   ],
+   "meet": [
+    100,
+    3000,
+    2000,
+    0
+   ],
+   "name": "another session's slot ignored",
+   "owner": [
+    null,
+    "B",
+    null,
+    null
+   ],
+   "session": "A",
+   "size": 5000,
+   "slot": 0,
+   "turns": [],
+   "want": "slot 0 takes a prompt of 5000 tokens (holds 100 of it); slot 2 holds 2000 of them (3000 held) but is not continued: the prompt parts from it at token 2000 of 3000 and no turn checkpoint of it ends there"
+  },
+  {
+   "busy": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "held": [
+    0,
+    3000,
+    0,
+    0
+   ],
+   "meet": [
+    100,
+    2000,
+    0,
+    0
+   ],
+   "name": "the session's own slot is eligible",
+   "owner": [
+    null,
+    "A",
+    null,
+    null
+   ],
+   "session": "A",
+   "size": 5000,
+   "slot": 0,
+   "turns": [],
+   "want": "slot 0 takes a prompt of 5000 tokens (holds 100 of it); slot 1 holds 2000 of them (3000 held) but is not continued: the prompt parts from it at token 2000 of 3000 and no turn checkpoint of it ends there"
+  }
+ ],
+ "command": "$BASALT_REF/.venv/bin/python -I tools/pmatch_turn_fixtures.py",
+ "source": "Basalt v0.10.0 @ a4cfc94f7, serve/engine/process_slots.py"
+}

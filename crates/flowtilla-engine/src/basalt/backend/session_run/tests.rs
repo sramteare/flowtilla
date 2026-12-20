@@ -20,10 +20,11 @@
 use super::*;
 
 use crate::basalt::backend::conv;
-use crate::basalt::backend::session_task::ByteSink;
+use crate::basalt::backend::session_task::{ByteSink, PassWords, SinkEnd, TokenSink};
 use crate::basalt::metrics_agg::{new_cell, MetricsAgg};
-use crate::basalt::session::Input;
-use crate::generate::{channel, GenEvent, GenRequest, Prompt};
+use crate::basalt::session::{Core, End, Input, Output, SlotStamp};
+use crate::basalt::wire::Last;
+use crate::generate::{channel, Delta, FinishReason, GenEvent, GenRequest, Prompt};
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -800,4 +801,196 @@ async fn a_request_arriving_over_an_in_flight_encode_is_queued() {
     // (`a_request_arriving_over_an_in_flight_encode_waits_for_it`); starting it
     // here would leave a live request without its ending recorded for the
     // backstop to fail on.
+}
+
+// ---------------------------------------------------------------------------------------------
+// EU6 item C carry through the backend glue: a pass that ends in a slot stamps
+// `req.last_slot` (session_run_passes.rs `finish`), and the next pass's spec
+// takes it in `start_next_pass` (finished core) and in `move_next_pass`
+// (draining core). The new core is a real BatchCore, so `Core::last_slot` on it
+// is exactly the stamp its pick will be resolved from.
+// ---------------------------------------------------------------------------------------------
+
+struct StampCore {
+    stamp: Option<SlotStamp>,
+    finished_after_first: bool,
+    steps: usize,
+    finished: bool,
+}
+
+impl Core for StampCore {
+    fn step(
+        &mut self,
+        _now: Now,
+        _input: Input,
+        _board: &mut crate::basalt::session::SlotBoard,
+        out: &mut Vec<Output>,
+    ) {
+        self.steps += 1;
+        if self.steps == 1 {
+            if self.finished_after_first {
+                self.finished = true;
+            }
+            out.push(Output::End(End::Done {
+                last: Last {
+                    finish: Some("length".to_string()),
+                    ..Default::default()
+                },
+            }));
+        } else {
+            self.finished = true;
+        }
+    }
+
+    fn deadline(&self) -> Option<Now> {
+        None
+    }
+
+    fn finished(&self) -> bool {
+        self.finished
+    }
+
+    fn last_slot(&self) -> Option<SlotStamp> {
+        self.stamp
+    }
+}
+
+struct NextOnceSink {
+    body: ByteSink,
+    asked: usize,
+}
+
+impl TokenSink for NextOnceSink {
+    fn push(&mut self, id: u32, logprobs: Option<crate::basalt::wire::Logprobs>) -> Delta {
+        self.body.push(id, logprobs)
+    }
+
+    fn next_pass(&mut self, _engine: FinishReason) -> Option<PassWords> {
+        self.asked += 1;
+        if self.asked > 1 {
+            return None;
+        }
+        Some(PassWords {
+            prompt: Some(vec![1, 2, 3]),
+            cap: 3,
+            ban_ids: Vec::new(),
+            reply_at: None,
+            grammar_at: None,
+        })
+    }
+
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd {
+        self.body.finish(engine)
+    }
+}
+
+/// One batched task (4 slots) holding one live fake core whose first step ends
+/// the pass with `stamp`; the sink asks for exactly one next pass. The stream
+/// must stay alive: a dropped consumer reads as `consumer_left` and the pass
+/// end takes the cancelled-between arm instead of starting the next pass.
+fn stamped_live(task: &mut Task, stamp: SlotStamp, finished_after_first: bool) -> (usize, crate::generate::GenStream) {
+    let (stream, producer) = channel();
+    let req = RequestSide {
+        sink: Box::new(NextOnceSink {
+            body: ByteSink::new(),
+            asked: 0,
+        }),
+        producer,
+        stop_delivered: 0,
+        bound: Bound::Over,
+        stalled: false,
+        stops: SinkStops::default(),
+        request: GenRequest {
+            input: Prompt::Tokens(vec![97]),
+            ..GenRequest::text(String::new(), 5)
+        },
+        own: None,
+        embeddings: None,
+        passes: crate::basalt::backend::session_run_live::PassTally::default(),
+        tm9: task.tm9.clone(),
+        generation: task.generation,
+        delivered: 0,
+        last_done: None,
+        ending: false,
+        next: None,
+        last_slot: None,
+        parked: None,
+        sent: crate::basalt::backend::session_run_live::RequestOnce::default(),
+        counted_n: None,
+        read_ms: None,
+        reused_raw: None,
+        prefill_done: None,
+        pass_tokens: 0,
+        win_done: (0, 0),
+        win_run: (0, 0),
+    };
+    task.cores.push(Some(Live {
+        core: Box::new(StampCore {
+            stamp: Some(stamp),
+            finished_after_first,
+            steps: 0,
+            finished: false,
+        }),
+        req: Some(req),
+    }));
+    (task.cores.len() - 1, stream)
+}
+
+#[tokio::test]
+async fn second_pass_via_start_next_pass_receives_first_pass_stamp() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of_gen(&tm9, GEN, 4);
+    let stamp = SlotStamp {
+        slot: 2,
+        gen: i64::try_from(GEN).unwrap_or(i64::MAX),
+        epoch: 3,
+    };
+    let (id, _stream) = stamped_live(&mut task, stamp, true);
+    task.step(id, Input::Tick).await;
+    let Some(live) = task.cores[id].as_ref() else {
+        panic!("the next pass replaced the core");
+    };
+    assert_eq!(
+        live.core.last_slot(),
+        Some(stamp),
+        "start_next_pass carried the first pass's stamp into the new core"
+    );
+    assert!(live.req.is_some(), "the request side stays with the new core");
+    // End the second pass cleanly so the RequestSide drop backstop sees its ending.
+    task.step(id, Input::Eof).await;
+}
+
+#[tokio::test]
+async fn second_pass_via_move_next_pass_receives_first_pass_stamp() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of_gen(&tm9, GEN, 4);
+    let stamp = SlotStamp {
+        slot: 1,
+        gen: i64::try_from(GEN).unwrap_or(i64::MAX),
+        epoch: 2,
+    };
+    let (old, _stream) = stamped_live(&mut task, stamp, false);
+    task.step(old, Input::Tick).await;
+    // The old core still drains: its request side moved to a new place.
+    assert!(task.cores[old].is_some(), "the draining core is kept");
+    assert!(
+        task.cores[old].as_ref().is_some_and(|live| live.req.is_none()),
+        "the request side left the draining core"
+    );
+    let Some(new_id) = task
+        .cores
+        .iter()
+        .position(|live| live.as_ref().is_some_and(|l| l.req.is_some()))
+    else {
+        panic!("a new core took the request side");
+    };
+    assert_ne!(new_id, old, "move_next_pass takes a new place");
+    assert_eq!(
+        task.cores[new_id].as_ref().map(|live| live.core.last_slot()),
+        Some(Some(stamp)),
+        "move_next_pass carried the first pass's stamp into the new core"
+    );
+    task.step(new_id, Input::Eof).await;
+    task.step(old, Input::Tick).await;
+    assert!(task.cores.iter().all(Option::is_none), "both cores dropped");
 }

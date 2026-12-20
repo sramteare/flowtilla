@@ -251,7 +251,8 @@ impl BatchCore {
         };
         board.hold(s.slot, held, self.events.cancel); // P1800
         self.note(s.slot, board); // P1802
-                                  // P1803-P1805: alone and stopped by the BSTOP, with room and no end in sight.
+        self.stamp_slot(s.slot, board); // P478: this request's next pass looks for its conversation here
+                                        // P1803-P1805: alone and stopped by the BSTOP, with room and no end in sight.
         let again = s.going_solo
             && b.finish == "cancel" // `f[3:4] == ["cancel"]`
             && !self.events.cancel

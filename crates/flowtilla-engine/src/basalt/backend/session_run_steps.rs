@@ -330,6 +330,7 @@ impl Task {
                     last_done: None,
                     ending: false,
                     next: None,
+                    last_slot: None,
                     parked: None,
                     sent: RequestOnce::default(),
                     counted_n: None,
@@ -590,6 +591,8 @@ impl Task {
                         req.producer.delta(&Delta::default()).ok();
                     }
                 }
+                // `note_slot_choice` (process_slots.py:449-453): the server's own line.
+                Output::Note(note) => tracing::info!("{note}"),
                 // The read-progress note is the engine's own note of a window that came: it
                 // pushes the stall bound like a token does (R3b concern 3); the note itself
                 // is the request's own display: R6. Its figures are the request's read state

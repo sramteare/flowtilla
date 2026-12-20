@@ -78,6 +78,10 @@ pub struct SessionSpec {
     pub session: Option<String>,
     /// Pin the conversation to its slot even when another slot shares the head.
     pub pin_session: bool,
+    /// `stamps["last_slot"]` from this request's previous pass (process_slots.py:408-412),
+    /// resolved by [`SlotBoard::slot_hint`] at the solo/admission picks; `None` on a
+    /// request's first pass. The pass loop sets it from the previous pass's stamp.
+    pub last_slot: Option<SlotStamp>,
 }
 
 /// What READY/INFO told the server about this engine; the core reads it, never the engine (process.py:108-113,
@@ -105,6 +109,11 @@ pub struct EngineFacts {
     pub batch: BatchFacts,
     /// The context one slot holds; `None` when the engine takes no slots (design `EngineFacts`).
     pub slot_context: Option<i64>,
+    /// The engine's generation (process.py: a restart bumps it; `slot_epoch` resets
+    /// with it): the backend task's generation, stamped into a batch core's `gen`
+    /// so `stamp_slot`/`slot_hint` compare against the current engine, not the
+    /// incoming stamp's own generation. `0` for cores built without a task.
+    pub generation: i64,
 }
 
 /// The INFO switches of a solo-capable engine (process.py:108-113; design "GENT", `EngineFacts`).
@@ -168,6 +177,10 @@ pub enum Output {
     Token { id: i64, logprobs: Option<Logprobs> },
     /// The 10 s heartbeat of a read that says nothing (process.py:2077-2079).
     Heartbeat,
+    /// A slot-choice note (`slot_choice_note`, process_slots.py:425-447): why the picked
+    /// slot holds less of the prompt than another eligible slot. The glue logs it; it is
+    /// not a request's own output.
+    Note(String),
     /// A read-progress note (the [`ReadNote`] variants).
     Progress(ReadNote),
     /// The engine counted the prompt (TG1b-2): a solo GENT's `PT <n> <max_new>` (process.py:2084-2089) or a
@@ -291,6 +304,16 @@ pub(crate) fn raw_err_text(e: &super::wire::EngineErr) -> String {
 pub struct SlotMatch {
     pub matched: i64,
     pub turn: bool,
+}
+
+/// `stamp_slot`'s `stamps["last_slot"]` (process_slots.py:408-412): the slot a request's
+/// pass ended in, the engine generation then, and the slot's epoch after the pass's
+/// `_hold` — [`SlotBoard::slot_hint`] trusts it only while all three still hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotStamp {
+    pub slot: usize,
+    pub gen: i64,
+    pub epoch: i64,
 }
 
 /// The engine's shared slot state, one per engine process, driven by LA4's single engine task
@@ -444,6 +467,13 @@ pub trait Core {
     fn deadline(&self) -> Option<Now>;
     /// True once the drain is over and exactly one [`End`] was emitted (invariant 1).
     fn finished(&self) -> bool;
+    /// The `stamps["last_slot"]` this pass stamped (process_slots.py:408-412), for the
+    /// glue to carry into the request's next pass; `None` for a core that keeps none.
+    /// Read-only, like [`Core::window_stats`].
+    #[must_use]
+    fn last_slot(&self) -> Option<SlotStamp> {
+        None
+    }
     /// The draft windows this request read and the tokens those windows delivered, the run in
     /// progress (process.py:244-250 `_count_window`/`window_stats`, read at P1779): `(0, 0)` for a
     /// core that keeps no window counter (TG1b-2). Read-only - the glue snapshots it at every
