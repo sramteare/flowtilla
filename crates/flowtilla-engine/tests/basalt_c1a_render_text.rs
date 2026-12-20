@@ -39,9 +39,7 @@ use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Sp
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
-use flowtilla_engine::basalt::render::{
-    qwen4_effort_hook, render, render_text, EncodedPrompt, RenderModel, RenderTemplate,
-};
+use flowtilla_engine::basalt::render::{render, render_text, EncodedPrompt, RenderModel};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::basalt::wire::Command as WireCommand;
 use flowtilla_engine::generate::{
@@ -52,7 +50,6 @@ use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::tree;
 use flowtilla_engine::shaping::CTX_SLACK;
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::qwen4_encoding::EncodeOptions;
 
 /// The LE4b test models, whole - as `tests/basalt_le4_render.rs` 35-36 and
 /// `tests/basalt_le4_render_route.rs` 17-18 include them.
@@ -63,6 +60,12 @@ mod render_models;
 /// only way into `crates/flowtilla-models/tests/data/qwen4/encoding_corpus.jsonl` this file uses.
 #[path = "data/basalt_le4/render_helpers.rs"]
 mod render_helpers;
+
+#[path = "support/renderers.rs"]
+mod renderers;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 
 /// `base_effort` is the base dialect's level, which this file's Qwen4 model does not read; naming
 /// it here keeps the shared module whole without a dead-code allow.
@@ -120,12 +123,12 @@ macro_rules! bounded {
 fn render_model(tok: &'static Bpe, no_think_lead: &str, fit_max_tokens: bool) -> RenderModel {
     RenderModel {
         caps: serde_json::Map::new(),
-        template: RenderTemplate::Qwen4(EncodeOptions::default()),
+        renderer: Arc::new(renderers::Qwen4Renderer::new()),
         tok,
         no_think_lead: no_think_lead.to_string(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     }

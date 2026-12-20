@@ -25,7 +25,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use flowtilla_engine::basalt::pack;
-use flowtilla_engine::basalt::render::RenderTemplate;
 use flowtilla_engine::shaping::AnswerRoom;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::parse::CALL_START;
@@ -199,7 +198,7 @@ fn a_qwen_pack_with_a_template_gets_the_jinja_render() {
     );
     let render = render_of(&path, kit_tok()).expect("the qwen pack gets a render");
     assert!(
-        matches!(render.template, RenderTemplate::Jinja(_)),
+        render.renderer.joins_text() && render.renderer.source() == QWEN_TEMPLATE,
         "the pack's own template compiles to the Jinja render (serve/models/qwen.py `Qwen.template`)"
     );
     assert!(
@@ -287,7 +286,7 @@ fn a_qwen4_pack_keeps_the_qwen4_render() {
     );
     let render = render_of(&path, kit_tok()).expect("the qwen4 pack gets a render");
     assert!(
-        matches!(render.template, RenderTemplate::Qwen4(_)),
+        !render.renderer.joins_text() && render.renderer.source() == "qwen4 encoder (serve/models/qwen4_encoding.py)",
         "Qwen4 keeps the segment encoder's render (serve/server.py 494-498)"
     );
     assert!(
@@ -336,7 +335,7 @@ fn a_gemma4_pack_gets_the_gemma4_render() {
     );
     let render = render_of(&path, kit_tok()).expect("the gemma4 pack gets a render");
     assert!(
-        matches!(render.template, RenderTemplate::Gemma4(_)),
+        render.renderer.joins_text() && render.renderer.source() == GEMMA4_TEMPLATE,
         "the pack's own template compiles to the Gemma4 render (serve/models/gemma4.py 416-417)"
     );
     assert!(
@@ -415,8 +414,15 @@ fn the_real_qwen38_pack_gets_the_jinja_render_with_pythons_tags() {
         .unwrap()
         .tok;
     let render = render_of(Path::new(&pack_path), tok).expect("the real pack gets a render");
+    let pack_template = String::from_utf8(
+        pack::Pack::open(&pack_path)
+            .expect("the real pack opens")
+            .read("tokenizer/chat_template.jinja")
+            .expect("the real pack carries its template"),
+    )
+    .expect("the pack's template is UTF-8");
     assert!(
-        matches!(render.template, RenderTemplate::Jinja(_)),
+        render.renderer.joins_text() && render.renderer.source() == pack_template,
         "the pack's own template compiles to the Jinja render"
     );
     let corpus_path = PathBuf::from(concat!(

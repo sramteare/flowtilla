@@ -24,6 +24,9 @@ mod shaper_start;
 use shaper_start::start;
 #[path = "data/shaping_la7/shaper_events.rs"]
 mod shaper_events;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaper_events::{corpus_event_text, rust_event_text};
 
 /// The one-pass sessions the replay feeds through `on_token` (run 8b): the

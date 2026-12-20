@@ -20,18 +20,22 @@
 
 use flowtilla_engine::basalt::render::{deepseek41, render};
 use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role};
+use flowtilla_families::deepseek41::engines::basalt as ds41_basalt;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::deepseek41_dialect;
 use serde_json::{json, Value};
 
-#[path = "data/basalt_le4/render_models.rs"]
+#[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
 mod render_models;
 
 use render_models::fake_bpe;
 
 /// The corpus, relative to this crate's directory (the tests run with the
 /// package root as the working directory).
-const CORPUS: &str = "tests/data/basalt_deepseek41/render_corpus.json";
+const CORPUS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../flowtilla-engine/tests/data/basalt_deepseek41/render_corpus.json"
+);
 
 /// The stand-in engine's context the fixtures used (the smallest that keeps
 /// `prepare` on the text path: serve/service.py 1522, 1492-1496).
@@ -192,7 +196,7 @@ fn request_from(case: &Value) -> Option<GenRequest> {
 fn render_matches_the_deepseek41_render_corpus() {
     let cases = corpus_cases();
     let tok: &'static Bpe = Box::leak(Box::new(fake_bpe()));
-    let model = deepseek41::render_model(tok);
+    let model = ds41_basalt::render_model(tok);
     let mut checked = 0usize;
     let mut skipped = 0usize;
     let mut refused = 0usize;
@@ -301,7 +305,7 @@ fn the_real_pack_matches_the_corpus_ids_and_plain_spans() {
     let pre = value.get("pre").and_then(Value::as_str).unwrap_or("qwen35");
     let bpe = Bpe::from_parts(&vocab, &merges, &types, pre).expect("the pack's tokenizer builds");
     let tok: &'static Bpe = Box::leak(Box::new(bpe));
-    let model = deepseek41::render_model(tok);
+    let model = ds41_basalt::render_model(tok);
 
     let cases = corpus_cases();
     let mut checked = 0usize;
@@ -426,7 +430,7 @@ fn section_of(pack_path: &std::path::Path, want: &str) -> Result<Vec<u8>, String
 #[test]
 fn the_effort_hook_is_the_identity_and_the_model_carries_the_dialect_values() {
     let tok: &'static Bpe = Box::leak(Box::new(fake_bpe()));
-    let model = deepseek41::render_model(tok);
+    let model = ds41_basalt::render_model(tok);
     for level in ["low", "medium", "high", "max", "minimal", "none", "1", "50", "100", "x"] {
         assert_eq!(
             (model.effort_level)(level).expect("the identity never refuses"),

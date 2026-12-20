@@ -19,6 +19,9 @@ use flowtilla_models::parse::OutputParser;
 
 #[path = "data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaper_dialect::{marks, qwen_dialect};
 
 /// The unit tokenizer (the byte tokenizer is stateless and `Copy`).

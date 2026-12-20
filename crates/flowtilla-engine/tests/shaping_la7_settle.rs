@@ -7,13 +7,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use flowtilla_engine::shaping::{
-    Action, AnswerRoom, DialectTexts, RequestBudget, ShapeCaps, ShapeConfig, ShapeDialect, ShapeEncode, ShapePrompt,
-    Shaper, ShaperError, ANSWER_RESERVE_MIN, CTX_SLACK,
+    Action, AnswerRoom, RequestBudget, ShapeCaps, ShapeConfig, ShapeDialect, ShapeEncode, ShapePrompt, Shaper,
+    ShaperError, ANSWER_RESERVE_MIN, CTX_SLACK,
 };
 use flowtilla_models::byte_tok::{ByteTokenizer, SPECIALS};
 use flowtilla_models::parse::OutputParser;
 use std::cmp::{max, min};
 use std::collections::HashMap;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 
 /// The corpus's Qwen dialect (`shaping_la7_shaper.rs`, `corpus.rs`: integration tests are separate
 /// crates, so each settles for its own copy).
@@ -21,7 +24,7 @@ fn qwen_dialect(tok: ByteTokenizer) -> ShapeDialect {
     let mut stop_ids = ShapeEncode::encode(&tok, "<|im_end|>", true);
     stop_ids.extend(ShapeEncode::encode(&tok, "<|endoftext|>", true));
     ShapeDialect {
-        texts: DialectTexts::qwen(),
+        texts: dialects::qwen_texts(),
         stop_ids,
         reasoning_ban: String::new(),
         forced_call_ends_reply: false,
@@ -80,7 +83,7 @@ fn think_tok(k: i64) -> u32 {
 
 /// The cost of the wrap-up the auto room takes out of the thinking's share (`wrap_up_cost`, S390-393).
 fn wrap_up_cost(tok: ByteTokenizer) -> i64 {
-    let texts = DialectTexts::qwen();
+    let texts = dialects::qwen_texts();
     let wrap = format!("{}{}", texts.reasoning_wrap_up, texts.answer_lead);
     i64::try_from(ShapeEncode::encode(&tok, &wrap, true).len()).unwrap()
 }

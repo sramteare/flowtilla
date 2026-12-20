@@ -19,7 +19,9 @@
 //! the other tests encode with a byte-per-char stand-in tokenizer
 //! (`render_models::fake_bpe`) and never assert its ids.
 
-use flowtilla_engine::basalt::render::{qwen4_effort_hook, render, RenderModel, RenderTemplate};
+use std::sync::Arc;
+
+use flowtilla_engine::basalt::render::{render, RenderModel};
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolChoice, ToolSpec,
 };
@@ -27,13 +29,18 @@ use flowtilla_engine::shaping::CTX_SLACK;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::parse::CALL_START;
-use flowtilla_models::qwen4_encoding::EncodeOptions;
 
 #[path = "data/basalt_le4/render_helpers.rs"]
 mod render_helpers;
 
 #[path = "data/basalt_le4/render_models.rs"]
 mod render_models;
+
+#[path = "support/renderers.rs"]
+mod renderers;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 
 use render_helpers::{corpus_cases, junction_bpe, pack_bpe_or_skip, request_from_case};
 use render_models::{base_effort, fake_bpe, qwen_forced_opening};
@@ -48,12 +55,12 @@ const NO_THINK_LEAD: &str = "NO_THINK_LEAD";
 fn render_model(tok: &'static Bpe, no_think_lead: &str, fit_max_tokens: bool) -> RenderModel {
     RenderModel {
         caps: serde_json::Map::new(),
-        template: RenderTemplate::Qwen4(EncodeOptions::default()),
+        renderer: Arc::new(renderers::Qwen4Renderer::new()),
         tok,
         no_think_lead: no_think_lead.to_string(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     }
@@ -248,12 +255,14 @@ fn ids_are_the_body_encoding_followed_by_the_tail_encoding() {
     // here does the junction tell the two encodings apart.
     let boundary = RenderModel {
         caps: serde_json::Map::new(),
-        template: RenderTemplate::Jinja(ChatTemplate::new("a").expect("a constant template compiles")),
+        renderer: Arc::new(renderers::JinjaRenderer::new(
+            ChatTemplate::new("a").expect("a constant template compiles"),
+        )),
         tok,
         no_think_lead: String::new(),
         forced_opening: b_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     };
@@ -283,12 +292,14 @@ fn ids_encode_body_and_tail_separately_without_the_pack() {
     let tok: &'static Bpe = Box::leak(Box::new(junction_bpe()));
     let model = RenderModel {
         caps: serde_json::Map::new(),
-        template: RenderTemplate::Jinja(ChatTemplate::new("a").expect("a constant template compiles")),
+        renderer: Arc::new(renderers::JinjaRenderer::new(
+            ChatTemplate::new("a").expect("a constant template compiles"),
+        )),
         tok,
         no_think_lead: String::new(),
         forced_opening: b_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         minimal_off: false,
         literal_tags: Vec::new(),
     };
@@ -408,12 +419,14 @@ fn an_incomplete_tool_result_run_keeps_its_order() {
 fn jinja_receives_several_text_parts_as_one_joined_string() {
     let model = RenderModel {
         caps: serde_json::Map::new(),
-        template: RenderTemplate::Jinja(ChatTemplate::new("{{ messages[0].content }}").expect("the template compiles")),
+        renderer: Arc::new(renderers::JinjaRenderer::new(
+            ChatTemplate::new("{{ messages[0].content }}").expect("the template compiles"),
+        )),
         tok: Box::leak(Box::new(fake_bpe())),
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
         fit_max_tokens: false,
-        effort_level: qwen4_effort_hook,
+        effort_level: dialects::qwen4_effort_hook,
         literal_tags: Vec::new(),
         minimal_off: false,
     };
@@ -443,10 +456,10 @@ fn jinja_receives_several_text_parts_as_one_joined_string() {
 fn the_effort_reaches_the_template_through_the_dialect_level() {
     let model = |minimal_off: bool| RenderModel {
         caps: serde_json::Map::new(),
-        template: RenderTemplate::Jinja(
+        renderer: Arc::new(renderers::JinjaRenderer::new(
             ChatTemplate::new("{% if enable_thinking is defined %}TH{% else %}--{% endif %}|{{ reasoning_effort }}")
                 .expect("the template compiles"),
-        ),
+        )),
         tok: Box::leak(Box::new(fake_bpe())),
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,
@@ -517,12 +530,10 @@ fn qwen4_takes_the_frontend_levels_through_its_effort_level() {
 fn the_jinja_render_passes_an_explicit_preserve_reasoning_as_preserve_thinking() {
     let model = RenderModel {
         caps: serde_json::Map::new(),
-        template: RenderTemplate::Jinja(
-            ChatTemplate::new(
-                "{% if preserve_thinking is undefined %}UNDEF{% elif preserve_thinking %}TRUE{% else %}FALSE{% endif %}",
-            )
-            .expect("the template compiles"),
-        ),
+        renderer: Arc::new(renderers::JinjaRenderer::new(ChatTemplate::new(
+            "{% if preserve_thinking is undefined %}UNDEF{% elif preserve_thinking %}TRUE{% else %}FALSE{% endif %}",
+        )
+        .expect("the template compiles"))),
         tok: Box::leak(Box::new(fake_bpe())),
         no_think_lead: String::new(),
         forced_opening: qwen_forced_opening,

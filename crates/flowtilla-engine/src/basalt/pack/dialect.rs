@@ -39,11 +39,10 @@ impl DialectKind {
     /// refuses "this model reads no video", `MV1b` slice 1).
     #[must_use]
     pub fn video_pad(self) -> &'static str {
-        match self {
-            Self::Qwen | Self::Qwen4 => flowtilla_models::qwen_dialect::VIDEO_PAD,
-            Self::DeepSeek41 | Self::Gemma4 => "",
-            Self::MuseGlimmer => flowtilla_models::museglimmer_dialect::VIDEO_PAD,
-        }
+        VIDEO
+            .iter()
+            .find(|&&(kind, _, _)| kind == self)
+            .map_or("", |&(_, pad, _)| pad)
     }
 
     /// The dialect's `video_max_tokens`: the dialect's own video budget, `0`
@@ -60,12 +59,23 @@ impl DialectKind {
     /// (`MV1b` slice 4).
     #[must_use]
     pub fn video_max_tokens(self) -> i64 {
-        match self {
-            Self::Qwen4 => 12288,
-            Self::Qwen | Self::DeepSeek41 | Self::Gemma4 | Self::MuseGlimmer => 0,
-        }
+        VIDEO
+            .iter()
+            .find(|&&(kind, _, _)| kind == self)
+            .map_or(0, |&(_, _, max)| max)
     }
 }
+
+/// The families' `video_pad` and `video_max_tokens` values, as their
+/// `DialectSpec`s carry them, pinned by
+/// `flowtilla-families/tests/engine_values.rs`.
+const VIDEO: [(DialectKind, &str, i64); 5] = [
+    (DialectKind::Qwen, "<|video_pad|>", 0),
+    (DialectKind::Qwen4, "<|video_pad|>", 12288),
+    (DialectKind::DeepSeek41, "", 0),
+    (DialectKind::Gemma4, "", 0),
+    (DialectKind::MuseGlimmer, "<|video|>", 0),
+];
 
 /// The architectures Python has a dialect for but this build has not ported yet
 /// (basalt @ 0db0a4faa `serve/models/__init__.py` 89-107): one of them refuses that model

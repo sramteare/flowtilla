@@ -25,7 +25,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use flowtilla_engine::basalt::pack;
-use flowtilla_engine::basalt::render::RenderTemplate;
 use flowtilla_engine::shaping::AnswerRoom;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::parse::CALL_START;
@@ -239,8 +238,8 @@ fn an_empty_file_gets_no_render() {
 /// (f) arch `museglimmer` with a template: `render_of` answers the Muse Glimmer
 /// render over the pack's OWN template (basalt @ v0.10.0,
 /// `serve/models/museglimmer.py` 274-275: `MuseGlimmer.template(source)` hands
-/// back the pack's template behind `_Renderer`), the [`RenderTemplate::MuseGlimmer`]
-/// variant carrying that very source.
+/// back the pack's template behind `_Renderer`), the renderer's source
+/// carrying that very template text.
 #[test]
 fn a_museglimmer_pack_gets_the_museglimmer_render() {
     let dir = scratch("museglimmer_with_template");
@@ -255,14 +254,9 @@ fn a_museglimmer_pack_gets_the_museglimmer_render() {
         ],
     );
     let render = render_of(&path, kit_tok()).expect("the museglimmer pack gets a render");
-    // `let else`, not a `match` with a wildcard arm: the workspace denies
-    // `clippy::wildcard_enum_match_arm` (root `Cargo.toml`), so the other kinds
-    // are not spelled out here.
-    let RenderTemplate::MuseGlimmer(template) = &render.template else {
-        panic!("the render is the Glimmer kind");
-    };
+    assert!(render.renderer.joins_text(), "the Glimmer render joins message text");
     assert_eq!(
-        template.source(),
+        render.renderer.source(),
         GLIMMER_TEMPLATE,
         "the render carries the pack's own template (`_Renderer.source = source`)"
     );

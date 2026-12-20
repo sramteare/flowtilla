@@ -13,7 +13,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use flowtilla_engine::shaping::{Action, DialectTexts, Next, PState, ShapeDialect, ShapeParser, ShapeTok, Shaper};
+use flowtilla_engine::shaping::{Action, Next, PState, ShapeParser, ShapeTok, Shaper};
 use flowtilla_models::byte_tok::ByteTokenizer;
 use flowtilla_models::museglimmer_dialect::{GlimmerParser, REASONING_CLOSE};
 use flowtilla_models::parse::{Event, EventKind};
@@ -27,6 +27,9 @@ mod shaper_dialect;
 use shaper_dialect::marks;
 #[path = "data/shaping_la7/shaper_units.rs"]
 mod shaper_units;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaper_units::unit_cfg;
 
 /// The parser corpus, read the way the brief names it.
@@ -55,14 +58,14 @@ fn shapes(evs: &[Event]) -> Vec<Shaped> {
 
 /// The corpus's dialect constants equal the engine's dialect values:
 /// `reasoning_close`, `reasoning_wrap_up`, `answer_lead`, `call_newlines`,
-/// `thinks_in_blocks` (`DialectTexts::museglimmer`) and `reasoning_ban`,
-/// `forced_call_ends_reply`, `nothink_lead` (`ShapeDialect::museglimmer`).
+/// `thinks_in_blocks` (`dialects::museglimmer_texts`) and `reasoning_ban`,
+/// `forced_call_ends_reply`, `nothink_lead` (`dialects::museglimmer_dialect`).
 #[test]
 fn constants_match_the_corpus() {
     let corpus = corpus();
     let c = &corpus["constants"];
-    let texts = DialectTexts::museglimmer();
-    let dialect = ShapeDialect::museglimmer(Vec::new());
+    let texts = dialects::museglimmer_texts();
+    let dialect = dialects::museglimmer_dialect(Vec::new());
 
     let str_field = |key: &str, got: &str| {
         let want = c[key]
@@ -229,7 +232,7 @@ fn a_budget_close_writes_the_reasoning_close() {
     // every byte of them occurs in the run's text, so any id encoded from
     // them would break the run on an ordinary token; this run pins no
     // stop-id branch.
-    let dialect = ShapeDialect::museglimmer(Vec::new());
+    let dialect = dialects::museglimmer_dialect(Vec::new());
     let (mut shaper, opening) = Shaper::new(cfg, dialect, &tok, marks(), GlimmerParser::new(true, None, true));
     assert!(opening.is_empty(), "no force: the opening is empty");
     let _plan = shaper.begin_pass();

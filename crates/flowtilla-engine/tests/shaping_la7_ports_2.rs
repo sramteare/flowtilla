@@ -14,7 +14,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use flowtilla_engine::shaping::CTX_SLACK;
-use flowtilla_engine::shaping::{answer_budget, AnswerRoom, DialectTexts, RequestBudget, ShapeEncode, WRAP_SOFT_MAX};
+use flowtilla_engine::shaping::{answer_budget, AnswerRoom, RequestBudget, ShapeEncode, WRAP_SOFT_MAX};
 use flowtilla_models::byte_tok::ByteTokenizer;
 use serde_json::{json, Value};
 
@@ -22,6 +22,9 @@ use serde_json::{json, Value};
 mod shaping_corpus;
 #[path = "data/shaping_la7/driver.rs"]
 mod shaping_driver;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use shaping_driver::{shape_session, Shaped};
 
 /// `WindowEngine.THOUGHT` once (`test_budget_wrap.py` L25, 30 tokens per copy).
@@ -56,14 +59,14 @@ fn shape(name: &str) -> Shaped {
 /// `parse_special=True` - the same port `shaping_la7_shaper.rs` computes.
 fn wrap_cost() -> i64 {
     let tok = ByteTokenizer::new();
-    let texts = DialectTexts::qwen();
+    let texts = dialects::qwen_texts();
     let wrap = format!("{}{}", texts.reasoning_wrap_up, texts.answer_lead);
     i64::try_from(ShapeEncode::encode(&tok, &wrap, true).len()).expect("the wrap-up encodes")
 }
 
 /// `REASONING_WRAP_UP.split("</think>")[0]` - the `wrap` of the Python tests.
 fn wrap_prefix() -> String {
-    DialectTexts::qwen()
+    dialects::qwen_texts()
         .reasoning_wrap_up
         .split("</think>")
         .next()
@@ -73,7 +76,7 @@ fn wrap_prefix() -> String {
 
 /// `REASONING_CLOSE.split("</think>")[0]` - `CLOSE` of `test_answer_now.py` L22.
 fn close_prefix() -> String {
-    DialectTexts::qwen()
+    dialects::qwen_texts()
         .reasoning_close
         .split("</think>")
         .next()
@@ -85,7 +88,7 @@ fn close_prefix() -> String {
 /// server's closing text - the wrap-up sentence with the close's newline
 /// kept, else the bare close's newline.
 fn thinking_of(said: &str) -> String {
-    let texts = DialectTexts::qwen();
+    let texts = dialects::qwen_texts();
     let (wrap, close) = (&texts.reasoning_wrap_up, &texts.reasoning_close);
     if !wrap.is_empty() && wrap.ends_with(close.as_str()) {
         let kept = format!("{}\n", &wrap[..wrap.len() - close.len()]);

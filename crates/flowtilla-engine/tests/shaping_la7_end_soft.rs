@@ -7,14 +7,15 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use flowtilla_engine::shaping::{
-    Action, AnswerRoom, DialectTexts, Next, RequestBudget, ShapeCaps, ShapeConfig, ShapePrompt, Shaper,
-};
+use flowtilla_engine::shaping::{Action, AnswerRoom, Next, RequestBudget, ShapeCaps, ShapeConfig, ShapePrompt, Shaper};
 use flowtilla_models::byte_tok::ByteTokenizer;
 use flowtilla_models::parse::OutputParser;
 
 #[path = "data/shaping_la7/dialect.rs"]
 mod dialect;
+
+#[path = "support/dialects.rs"]
+mod dialects;
 use dialect::{marks, qwen_dialect};
 
 /// A unit [`ShapeConfig`] as run 8a's: the trap units spell their own fields.
@@ -68,7 +69,7 @@ fn think_tok(k: i64) -> u32 {
 #[test]
 fn the_soft_stop_drain_closes_plain_when_asked_and_wrapped_when_over() {
     let tok = ByteTokenizer::new();
-    let texts = DialectTexts::qwen();
+    let texts = dialects::qwen_texts();
     let soft_stops = ShapeCaps {
         soft_stops: true,
         ban_allowed: true,
