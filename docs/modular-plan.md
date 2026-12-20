@@ -1,163 +1,293 @@
 # Modular engine architecture plan
 
-Started 2026-12-20 (the user); revised the same day after two independent reviews (an agent that read only this plan
-and the code, and Claude), before any implementation. Goal: make a Basalt release or a new model family a local,
-predictable change instead of edits spread across shared files, without losing the compile-time checks the code has
-today. Separate from `docs/plan.md`'s phases. It takes over phase 4's model-family rows (P4.3-P4.6, deferred to phase 4
-here) and tracks the engine-update work as phase E, which is built on the engine upgrade track (EU).
+Started 2026-12-20 (the user). Revision 3, the same day, before any implementation. It folds in four reviews: an
+independent Claude agent that read only the plan and the code; Claude's own; Muse Glimmer 1.5 (through opencode, read
+only); and Claude Fable 5.2, which was shown only the code and `docs/plan.md` as they stood before this plan existed
+and reached the same architecture on its own. A DeepSeek review is still to be folded in.
+
+Goal: make a Basalt release, or a new model family, a local and safe change. Today one family is spread over about a
+dozen shared files, and the Basalt wire contract has no version. The fix keeps the compile-time checks the code has
+now. This plan is separate from `docs/plan.md`'s phases. It takes over phase 4's family rows (P4.3-P4.6) and tracks the
+engine-update work as phase E, which is built on the engine upgrade track (EU).
 
 ## Why
 
-On 2026-12-19/20 three changes showed where the cost of a change sits:
-- the Muse Glimmer 1.5 dialect (#223) modified 13 existing source files, added 2, and modified 6 test files;
-- merging Gemma 4 (phase4) with Glimmer (main) gave 38 conflict blocks in those same files (#228);
-- Basalt 0.10.0 changed one reply word (PMATCH `:turn`); #224 ported it in `wire.rs` and `session/board.rs`, and also
-  in the batch session (`batch_meet.rs`, `batch.rs`, `batch_admit.rs`, `batch_solo.rs`).
+- The Muse Glimmer 1.5 dialect (#223) modified 13 existing source files, added 2 and modified 6 test files.
+- Merging Gemma 4 (phase4) with Glimmer (main) gave 38 conflict blocks in 11 files (#228). Every one was two branches
+  appending an arm to the same closed list: the workspace denies `wildcard_enum_match_arm`, and each family adds a
+  variant to `DialectKind` and `RenderTemplate`.
+- Basalt 0.10.0 added a `:turn` suffix to PMATCH entries. Every follow-up turn failed until #224, which touched six
+  source files (`wire.rs`, `session/board.rs`, `batch_meet.rs`, `batch.rs`, `batch_admit.rs`, `batch_solo.rs`).
+  Python goldens could not have caught it: the line comes from Basalt's C++ engine (`src/program/serve/commands.cpp`),
+  and Python's own reader gives the same result on old lines.
 
-The router is engine-agnostic (it talks only to `ReplicaBackend`; the one literal is `owned_by: "basalt"` in the
-router's `registry/slots.rs`). The dispatch points for one model family today (production code, not counting tests or
-comments):
+What holds: the crate edges are enforced, and the router talks only to `ReplicaBackend`, which is blanket-implemented
+for every `Backend`. The router has no code-level Basalt reference; its only Basalt literal is the placeholder row's
+`owned_by: "basalt"` (`registry/slots.rs`), and the server also writes that literal in two places.
 
-| Where | Dispatch on the family |
+### Where one family lives today (production code)
+
+| Python `Dialect` member | Rust location |
 | --- | --- |
-| `engine/basalt/pack/dialect.rs` | the selector: `DialectKind`, `dialect_for` (Python's ordered chain), `NOT_PORTED`, `video_pad`, `video_max_tokens` |
-| `server/main.rs` | one 5-arm kit `match`, one dialect-only launch check (Glimmer's in-engine vision) |
-| `server/basalt_kit.rs` | one shape-model builder per family, `render_of`'s `match` |
-| `engine/basalt/render.rs` and `render/*.rs` | three `match`es on `RenderTemplate`, one render module per family |
-| `engine/basalt/vision/prompt.rs` | one `MediaDialect` constant per family, plus family-specific hooks (`image_wrap`) |
-| `engine/shaping/{close,shaper,parse_seam}.rs` | one constructor per family; a parser impl per family; `PState` grows per family (Glimmer's `Header`) |
-| `models/*_dialect.rs` | the family's constants and parser; same names as Python's `Dialect` attributes, but types differ per module (for example `CALL_NEWLINES` is i32, usize or i64) |
+| `dialect_for`, `video_pad`, `video_max_tokens` | `DialectKind` and the selector, `engine/basalt/pack/dialect.rs` |
+| `reasoning_close`, `reasoning_wrap_up`, `answer_lead`, `call_newlines` | `DialectTexts::<family>()`, `engine/shaping/close.rs` |
+| `stop_texts`, `reasoning_ban`, `forced_call_ends_reply`, `nothink_lead` | `ShapeDialect::<family>()`, `engine/shaping/shaper.rs` (three constructors; Qwen and Qwen4 inline in `server/basalt_kit.rs`) |
+| `image_pad`, `image_start`, `video_*` | five `MediaDialect` constants, `engine/basalt/vision/prompt.rs`; the Glimmer-only `image_wrap` stands in for Python's `image_ids()` |
+| `template()`, `template_kwargs`, `effort_level`, `forced_opening`, `literal_tags`, `caps` | the `RenderTemplate` enum and `RenderModel`, `engine/basalt/render.rs` (three per-family `match`es: `media_dialect`, `join_text`, `render_text`); three render modules (`render/deepseek41.rs`, `gemma4.rs`, `museglimmer.rs`; Qwen and Qwen4 are inline); `caps_json` per module |
+| `parser()` | one `impl ShapeParser` per family, `engine/shaping/parse_seam.rs`; the family's own states map into the shared `PState` |
+| assembly | one kit function per family, `server/basalt_kit.rs`; `render_of`; stop-text constants and marks |
+| wiring | a five-arm `match` with near-identical bodies, `server/main.rs`; `template_source_of`; a Glimmer-only vision check (`museglimmer_vision_check`) |
+| media at request time | `media_dialect(&model.template)`, `engine/basalt/backend/session_run_media.rs` |
+| pre-tokenizer | an `if pre == ...` chain, `models/bpe.rs` |
+| the family's constants and parser | `models/<family>_dialect.rs`. Python's attribute names, but types differ: `CALL_NEWLINES` is i32, usize or i64; `effort_level` returns `EffortInput`, `String` or `Result<String, String>`; `EffortInput` is defined twice |
 
-A new family also often needs new shared capability, which no registry removes: Glimmer needed a pre-tokenizer pattern
-(`models/bpe.rs`), Jinja's `{% generation %}` (`models/jinja.rs`), a JSON writer (`models/parse.rs`), a parser state
-and an image-wrap hook. One friction stays whatever the architecture: Flowtilla re-implements Basalt's Python
-`serve/` layer, so each `serve/` change is a port; EU1 (`engine-delta`) finds them, and this plan makes each port local.
+A new family also often needs new shared capability, which no registry removes. Glimmer needed a pre-tokenizer
+pattern, Jinja's `{% generation %}`, a JSON writer and an image-wrap hook. One friction stays whatever the architecture:
+Flowtilla re-implements Basalt's Python `serve/` layer, so each `serve/` change is a port. Phase E makes those ports
+easy to find and check.
 
-## Design decisions (fixed by the review)
+## Design decisions
 
-1. **Mirror Python's `Dialect` base class.** Basalt's `serve/models/__init__.py` defines `Dialect`: about 25 attributes
-   with defaults (stop texts, reasoning close and wrap-up, answer lead, call newlines, image and video tokens, effort
-   rules, caps) and about 9 overridable methods (template, parser, effort level, literal tags, image ids, video text,
-   forced opening, template and format kwargs). Each family is one Python file overriding them. The Rust `Dialect` trait
-   has one method per Python attribute or method, with Python's base value as the default, so a port reads side by side
-   with its Python file.
-2. **What stays shared, keyed by data, not by family:** the pre-tokenizer table in `bpe.rs` (Python keys it on the
-   pack's `tokenizer.ggml.pre`, and families share patterns), the Jinja engine, the JSON writers. A family that needs a
-   new shared capability gets it in its own PR first.
-3. **Registry mechanism.** The generic `ShapeModel<T, P>` is already erased at `shaper_sinks` into a `SinkMaker`, so the
-   registry needs no per-token dynamic dispatch: each entry is a static struct of plain function pointers (`matches`,
-   `build_sinks`, `render_model`, `media`, ...) with the family's generics kept inside. One `dialects! { ... }` macro in one
-   file writes both the `mod` lines and the static list, so registering a family is one line.
-4. **Keep the compile-time guarantee.** Today a missing `match` arm is a compile error (the workspace denies
-   `wildcard_enum_match_arm`); a list loses that. Its replacement: a test that every architecture in Basalt's
-   `dialect_for` (v0.10.0, including `mistral5`, which `NOT_PORTED` lacks today) resolves to a registered dialect, to
-   `NotPorted` or to `NoDialect`, and a test that every registered entry is reachable. Selection keeps Python's order
-   (DeepSeek41 and the named families first, the Qwen family as the fallback, `py_repr` in the errors).
-5. **Not now:** an `EngineAdapter` contract. The `Backend` trait already carries capabilities, health and metrics;
-   `BackendKind` lives in `flowtilla-config`; there are two engine kinds and Python has no reference for a third. Phase
-   3 below is a pure move instead. The contract is revisited when a third engine kind is real.
+1. **The `Family` trait mirrors Python's `Dialect` class.** Python's base class (`serve/models/__init__.py`) has 24
+   attributes with defaults and 10 methods; each family is one file overriding them.
+   - In Rust the data attributes become one `DialectSpec` struct with Python's names and one type per attribute (one
+     `EffortInput`, one integer type for `call_newlines`). Fields have no defaults unless Python's base class gives one,
+     so a missing value is a compile error in the family's own file.
+   - The behaviour members become trait methods: `parser`, the renderer, `effort_level`, `forced_opening`,
+     `literal_tags`, `image_ids` and `video_text`.
+   - Two Python members have no per-family Rust counterpart: `format_kwargs` (the JSON writer is shared) and
+     `parser_for_prompt` (the parser factory signature covers it). These are stated exceptions, not "one method per".
+
+2. **Signatures are fixed in T1.2, before any phase-2 task.** The sketch:
+   - `trait Family { type Parser: ShapeParser; fn spec(&self) -> &DialectSpec; fn parser(...) -> Self::Parser;
+     fn build(&self, sections, settings) -> Result<Built, KitError>; fn check_pack(...) -> Result<(), String>; ... }`.
+   - An object-safe `DynFamily` with a blanket impl erases the parser type once per request into the existing
+     `SinkMaker`, as `shaper_sinks` does today. The per-token loop stays monomorphised: the same pattern as
+     `Backend` to `ReplicaBackend`.
+   - **One build per model, one tokenizer leak.** `build` returns the sink maker, the leaked `&'static Bpe` and the
+     renderer from that same tokenizer. A second `tokenizer_of` call per model is not allowed. Today each kit leaks its
+     `Bpe` once and `main.rs` hands that same reference to `render_of`.
+   - **The renderer is `dyn`** and returns the rendered text. It runs once per request, so dispatch cost does not
+     matter. `RenderTemplate` and its three `match`es are deleted, including the media lookup in
+     `session_run_media.rs`; otherwise the registry would only add a layer.
+   - **`PState` stays the Shaper's shared vocabulary.** Each family's mapping into it moves with its parser impl.
+
+3. **Where a family's code lives.** Recommended: `crates/flowtilla-engine/src/basalt/families/<name>/` holds the
+   render, parser impl, spec, media and kit pieces. The pure constants and the parser state machine stay in
+   `flowtilla-models`, which keeps depending on no other flowtilla crate, so plan §3's rule ("models only if shared")
+   still holds.
+   - The alternative is to move `ShapeParser` and `PState` down into models, so a family is one directory. That puts
+     render code in models and changes §3's wording.
+   - **Open decision for the user.** Default: the engine-crate directory.
+
+4. **The registry is an ordered selector, not a set of booleans.**
+   - `pub static FAMILIES: &[&dyn DynFamily]` is an explicit list in one file, one line per family. No link-time
+     registration (`inventory` or `linkme`): detection order is semantic, and a list is easier to debug.
+   - Each entry's `claims(arch, template, protocol)` returns a discriminated result (named, Qwen4-by-template,
+     Qwen fallback). The selector walks entries in Python's `dialect_for` order: named architectures first; Qwen4 by
+     its protocol or by rendering the template and checking the `<think></think>` ending; the Qwen family as the
+     fallback. The error texts keep `py_repr`.
+   - The not-ported list stays a list, separate from the registry.
+
+5. **Keep the compile-time guarantee.** A missing `match` arm is a compile error today, and a list loses that. The
+   replacements:
+   - required trait methods and `DialectSpec` fields;
+   - a coverage test against Basalt's `dialect_for` with three outcomes kept distinct. Ported architectures resolve to
+     `Ok`. Known-but-unported ones resolve to `NotPorted`: `ernie55`, `glm5next`/`glm5-next`, `hy4flash`/`hy_v4_flash`,
+     `inkling2`, and `mistral5`, which is missing from `NOT_PORTED` today, so it currently comes out as `NoDialect`.
+     Unknown ones resolve to `NoDialect`. The architecture list is generated from the pinned Python, not hand-kept;
+   - a test that reaches Qwen4 through its template probe;
+   - a registry-driven test that requires `tests/data/<family>/{render,parser,tokenizer}_corpus.json` for every entry.
+     It replaces the exhaustive-match and case-count tests that conflicted in #228.
+
+6. **Shared capabilities stay shared, keyed by data.**
+   - `bpe.rs`'s `if pre == ...` chain becomes a `PRE_TOKENIZERS` table (name, patterns, `ignore_merges`), mirroring
+     Python's dict and set.
+   - Jinja and the JSON writers stay shared.
+   - A family that needs a new capability gets it in its own PR first.
+
+7. **Not now: an engine-adapter contract.** The `Backend` trait already carries capabilities, health and metrics;
+   `BackendKind` lives in `flowtilla-config`; there are two engine kinds. Phase 3 is a move plus a facts
+   consolidation, and the contract is revisited when a third engine kind is real.
 
 ## Rules for every task
 
-- **No behaviour change** in phases 2 and 3: every golden corpus stays byte-identical (checked by hash, not only by
-  passing tests), and conformance and parity rows pass unchanged. A task that needs a golden changed is wrong.
-- **Test churn kept out of the proof:** through phase 2 the per-family public functions stay as thin wrappers, so
-  tests change only imports and constructors; the wrappers are deleted in a separate PR after the canary.
+- **No behaviour change** in phases 2 and 3. Every golden corpus stays byte-identical, checked by
+  `git diff --exit-code` over `tests/data/**` and the fixture outputs, not only by passing tests. Conformance and
+  parity rows pass unchanged. A task that needs a golden changed is wrong.
+- **Wrappers call the registry.** Through phase 2 the per-family public functions stay as thin wrappers that call the
+  registry, not the other way round, so the live path goes through the registry from T2.2. A test asserts the registry
+  entry is exercised. Tests change only imports and constructors; the wrappers are deleted in their own PR after the
+  canary.
 - One PR per task against `main`, each with an independent agent review, a DeepSeek check, `tools/precheck.sh` green
   and `typos` clean on touched files. Coding through opencode with local models (CLAUDE.md).
-- A task on the live path ends with a canary on a spare card (EU4 once it exists) for DeepSeek, Glimmer and Qwen4. Plain
-  Qwen and Gemma 4 are not live: they are covered by their goldens only.
-- Claims: before starting a task, mark it CLAIMED here with the session and branch (no home paths).
+- **Canary:** a task on the live path ends with one on a spare card for DeepSeek, Glimmer and Qwen4. Use EU4 once it
+  exists; before then, the GPU check used for #223 and #224. Plain Qwen and Gemma 4 are not live: their goldens cover
+  them.
+- **Claims:** before starting a task, mark it CLAIMED here with the session and branch (no home paths).
 
-## Ordering and dependencies
+## Ordering, dependencies and freezes
 
-- Phase 1 can start now; it edits only `docs/` and a script.
-- Phase 2's T2.1-T2.4 touch `models/`, `engine/basalt/render*`, `vision/prompt.rs` and `shaping/`; they may run while
-  the EU lanes run. **T2.5 and phase 3 are blocked until EU2 and EU3 are merged** (they edit `server/main.rs`,
-  `basalt_kit.rs`, `wire.rs` and `argv.rs`, which EU2 and EU3 are changing now).
-- The engine-update tasks (phase E) are built on the EU track; T2.5 and phase 3 wait for E2-E4 (EU2 and EU3).
+- Phase 1 can start now. It edits `docs/` and adds one inventory script under `tools/`.
+- Phase E's E1-E5 run on the EU track now; they don't touch family files.
+- **Phase 2 runs in a quiet window, not as a parallel lane.** While T2.1-T2.5 run, the shared family files (the table
+  above) are frozen for other work. A refactor running beside family work causes the same conflicts it removes. The
+  parked ERNIE and GLM work waits until after T2.5.
+- **T2.5 and phase 3 are blocked until EU2 and EU3 merge.** They edit `server/main.rs`, `basalt_kit.rs`, `wire.rs` and
+  `argv.rs`, which EU2 and EU3 are changing now.
+- Phase-2 canaries need EU4, or the interim GPU check.
 
 ## Phase 1: Design and inventory
 
-- [ ] T1.1 Inventory script: lists every dispatch point on the family (a `match`/`if` on `DialectKind` or
-  `RenderTemplate`, a per-family constructor, impl or constant) in production code, and separately the shared
-  capabilities each family uses. Diffed against Basalt v0.10.0's `dialect_for`, not only 0db0a4faa.
-- [ ] T1.2 Design note `docs/modular-design.md`: the `Dialect` trait derived attribute by attribute from Python's base
-  class (decision 1), with today's types normalised (one `EffortInput`, one integer type per attribute); the static
-  registry entry and the `dialects!` macro (decision 3); the replacement for the compile-time check (decision 4); what
-  stays shared (decision 2); the order of migration; and the cost against today's code.
+- [ ] T1.1 Inventory script (`tools/`): lists every dispatch point on the family in production code (a `match` or `if`
+  on `DialectKind` or `RenderTemplate`, a per-family constructor, impl, constant or kit function), and separately the
+  shared capabilities each family uses. Its universe is production `src/`; tests and data are listed apart. Its
+  reference is Basalt v0.10.0's `dialect_for`, not only `0db0a4faa`.
+- [ ] T1.2 Design note `docs/modular-design.md`: decisions 1-7 written out, with the full `Family`, `DynFamily` and
+  `DialectSpec` definitions (every field and method signature), the built type, the selector's result type, the
+  unified `EffortInput` and integer types, the crate home (decision 3, after the user's call), the coverage tests, the
+  migration order, and the cost against today's code.
 
-Gate: the inventory covers every file #223 touched and every file the parked ERNIE work touches; the design note is
-reviewed by the user and by DeepSeek.
+Gate:
+- The inventory covers every production file #223 touched, and every file the parked ERNIE commit touches. That
+  commit is on the local branch `p4/ernie` (`cfd1aafa`); it is not on GitHub.
+- The design note is reviewed by the user and by DeepSeek.
 
-## Phase 2: Dialect registry
+## Phase 2: Family registry (a quiet window)
 
-- [ ] T2.1 The `Dialect` trait, the registry entry type, the `dialects!` macro and the coverage tests (decision 4), with
-  today's five families registered through adapters over their existing code (no code moved yet).
-- [ ] T2.2 Move Qwen and Qwen4 behind the trait (render, shaping texts, media values, kit), keeping their public
-  functions as wrappers.
+- [ ] T2.1 `DialectSpec`, the `Family` and `DynFamily` traits, the ordered selector, the `PRE_TOKENIZERS` table and the
+  coverage tests (decision 5), with `mistral5` added to the not-ported list. The five families are registered beside
+  the existing enums.
+- [ ] T2.2 Move Qwen and Qwen4 behind the trait (spec, parser impl and `PState` mapping, renderer, media, kit). Their
+  old public functions become wrappers over the registry.
 - [ ] T2.3 Move DeepSeek41.
 - [ ] T2.4 Move Gemma 4 and Muse Glimmer.
-- [ ] T2.5 (blocked until EU2 and EU3 merge) Replace the per-family `match`es in `server/main.rs`, `basalt_kit.rs`,
-  `render.rs`, `vision/prompt.rs` and `shaping/*.rs` with registry lookups; `PState`'s family-specific states become
-  part of the family's parser.
+- [ ] T2.5 (blocked until EU2 and EU3 merge) Delete `DialectKind`, `RenderTemplate` and every per-family dispatch:
+  - the `match`es in `server/main.rs` and `basalt_kit.rs`, and `template_source_of`;
+  - the render arms in `render.rs` and the media lookup in `session_run_media.rs`;
+  - the `DialectTexts` and `ShapeDialect` constructors;
+  - the per-family `ShapeParser` impls in `parse_seam.rs`;
+  - the stop-text constants and marks;
+  - the effort hooks and `caps_json`.
+
+  Glimmer's vision check becomes its `check_pack`.
 - [ ] T2.6 Delete the wrappers, after the canary, in their own PR.
-- [ ] T2.7 Acceptance: port ERNIE from its parked commit (`p4/ernie`, ERNIE-only, on top of main) onto the registry.
+- [ ] T2.7 Acceptance: port ERNIE from its parked commit onto the registry.
 
-Gate: goldens byte-identical through T2.6; canary green on the three live models; in T2.7, ERNIE lands as one models
-module, one engine module, one registry line and its test data, with any new shared capability in a separate,
-earlier PR.
+Gate:
+- Goldens byte-identical through T2.6.
+- Canary green on the three live models.
+- In T2.7, ERNIE lands as one family directory, its pure models module, one registry line and its test data. Any new
+  shared capability arrives in a separate, earlier PR.
+- "One family directory" contains the spec, the parser impl and its `PState` mapping, the renderer, the media values,
+  the caps, the effort hook, the kit and `check_pack`.
 
-## Phase 3: Basalt launch out of `main.rs` (pure move)
+## Phase 3: Basalt launch out of `main.rs`
 
-- [ ] T3.1 (blocked until EU2 and EU3 merge) Move `basalt_backend` and its helpers from `server/main.rs` (6.9k lines)
-  into `server/src/basalt_launch.rs`. No logic change.
+- [ ] T3.1 (blocked until EU2 and EU3 merge) Move the Basalt launch code out of `server/main.rs` (6.9k lines) into a
+  module in `flowtilla-server`, as a move with no logic change.
+  - What moves: `basalt_backend` and its helpers (`template_source_of`, `grammar_on`, `kit_settings`,
+    `basalt_cache_dir` and the rest of that block), plus `CheckedBackend` and the Basalt arm of `check_model`.
+  - Tests follow their functions, and visibility is set explicitly.
+- [ ] T3.2 Consolidate the per-model facts. A `ModelFacts` type replaces `CheckedBackend` and the five per-model maps
+  on `EngineFacts`. The unread feature fields of `Capabilities` (vision, tools, grammar, logprobs) are either read by
+  the routes or deleted; keeping them unread is the worst option.
 
-Gate: the diff is a move (checked with `git diff --color-moved`); precheck green.
+Gate:
+- T3.1's diff is a move, checked with `git diff --color-moved`.
+- Precheck green.
+- T3.2 changes no response, checked by the conformance scenarios.
 
 ## Phase 4: Model families on the registry (on demand)
 
-Each family is done only when the user decides to serve that model, as a dialect module per phase 2's gate.
+Each family is done only when the user decides to serve that model, as a family directory under phase 2's gate.
 
 - [ ] T4.1 ERNIE 5.5 Flash (was P4.3): done by T2.7.
-- [ ] T4.2 GLM-5.3-Flash (was P4.4): its parked commit on `p4/glm` (GLM-only, on top of main) is the starting reference.
+- [ ] T4.2 GLM-5.3-Flash (was P4.4): starting reference is the parked commit on the local branch `p4/glm` (`181b264f`),
+  which has hand-written tests only, no Python goldens.
 - [ ] T4.3 Hy4-flash (was P4.5).
 - [ ] T4.4 Inkling 2 (was P4.6).
-- [ ] T4.5 Mistral 5 (in Basalt v0.10.0's `dialect_for`; not yet in Flowtilla's not-ported list).
+- [ ] T4.5 Mistral 5 (in Basalt v0.10.0's `dialect_for`).
 
 Gate (per family): Python-made goldens for render, parser and tokenizer; one real-model GPU check.
 
 ## Phase E: Engine updates (tracked here, built on the engine upgrade track)
 
-The engine side of the same goal: a Basalt release reaches a live model only after its changes are found, ported,
-gated, canaried and promoted one model at a time. These tasks are built on the EU track (`docs/plan.md`, "Engine
-upgrade track") by the session that claims those rows; this plan tracks them so the whole picture is in one place, and
-phases 2 and 3 above depend on E2-E4 merging first. Tick a task here when its EU row is DONE.
+A Basalt release reaches a live model only after its changes are found, ported, gated, canaried and promoted one
+model at a time. The EU session that claims the rows in `docs/plan.md` builds these. This plan tracks them, so the
+whole picture is in one place; phases 2 and 3 wait for E3-E5.
 
-- [ ] E1 Detect what a release changed: `engine-delta` (EU1) re-runs every golden generator against the new tag and
-  classifies the `serve/` diff into must-port, shared and per-family changes.
-- [ ] E2 Version gate (EU2, first PR): the adapter reads the engine version at launch, refuses an unverified newer engine
-  unless the model allows it, and counts reply words it does not understand on `/metrics`.
-- [ ] E3 Wire reading by protocol (EU2, second PR): prefer additive parsing plus E2's gate; split into per-protocol codecs
-  only where one word means different things in two versions, keyed on a protocol id so EU7's handshake can replace
-  version sniffing.
-- [ ] E4 Per-model engine binary (EU3): an `engine-bin` key per model in the config, replacing the live wrapper script.
-- [ ] E5 Launch-flag probe (EU8): wire the ported `--list-flags` probe (`engine/basalt/probe.rs`) into launch, so the
-  argv follows what each engine binary supports. Today `server/main.rs` passes `None`, so production never probes and
-  the live engines run without `--grammar on` although the 0.7.2 binary supports it (checked 2026-12-20). This changes
-  the launched argv: it is a behaviour fix, checked on a canary first. (It replaces this plan's first draft's hand-kept
-  flag table, which contradicted both Basalt and the ported probe.)
-- [ ] E6 Canary (EU4): one model on the candidate engine on a spare card, checked and compared against the current engine.
-- [ ] E7 Promotion and rollback (EU5): move one model by config, roll back in one step, with an automatic rollback signal.
-- [ ] E8 The 0.10.0 catch-up (EU6), the pipeline's first run: `context_kv_room` as a 400, union-schema tool decoding,
-  the slot hint, the slot-choice log line, and a decision on the media cache.
-- [ ] E9 Versioned wire handshake (EU7, phase 6): engine and router agree a protocol at launch; the engine half lands
-  upstream in Basalt first.
+Ticking: a task here is ticked when its EU row (or, for E3 and E4, its EU2 PR) is DONE.
 
-Gate: one Basalt release goes from tag to one promoted live model through E1-E7, with its delta report, canary report
-and a rehearsed rollback; E8 is that first run.
+### Detect
+
+- [ ] E1 **Release delta** (EU1): re-run every golden generator against the new tag and classify the `serve/` diff.
+- [ ] E2 **Parity tooling** (EU9):
+  - one reference-pin file that every fixture script reads, instead of about 25 scripts each naming their own commit;
+  - one golden runner (`--ref <tag> [--check] [--family X]`);
+  - a manifest that lists, for each golden, the Python symbols it exercises and the Rust module that owns the port;
+  - `engine-delta` hashing Python function bodies at the old and new refs, so it reports changed symbols with their
+    Rust owners. That survives upstream file splits: `service.py` went from 2,743 to 636 lines and `process.py` from
+    2,240 to 902.
+  - New and touched Rust code cites `serve/x.py::Symbol` instead of line numbers. The roughly 2,400 existing line
+    citations are not mass-rewritten.
+- [ ] E3 **Wire tap and replay corpus** (EU10): a `--wire-tap` option records the engine's real stdin and stdout per
+  model. Transcripts are stored per engine version under `tests/data/wire/<version>/` and replayed through the wire
+  reader and the session state machines, asserting nothing is left not understood. This is the only check that covers
+  the C++ emitter, and it is part of every promotion.
+
+### Read the wire safely
+
+- [ ] E4 **Parse PMATCH once, typed** (EU11): `EngineLine::Pmatch` carries entries `{ matched, held, turn }`;
+  `SlotBoard` takes them. Delete the re-serialising in `batch_meet.rs` (`pmatch_fields`) and the second string parser
+  in `board.rs`, the stricter one that broke on `:turn`. The turn flag folds into each slot's match value instead of a
+  parallel `turns` list. Small, and it comes before E6.
+- [ ] E5 **Version gate** (EU2, first PR): the adapter reads the engine version at launch and refuses one outside the
+  verified range unless that model allows it; the allowance shows per model on `/metrics`. Reply words that aren't
+  understood are counted per model.
+- [ ] E6 **Wire profile** (EU2, second PR): a `WireProfile` built at READY from the engine version and the engine's
+  `INFO` flags (fields such as `pmatch_turn`, `context_kv_room`, `media_cache`), with the verified version ranges in
+  one file.
+  - Parsing is **strict inside the verified range**: known forms only, both of them when a release adds one, never a
+    lenient skip of unknown words, whose meaning could shift silently.
+  - Separate per-protocol code only where one word means different things in two versions, keyed on a protocol id so
+    E12's handshake can replace version sniffing.
+- [ ] E7 **Per-model engine binary** (EU3).
+- [ ] E8 **Launch-flag probe** (EU8): wire the ported `--list-flags` probe into launch. Today production passes
+  `None`, so the live engines run without `--grammar on`, although the 0.7.2 binary supports it (checked 2026-12-20).
+  It needs these decisions:
+  - probe once per distinct binary and cache the result;
+  - refuse when the engine has no flag list; run unchecked when the probe can't run;
+  - a timeout;
+  - also wire `check_engine_flags`, which is uncalled in production too.
+
+  It changes the launched argv, so it goes on a canary first.
+
+### Promote
+
+- [ ] E9 **The 0.10.0 catch-up** (EU6), the pipeline's first run: `context_kv_room` as a 400, union-schema tool
+  decoding, the slot hint, the slot-choice log line, and a decision on the media cache. It comes before E10 and E11 for
+  that run, because a model can't be promoted onto 0.10.0 before 0.10.0 is ported.
+- [ ] E10 **Canary** (EU4): one model on the candidate engine on a spare card, compared against the current engine,
+  plus E3's replay corpus.
+- [ ] E11 **Promotion and rollback** (EU5).
+
+### Later
+
+- [ ] E12 **Versioned wire handshake** (EU7, phase 6). Ask Basalt upstream now that every reply-format change comes
+  with an `INFO` flag; that is what E6 reads in the meantime.
+
+Gate: one Basalt release goes from tag to one promoted live model through E1-E11, with its delta report, its replay
+corpus, its canary report and a rehearsed rollback. E9 is that first run.
+
+## Later (phase 6): swap policy
+
+With three models, two cards and one model that needs a whole card, the ported rule ("the queue head alone decides the
+next model", `docs/design-rules-scheduling.md` S4) swaps often by design: 73 swaps in one evening on 2026-12-20. The
+architectural part is to make the victim and ordering choice one pure function in the router core that weighs the
+conversations a swap would lose (from `CONV` and the slot table), with the Python rule as the default. The rest is
+policy and configuration.
 
 ## Moved out of this plan
 
-- **Engine profiles** (P4.12): data files for the generic adapter, not adapters; back in `docs/plan.md` as independent
-  work.
+- **Engine profiles** (P4.12): data files for the generic adapter. They are back in `docs/plan.md` as independent work.
