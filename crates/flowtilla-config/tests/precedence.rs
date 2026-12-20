@@ -712,3 +712,94 @@ fn replace_grace_entry_refused() {
         Ok(_) => panic!("a model entry's \"replace-grace\" must refuse"),
     }
 }
+
+/// EU3: the one exception to "the command line wins": `--engine-bin` - the
+/// model's config value (its entry's, then the `engine` section's) beats the
+/// command line's, which falls back for the models that set none.
+#[test]
+fn engine_bin_the_file_beats_the_command_line() {
+    // the entry's engine-bin (routed there by `v2`, a MODEL_OPTION)
+    let a = parse(
+        "eb_entry",
+        &["--engine-bin", "/cli/bin"],
+        Some(json!({"server": {"engine-bin": "/entry/bin"}})),
+    );
+    assert_eq!(
+        a.get("--engine-bin"),
+        Some("/entry/bin"),
+        "the entry's beats the command line's"
+    );
+    // the `engine` section's
+    let a = parse(
+        "eb_shared",
+        &["--engine-bin", "/cli/bin"],
+        Some(json!({"engine": {"engine-bin": "/shared/bin"}})),
+    );
+    assert_eq!(
+        a.get("--engine-bin"),
+        Some("/shared/bin"),
+        "the section's beats the command line's"
+    );
+}
+
+/// EU3: a model whose file sets no `engine-bin` takes the command line's.
+#[test]
+fn engine_bin_the_command_line_is_the_fallback() {
+    let a = parse(
+        "eb_fallback",
+        &["--engine-bin", "/cli/bin"],
+        Some(json!({"engine": {"kv": "int8"}})),
+    );
+    assert_eq!(
+        a.get("--engine-bin"),
+        Some("/cli/bin"),
+        "the command line's is the fallback"
+    );
+    let a = parse("eb_fallback_none", &[], Some(json!({"engine": {"kv": "int8"}})));
+    assert_eq!(a.get("--engine-bin"), None, "nothing anywhere: no engine binary");
+}
+
+/// EU3: every other option keeps "the command line wins" - `reasoning-effort`
+/// of the command line beats the file's, as before.
+#[test]
+fn other_options_the_command_line_still_wins() {
+    let a = parse(
+        "eb_reason",
+        &["--reasoning-effort", "high"],
+        Some(json!({"server": {"reasoning-effort": "low"}})),
+    );
+    assert_eq!(
+        a.get("--reasoning-effort"),
+        Some("high"),
+        "reasoning-effort still takes the command line's"
+    );
+}
+
+/// EU3: two models in one file, each with a different `engine-bin`, each
+/// gets its own - the per-item values DIFFER, so a merge that collapsed them
+/// to one value fails; the model that sets none takes the command line's.
+#[test]
+fn engine_bin_is_per_model() {
+    let p = conf(
+        "engine_bin_two",
+        &json!({"models": [{"model": "a.basalt", "engine-bin": "/bin/a"},
+                           {"model": "b.basalt", "engine-bin": "/bin/b"},
+                           {"model": "c.basalt"}]}),
+    );
+    let file = schema::load_config_file(&p).expect("the file must load");
+    let words = strs(&["--config", p.to_str().expect("utf-8"), "--engine-bin", "/cli/bin"]);
+    let parsed = parse_cli(&words);
+    let settings = cli::model_settings(&file, &parsed).expect("the merge stands");
+    assert_eq!(settings.len(), 3, "three models");
+    assert_eq!(settings[0].get("--engine-bin"), Some("/bin/a"), "the first model's own");
+    assert_eq!(
+        settings[1].get("--engine-bin"),
+        Some("/bin/b"),
+        "the second model's own - one value for all fails here"
+    );
+    assert_eq!(
+        settings[2].get("--engine-bin"),
+        Some("/cli/bin"),
+        "the model that sets none takes the command line's"
+    );
+}

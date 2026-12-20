@@ -580,3 +580,52 @@ fn refusals_name_the_value_as_python_does() {
     assert!(said("repr_switch", ("engine", json!({"reasoning-effort": {"a": 1}}))).contains("not {'a': 1}"));
     assert!(said("repr_item", ("server", json!({"script": [["a"]]}))).contains("not ['a']"));
 }
+
+/// EU3: `engine-bin` is a model option: the entry's beats the `engine`
+/// section's (as other model options do), the section's applies to a model
+/// without its own, and a relative path resolves against the config file's
+/// directory, as `model` does (CONFIG_PATHS).
+#[test]
+fn engine_bin_is_a_model_option() {
+    let p = conf(
+        "engine_bin",
+        json!({"engine": {"engine-bin": "shared/bin"},
+               "models": [{"model": "m.basalt", "engine-bin": "own/bin"},
+                          {"model": "n.basalt"}]}),
+    );
+    let cfg = schema::load_config_file(&p).expect("the file must load");
+    let here = fs::canonicalize(p.parent().expect("the file has a parent")).expect("canonicalize");
+    let own_path = here.join("own/bin");
+    let shared_path = here.join("shared/bin");
+    let own = own_path.to_str().expect("utf-8");
+    let shared = shared_path.to_str().expect("utf-8");
+    assert_eq!(
+        flag_value(&cfg.models[0].argv, "--engine-bin"),
+        Some(own),
+        "the entry's engine-bin beats the engine section's"
+    );
+    assert_eq!(
+        flag_value(&cfg.models[1].argv, "--engine-bin"),
+        Some(shared),
+        "the engine section's engine-bin applies to a model without its own"
+    );
+}
+
+/// EU3: an empty `engine-bin` is refused with a message naming the key and
+/// the model - the entry's own empty value, and the empty section value a
+/// model inherits.
+#[test]
+fn an_empty_engine_bin_is_refused_naming_the_model() {
+    let err = err_of(
+        "engine_bin_empty",
+        json!({"models": [{"model": "m.basalt", "engine-bin": ""}]}),
+    );
+    assert!(err.contains("engine-bin"), "the refusal names the key: {err}");
+    assert!(err.contains("m.basalt"), "the refusal names the model: {err}");
+    let err = err_of(
+        "engine_bin_empty_shared",
+        json!({"engine": {"engine-bin": ""}, "models": [{"model": "n.basalt"}]}),
+    );
+    assert!(err.contains("engine-bin"), "the refusal names the key: {err}");
+    assert!(err.contains("n.basalt"), "the refusal names the model: {err}");
+}

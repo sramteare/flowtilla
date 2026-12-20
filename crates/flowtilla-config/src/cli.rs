@@ -1005,7 +1005,9 @@ pub fn model_settings(file: &ConfigFile, cli: &Cli) -> Result<Vec<ModelSettings>
 
 /// One model's merged words and engine words: the file's words first (a
 /// repeatable option the command line gave drops its file groups), the
-/// command line's words last so they win; then the engine words each side
+/// command line's words last so they win - the one exception being
+/// `--engine-bin`, which the file's per-model value beats and the command
+/// line falls back to (EU3); then the engine words each side
 /// adds, `--max-running` and `--kv-pool off` going to the side that gave
 /// them (`serve.config.parse_settings`, its `argparse` re-parse included).
 ///
@@ -1093,7 +1095,23 @@ fn merge_once(
         merged.push(model_words[i].clone());
         i += 1;
     }
-    merged.extend(cli.words.iter().cloned());
+    // EU3: the one exception to "the command line wins" - a model whose file
+    // set `engine-bin` (its entry's, then the "engine" section's) keeps it,
+    // and the command line's `--engine-bin` is the fallback for the models
+    // that set none. Every other option keeps the command line over the file.
+    let file_set_engine_bin = schema::flag_value(model_words, "--engine-bin").is_some();
+    let mut drop_engine_bin = false;
+    for word in &cli.words {
+        if drop_engine_bin {
+            drop_engine_bin = false;
+            continue;
+        }
+        if file_set_engine_bin && (word == "--engine-bin" || word.starts_with("--engine-bin=")) {
+            drop_engine_bin = word == "--engine-bin";
+            continue;
+        }
+        merged.push(word.clone());
+    }
     let mut file_words = engine_words.to_vec();
     let mut cli_words = cli.engine_words.clone();
     // the engine takes its model options as flags; the side that set it speaks

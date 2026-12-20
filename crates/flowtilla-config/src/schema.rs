@@ -23,6 +23,7 @@ pub const CONFIG_VERSION: i64 = 2;
 
 /// A model entry's own options, and what it may also inherit from "engine".
 pub const MODEL_OPTIONS: &[&str] = &[
+    "engine-bin",
     "gpu",
     "gpu-mode",
     "gpu-share",
@@ -55,7 +56,7 @@ pub const MODEL_OPTIONS: &[&str] = &[
 const MIGRATION_TOOL: &str = "tools/migrations/config_v1_to_v2.py";
 
 const ENTRY_OPTIONS: &[&str] = &["model", "alias"];
-const CONFIG_PATHS: &[&str] = &["model", "tokenizer", "image-dir"];
+const CONFIG_PATHS: &[&str] = &["model", "tokenizer", "image-dir", "engine-bin"];
 
 /// A refused config: the Python `ValueError` text, carried verbatim.
 ///
@@ -868,6 +869,19 @@ fn load_model_entry(
         } else {
             entry_engine.push((name, engine_words(key, value)?));
         }
+    }
+    // EU3: `engine-bin` is a model option - the entry's beats the "engine"
+    // section's, as other model options do - and an empty value names the key
+    // and the model it belongs to.
+    let engine_bin_words = entry_model
+        .iter()
+        .find(|(k, _)| k == "engine-bin")
+        .or_else(|| shared_model.iter().find(|(k, _)| k == "engine-bin"))
+        .map(|(_, words)| words);
+    if engine_bin_words.is_some_and(|words| words.get(1).is_some_and(String::is_empty)) {
+        return Err(error(format!(
+            "{where_}.engine-bin: an empty value is not an engine binary (model \"{model}\")"
+        )));
     }
     if !placements.is_empty() {
         let given =
