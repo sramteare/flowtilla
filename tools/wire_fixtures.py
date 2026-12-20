@@ -7,7 +7,7 @@ Basalt, tree basalt-slots-live.
 Usage:
     $BASALT_REF/.venv/bin/python -I tools/wire_fixtures.py
 
-Writes crates/basalt-engine/tests/fixtures/sampling.json:
+Writes prototype/basalt-engine/tests/fixtures/sampling.json:
 
     {"entries": [{"name": <str>, "sampling": {...}, "keys": <str>}, ...]}
 
@@ -24,12 +24,14 @@ import os
 import random
 import sys
 from pathlib import Path
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
-_REF = os.environ.get("BASALT_REF")
-if not _REF:
-    print(f"usage: BASALT_REF=<Basalt checkout> python3 tools/{Path(__file__).name}", file=sys.stderr)
-    sys.exit(2)
-ROOT = Path(_REF)
+ROOT = Path(os.environ["BASALT_REF"])
 sys.path.insert(0, str(ROOT))
 
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
@@ -38,7 +40,7 @@ from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY
 from serve.engine.process import ProcessEngine
 from serve.prompt import REPLY_KEY
 
-OUT = Path(__file__).resolve().parents[1] / "crates/basalt-engine/tests/fixtures/sampling.json"
+OUT = Path(__file__).resolve().parents[1] / "prototype/basalt-engine/tests/fixtures/sampling.json"
 
 # A grammar spec as serve/api/grammar.py:grammar_spec builds it: nested, with spaces inside strings (which the engine
 # key escapes as \u0020, since the line is split at spaces).
@@ -284,11 +286,6 @@ def random_cases(n: int = 60) -> list:
 
 
 def main() -> int:
-    import importlib.util as _pin_importlib
-    _pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
-    _pin_mod = _pin_importlib.module_from_spec(_pin_spec)
-    _pin_spec.loader.exec_module(_pin_mod)
-    _pin_mod.require_pin(__file__)
     explicit_cases, random_cases_list = explicit(), random_cases()
     assert len(explicit_cases) >= 150, f"only {len(explicit_cases)} explicit cases"
     assert len(random_cases_list) >= 60, f"only {len(random_cases_list)} random cases"

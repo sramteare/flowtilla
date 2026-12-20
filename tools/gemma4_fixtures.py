@@ -25,14 +25,14 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
 REFERENCE = "BASALT_REF"
-if not os.environ.get(REFERENCE):
-    sys.exit(
-        f"tools/gemma4_fixtures.py needs the Python reference tree and {REFERENCE} is not set.\n"
-        "Point it at the Basalt v0.10.0 @ a4cfc94f7 checkout (the one with .venv/bin/python) and run\n"
-        f"    {REFERENCE}/.venv/bin/python -I tools/gemma4_fixtures.py"
-    )
 ROOT = Path(os.environ[REFERENCE])
 sys.path.insert(0, str(ROOT))
 
@@ -101,11 +101,6 @@ def dumps(obj):
 
 
 def main():
-    import importlib.util as _pin_importlib
-    _pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
-    _pin_mod = _pin_importlib.module_from_spec(_pin_spec)
-    _pin_spec.loader.exec_module(_pin_mod)
-    _pin_mod.require_pin(__file__)
     ap = argparse.ArgumentParser(
         description="Golden fixtures: the Python reference's parse/render output for Gemma 4.")
     ap.add_argument("--check", action="store_true",

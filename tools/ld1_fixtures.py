@@ -75,14 +75,14 @@ import json
 import os
 import sys
 from pathlib import Path
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
 REFERENCE = "BASALT_REF"
-if not os.environ.get(REFERENCE):
-    sys.exit(
-        f"tools/ld1_fixtures.py needs the Python reference tree and {REFERENCE} is not set.\n"
-        "Point it at the basalt @ 0db0a4faa checkout (the one with .venv/bin/python) and run\n"
-        f"    {REFERENCE}/.venv/bin/python -I tools/ld1_fixtures.py"
-    )
 ROOT = Path(os.environ[REFERENCE])
 sys.path.insert(0, str(ROOT))
 
@@ -1771,11 +1771,6 @@ def corpus():
 
 
 def main():
-    import importlib.util as _pin_importlib
-    _pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
-    _pin_mod = _pin_importlib.module_from_spec(_pin_spec)
-    _pin_spec.loader.exec_module(_pin_mod)
-    _pin_mod.require_pin(__file__)
     cases = corpus()
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(

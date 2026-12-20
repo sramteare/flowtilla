@@ -125,14 +125,14 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest import mock
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
 REFERENCE = "BASALT_REF"
-if not os.environ.get(REFERENCE):
-    sys.exit(
-        f"tools/pricing_fixtures.py needs the Python reference tree and {REFERENCE} is not set.\n"
-        "Point it at the basalt @ 0db0a4faa checkout (the one with .venv/bin/python) and run\n"
-        f"    {REFERENCE}/.venv/bin/python -I tools/pricing_fixtures.py"
-    )
 ROOT = Path(os.environ[REFERENCE])
 if not ROOT.is_dir():
     sys.exit(f"{REFERENCE}={ROOT} is not a directory: it must name the Python reference tree")
@@ -522,11 +522,6 @@ def summarize(doc):
 
 
 def main() -> int:
-    import importlib.util as _pin_importlib
-    _pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
-    _pin_mod = _pin_importlib.module_from_spec(_pin_spec)
-    _pin_spec.loader.exec_module(_pin_mod)
-    _pin_mod.require_pin(__file__)
     ap = argparse.ArgumentParser(description="Golden fixtures for the pricing control routes (TM10b-2b-2 round G).")
     ap.add_argument("--check", action="store_true",
                     help="compare the file on disk against a fresh generation, write nothing")

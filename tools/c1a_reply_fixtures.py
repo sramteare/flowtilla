@@ -39,15 +39,15 @@ import runpy
 import subprocess
 import sys
 from pathlib import Path
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
 REPO = Path(__file__).resolve().parents[1]
 REFERENCE = "BASALT_REF"
-if not os.environ.get(REFERENCE):
-    sys.exit(
-        f"tools/c1a_reply_fixtures.py needs the Python reference tree and {REFERENCE} is not set.\n"
-        "Point it at the basalt @ 0db0a4faa checkout (the one with .venv/bin/python) and run\n"
-        f"    {REFERENCE}/.venv/bin/python -I tools/c1a_reply_fixtures.py"
-    )
 
 REL_SCRIPT = "tools/c1a_reply_fixtures.py"
 COMMAND = "$BASALT_REF/.venv/bin/python -I tools/c1a_reply_fixtures.py [--check]"
@@ -141,11 +141,6 @@ def report(text):
 
 
 def main():
-    import importlib.util as _pin_importlib
-    _pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
-    _pin_mod = _pin_importlib.module_from_spec(_pin_spec)
-    _pin_spec.loader.exec_module(_pin_mod)
-    _pin_mod.require_pin(__file__)
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()

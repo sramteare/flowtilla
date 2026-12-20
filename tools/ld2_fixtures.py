@@ -41,12 +41,13 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
-if "BASALT_REF" not in os.environ:
-    sys.exit(
-        "BASALT_REF is not set: this generator reads the Python reference tree from it.\n"
-        "  BASALT_REF=/path/to/basalt $BASALT_REF/.venv/bin/python -I tools/ld2_fixtures.py"
-    )
 ROOT = Path(os.environ["BASALT_REF"])
 sys.path.insert(0, str(ROOT))
 
@@ -289,11 +290,6 @@ def error_frames() -> list:
 
 
 def main() -> int:
-    import importlib.util as _pin_importlib
-    _pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
-    _pin_mod = _pin_importlib.module_from_spec(_pin_spec)
-    _pin_spec.loader.exec_module(_pin_mod)
-    _pin_mod.require_pin(__file__)
     cases = [run_case(*case) for case in CASES]
     names = [case["name"] for case in cases]
     assert len(set(names)) == len(names), f"two cases share a name: {names}"

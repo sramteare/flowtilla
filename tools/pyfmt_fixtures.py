@@ -11,6 +11,14 @@ import json
 import math
 import random
 import struct
+import sys
+from pathlib import Path
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
 INF = math.inf
 NAN = math.nan
@@ -65,12 +73,6 @@ def random_bits(rng, count):
 
 
 def main():
-    import importlib.util as _pin_importlib
-    from pathlib import Path
-    _pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
-    _pin_mod = _pin_importlib.module_from_spec(_pin_spec)
-    _pin_spec.loader.exec_module(_pin_mod)
-    _pin_mod.require_pin(__file__)
     rng = random.Random(1234)
     rows = [row(x) for x in hand_picked()]
     rows += [row(x) for x in random_mantissas(rng, 400)]

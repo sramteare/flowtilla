@@ -5,10 +5,15 @@ Python. The one reference-pin file for all of them is
 [`../basalt-ref.toml`](../basalt-ref.toml): `[refs]` names a Basalt
 checkout by full commit, and each `[goldens.<script stem>]` entry names
 the ref it needs, the files it writes, any extra arguments, and its
-family. `pin.py` is called first thing in each generator's `main()` and
-refuses (exit 2) when `$BASALT_REF` is not at the pinned commit, unless
-`FLOWTILLA_ALLOW_REF_MISMATCH=1` (warning instead, for delta runs at a
-new ref). `ref = "none"` generators need no checkout.
+family. Each generator loads `pin.py` and calls `require_pin(__file__)`
+at module top level, immediately after its stdlib imports and before any
+`$BASALT_REF` check, `sys.path` change, `serve` import or load of another
+generator, so a generator loaded by another (e.g. `le4_fixtures` from
+`c1a_reply_fixtures`, `ld1`/`ld3` from `ld8_fixtures`) is pinned on load
+too. It refuses (exit 2) when `$BASALT_REF` is unset, is not the checkout
+root, or is not at the pinned commit. Override for delta runs at a new
+ref with `FLOWTILLA_ALLOW_REF_MISMATCH=1` (warning instead of exit 2).
+`ref = "none"` generators need no checkout.
 
 ## Regenerate / check
 
