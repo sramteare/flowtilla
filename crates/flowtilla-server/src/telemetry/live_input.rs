@@ -2671,7 +2671,6 @@ mod tests {
     };
     use flowtilla_engine::capabilities::Capabilities;
     use flowtilla_engine::fake::FakeBackend;
-    use flowtilla_engine::generate::{GenRequest, GenStream, Lease};
     use flowtilla_engine::outcome::EngineResult;
     use flowtilla_router::api::{Config, Hooks, ReplicaBackend, Setup};
 
@@ -2694,41 +2693,22 @@ mod tests {
         }
     }
 
+    // Only the required `Backend` methods are forwarded; `generate` and
+    // `vram` keep the trait defaults, which this test never exercises. The
+    // methods are listed sync-first, then the one custom `engine_view`,
+    // then the lifecycle in reverse trait order.
     impl Backend for CounterBackend {
-        fn start(
-            &self,
-            spec: &LaunchSpec,
-            generation: Generation,
-            on_spawn: SpawnReport,
-        ) -> impl Future<Output = EngineResult<Ready>> + Send {
-            self.inner.start(spec, generation, on_spawn)
+        fn capabilities(&self) -> Capabilities {
+            self.inner.capabilities()
         }
-        fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
-            self.inner.unload()
+        fn weights_bytes(&self) -> Option<u64> {
+            self.inner.weights_bytes()
         }
-        fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
-            self.inner.park(fits)
+        fn death_note(&self) -> Option<String> {
+            self.inner.death_note()
         }
-        fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
-            self.inner.wake(free_mib)
-        }
-        fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
-            self.inner.evict()
-        }
-        fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
-            self.inner.sleep(fits)
-        }
-        fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
-            self.inner.wake_from_sleep()
-        }
-        fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
-            self.inner.vram(reserve_mib)
-        }
-        fn exited(&self) -> impl Future<Output = Exit> + Send {
-            self.inner.exited()
-        }
-        fn generate(&self, lease: Lease, request: GenRequest) -> impl Future<Output = EngineResult<GenStream>> + Send {
-            self.inner.generate(lease, request)
+        fn launch_fingerprint(&self) -> String {
+            self.inner.launch_fingerprint()
         }
         fn engine_view(&self) -> impl Future<Output = EngineResult<EngineView>> + Send {
             let counters = self.counters;
@@ -2739,17 +2719,34 @@ mod tests {
                 })
             }
         }
-        fn capabilities(&self) -> Capabilities {
-            self.inner.capabilities()
+        fn exited(&self) -> impl Future<Output = Exit> + Send {
+            self.inner.exited()
         }
-        fn death_note(&self) -> Option<String> {
-            self.inner.death_note()
+        fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.wake_from_sleep()
         }
-        fn weights_bytes(&self) -> Option<u64> {
-            self.inner.weights_bytes()
+        fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+            self.inner.sleep(fits)
         }
-        fn launch_fingerprint(&self) -> String {
-            self.inner.launch_fingerprint()
+        fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.evict()
+        }
+        fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.wake(free_mib)
+        }
+        fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+            self.inner.park(fits)
+        }
+        fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.unload()
+        }
+        fn start(
+            &self,
+            spec: &LaunchSpec,
+            generation: Generation,
+            on_spawn: SpawnReport,
+        ) -> impl Future<Output = EngineResult<Ready>> + Send {
+            self.inner.start(spec, generation, on_spawn)
         }
     }
 
