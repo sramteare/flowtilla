@@ -200,7 +200,7 @@ impl BatchCore {
                 self.after_admit_ctl(cont, no_token_yet, now, board, out);
             }
             // P1159-1161: `raise request_err(...)` out of the read.
-            Some(CtlEnd::Err(err)) => self.ctl_err_end(err, now, board, out),
+            Some(CtlEnd::Err(err)) => self.ctl_err_end(&err, now, board, out),
             // P1092-1094: the silence allowance ran out: the engine is doomed.
             Some(CtlEnd::Silent) => {
                 out.push(Output::KillEngine {

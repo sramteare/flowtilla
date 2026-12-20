@@ -346,6 +346,7 @@ pub(super) fn start_error(route: Route, error: &EngineError) -> StartError {
             kind: cell.kind.unwrap_or("server_error").to_string(),
             message: error.to_string(),
             cause,
+            overflow: super::turn::OverflowCounts::of(error).map(Box::new),
         }),
     }
 }
@@ -480,6 +481,7 @@ pub(super) fn assert_refusal_heads(format: &dyn super::turn::Format) {
             kind: "server_error".to_owned(),
             message: "refused".to_owned(),
             cause: cause.clone(),
+            overflow: None,
         };
         assert_eq!((status, retry), format.refusal_head(&error), "{cause:?}");
     }
@@ -497,6 +499,7 @@ pub(super) fn assert_died_words(make: &dyn Fn(Stopping) -> Box<dyn super::turn::
         kind: "server_error".to_owned(),
         message: format!("exit status 1{RESTART_HINT}"),
         cause: Cause::Engine(EngineCause::Died),
+        overflow: None,
     };
     for (stopping, hinted) in [(false, true), (true, false)] {
         let format = make(std::sync::Arc::new(move || stopping));
@@ -533,6 +536,7 @@ pub(super) fn assert_non_death_keeps_its_hint(make: &dyn Fn(Stopping) -> Box<dyn
         kind: "server_error".to_owned(),
         message: format!("the engine was not ready{RESTART_HINT}"),
         cause: Cause::Engine(EngineCause::Failed),
+        overflow: None,
     };
     let format = make(std::sync::Arc::new(|| true));
     let before = format.error_body_cause(error.status, &error.kind, &error.message, &error.cause);

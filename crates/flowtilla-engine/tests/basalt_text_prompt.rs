@@ -318,9 +318,8 @@ const OVERFLOW_ERR: &str = "context_overflow prompt=100 max_new=200 context=256:
 const NO_ROOM_ERR: &str = "context_no_room prompt=5200 context=4096: the prompt cannot fit";
 
 /// A coded `context_overflow` PROMPT ERR on a Text spec: the server's `overflow_error` text,
-/// with `n` set from the engine's fields; the classification still reads the stripped message
-/// ("the prompt does not fit" is not a `REQUEST_ERRS` prefix, so this is an engine error -
-/// `request_err`'s own choice, P205-209).
+/// with `n` set from the engine's fields; the coded fields make it `request_err`'s
+/// `ContextOverflow` (`process_lines.py` 162-163) whatever the message says.
 #[test]
 fn batch_prompt_err_overflow_is_explained_on_text_only() {
     let mut board = SlotBoard::new(1);
@@ -333,7 +332,10 @@ fn batch_prompt_err_overflow_is_explained_on_text_only() {
     );
     assert_eq!(
         out,
-        vec![Output::End(End::Error(SessionError::Engine {
+        vec![Output::End(End::Error(SessionError::ContextOverflow {
+            prompt: 100,
+            context: 256,
+            max_new: Some(200),
             message: overflow_error_text(100, 200, 256),
             raw: OVERFLOW_ERR.to_string(),
         }))],
@@ -352,7 +354,10 @@ fn batch_prompt_err_overflow_is_explained_on_text_only() {
     );
     assert_eq!(
         out,
-        vec![Output::End(End::Error(SessionError::Engine {
+        vec![Output::End(End::Error(SessionError::ContextOverflow {
+            prompt: 100,
+            context: 256,
+            max_new: Some(200),
             message: "the prompt does not fit".to_string(),
             raw: OVERFLOW_ERR.to_string(),
         }))],
@@ -372,7 +377,10 @@ fn batch_prompt_err_overflow_is_explained_on_text_only() {
     );
     assert_eq!(
         out,
-        vec![Output::End(End::Error(SessionError::Engine {
+        vec![Output::End(End::Error(SessionError::ContextOverflow {
+            prompt: 100,
+            context: 256,
+            max_new: Some(200),
             message: "the prompt does not fit".to_string(),
             raw: err.to_string(),
         }))],
@@ -394,7 +402,10 @@ fn batch_prompt_err_no_room_is_explained_on_text_only() {
     );
     assert_eq!(
         out,
-        vec![Output::End(End::Error(SessionError::Engine {
+        vec![Output::End(End::Error(SessionError::ContextOverflow {
+            prompt: 5200,
+            context: 4096,
+            max_new: None,
             message: room_error_text(5200, 4096),
             raw: NO_ROOM_ERR.to_string(),
         }))],
@@ -411,7 +422,10 @@ fn batch_prompt_err_no_room_is_explained_on_text_only() {
     );
     assert_eq!(
         out,
-        vec![Output::End(End::Error(SessionError::Engine {
+        vec![Output::End(End::Error(SessionError::ContextOverflow {
+            prompt: 5200,
+            context: 4096,
+            max_new: None,
             message: "the prompt cannot fit".to_string(),
             raw: NO_ROOM_ERR.to_string(),
         }))],
@@ -430,7 +444,7 @@ fn solo_text_facts() -> EngineFacts {
 }
 
 /// A coded `ERR` on a GENT (Text) run: the server's words, the raw text kept; on an ids run
-/// the engine's own message.  The `REQUEST_ERRS` classification is `err.request` either way.
+/// the engine's own message.  Either way it is `request_err`'s `ContextOverflow`.
 #[test]
 fn solo_err_overflow_is_explained_on_text_only() {
     let mut board = SlotBoard::default();
@@ -447,7 +461,10 @@ fn solo_err_overflow_is_explained_on_text_only() {
     );
     assert_eq!(
         out,
-        vec![Output::End(End::Error(SessionError::Engine {
+        vec![Output::End(End::Error(SessionError::ContextOverflow {
+            prompt: 100,
+            context: 256,
+            max_new: Some(200),
             message: overflow_error_text(100, 200, 256),
             raw: OVERFLOW_ERR.to_string(),
         }))],
@@ -465,7 +482,10 @@ fn solo_err_overflow_is_explained_on_text_only() {
     );
     assert_eq!(
         out,
-        vec![Output::End(End::Error(SessionError::Engine {
+        vec![Output::End(End::Error(SessionError::ContextOverflow {
+            prompt: 100,
+            context: 256,
+            max_new: Some(200),
             message: "the prompt does not fit".to_string(),
             raw: OVERFLOW_ERR.to_string(),
         }))],
@@ -486,7 +506,10 @@ fn solo_err_no_room_is_explained_on_text_only() {
     );
     assert_eq!(
         out,
-        vec![Output::End(End::Error(SessionError::Engine {
+        vec![Output::End(End::Error(SessionError::ContextOverflow {
+            prompt: 5200,
+            context: 4096,
+            max_new: None,
             message: room_error_text(5200, 4096),
             raw: NO_ROOM_ERR.to_string(),
         }))],
@@ -502,7 +525,10 @@ fn solo_err_no_room_is_explained_on_text_only() {
     );
     assert_eq!(
         out,
-        vec![Output::End(End::Error(SessionError::Engine {
+        vec![Output::End(End::Error(SessionError::ContextOverflow {
+            prompt: 5200,
+            context: 4096,
+            max_new: None,
             message: "the prompt cannot fit".to_string(),
             raw: NO_ROOM_ERR.to_string(),
         }))],
@@ -627,7 +653,10 @@ fn batch_rehold_prompt_err_overflow_is_explained_on_text_only() {
         out,
         vec![
             Output::Send(Command::PFree { handle: 1 }),
-            Output::End(End::Error(SessionError::Request {
+            Output::End(End::Error(SessionError::ContextOverflow {
+                prompt: 100,
+                context: 256,
+                max_new: Some(200),
                 message: overflow_error_text(100, 200, 256),
                 raw: REHOLD_ERR.to_string(),
             })),
@@ -659,7 +688,10 @@ fn batch_rehold_prompt_err_on_ids_keeps_the_engine_message() {
         out,
         vec![
             Output::Send(Command::PFree { handle: 1 }),
-            Output::End(End::Error(SessionError::Request {
+            Output::End(End::Error(SessionError::ContextOverflow {
+                prompt: 100,
+                context: 256,
+                max_new: Some(200),
                 message: "prompt (100 tokens) does not fit the context".to_string(),
                 raw: REHOLD_ERR.to_string(),
             })),

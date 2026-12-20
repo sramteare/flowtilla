@@ -61,6 +61,24 @@
    "shown": "the prompt cannot fit"
   },
   {
+   "err": "context_kv_room prompt=700000: prompt (700000 tokens) exceeds the context the KV pool has room for",
+   "n_after": 700000,
+   "name": "kv_room_with_prompt",
+   "shown": "request exceeds the context window: prompt (700000 tokens) exceeds the context the KV pool has room for; requests are never truncated"
+  },
+  {
+   "err": "context_kv_room slot=2 prompt=700000: prompt (700000 tokens) exceeds the context the KV pool has room for",
+   "n_after": 700000,
+   "name": "kv_room_with_slot",
+   "shown": "request exceeds the context window: prompt (700000 tokens) exceeds the context the KV pool has room for; requests are never truncated"
+  },
+  {
+   "err": "context_kv_room slot=2: prompt (700000 tokens) exceeds the context",
+   "n_after": null,
+   "name": "kv_room_missing_prompt",
+   "shown": "prompt (700000 tokens) exceeds the context"
+  },
+  {
    "err": "the sampler exploded",
    "n_after": null,
    "name": "plain_message",
@@ -74,7 +92,7 @@
   }
  ],
  "header": {
-  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
   "command": "$BASALT_REF/.venv/bin/python -I tools/text_prompt_fixtures.py [--check]",
   "generated_by": "tools/text_prompt_fixtures.py"
  },

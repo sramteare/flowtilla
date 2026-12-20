@@ -402,7 +402,12 @@ impl Format for MessagesFormat {
     /// with the restart hint (876-877 over `_died` 449-451).
     fn collected_error(&self, error: &Error) -> (StatusCode, String) {
         let cell = error_map::cell(Route::Messages, Phase::Collected, &error.cause);
-        let text = error_map::words(&cell, &error.message, &error.cause, (self.stopping)());
+        // Python's `ContextOverflow` arm of handler.py 835-836: the
+        // anthropic wording over its counts, not `str(e)`.
+        let text = match &error.overflow {
+            Some(counts) => super::turn::anthropic_text(**counts, &error.message),
+            None => error_map::words(&cell, &error.message, &error.cause, (self.stopping)()),
+        };
         (cell.status, err_body(cell.kind.unwrap_or("server_error"), &text))
     }
 
@@ -541,7 +546,12 @@ impl super::turn::AnswerWriter for MessagesAnswer {
     fn failed(&mut self, error: &super::turn::Error) -> Vec<String> {
         let phase = error_map::frame_phase(self.opened, &error.cause);
         let cell = error_map::cell(Route::Messages, phase, &error.cause);
-        let text = error_map::words(&cell, &error.message, &error.cause, (self.stopping)());
+        // Python's streamed `ContextOverflow` arm (handler_chat.py 310): the
+        // anthropic wording over its counts, not `str(e)`.
+        let text = match &error.overflow {
+            Some(counts) => super::turn::anthropic_text(**counts, &error.message),
+            None => error_map::words(&cell, &error.message, &error.cause, (self.stopping)()),
+        };
         let frame = match cell.shape {
             Shape::Frame(FrameKind::AnthropicApi) => Frame {
                 event: "error",

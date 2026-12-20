@@ -213,6 +213,7 @@ async fn an_engine_that_dies_before_ready_names_its_failure() {
         | EngineError::Busy
         | EngineError::Asleep
         | EngineError::TimedOut { .. }
+        | EngineError::ContextOverflow { .. }
         | EngineError::Failed { .. }) => panic!("the failure is a Start, not {other:?}"),
     }
     let spawned = seen.try_recv().expect("the pid existed before the ERR came");
@@ -242,6 +243,7 @@ async fn a_ready_that_never_comes_times_out_and_ends_the_child() {
         | EngineError::Unsupported(_)
         | EngineError::Busy
         | EngineError::Asleep
+        | EngineError::ContextOverflow { .. }
         | EngineError::Failed { .. }) => panic!("a ready deadline is a TimedOut, not {other:?}"),
     }
     let spawned = seen.try_recv().expect("the pid existed while the deadline waited");

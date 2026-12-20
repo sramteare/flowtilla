@@ -727,6 +727,7 @@ mod restart_hint_tests {
             kind: "invalid_request_error".to_string(),
             message: "prompt: a string or a list of one string".to_string(),
             cause: Cause::Engine(EngineCause::Failed),
+            overflow: None,
         };
         let while_running = before_and_after(&chat(running()), &error);
         let while_stopping = before_and_after(&chat(flipped(true)), &error);

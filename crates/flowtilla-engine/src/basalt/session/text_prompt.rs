@@ -61,15 +61,41 @@ pub fn settle(n: i64, max_new: i64, ctx: i64, clip: bool) -> Result<i64, String>
     }
 }
 
-/// `PromptText.explain` (basalt @ 0db0a4faa, serve/prompt.py 118-128): the engine's ERR text
+/// `ContextOverflow.anthropic_text` (basalt @ v0.10.0, serve/prompt.py 24-29):
+/// the Messages route's wording of a context refusal - `text` is the
+/// exception's own text, `max_new` `None` for a `context_no_room`.
+#[must_use]
+pub fn anthropic_text(prompt: i64, context: i64, max_new: Option<i64>, text: &str) -> String {
+    let maximum = context - CTX_SLACK - 1;
+    if max_new.is_none() || prompt > maximum {
+        format!("prompt is too long: {prompt} tokens > {maximum} maximum; {text}")
+    } else {
+        format!(
+            "input length and `max_tokens` exceed context limit: {prompt} + {} > {}; {text}",
+            max_new.unwrap_or(0),
+            context - CTX_SLACK
+        )
+    }
+}
+
+/// `kv_room_error` (basalt @ v0.10.0, serve/prompt.py 54-56): the KV pool's
+/// refusal worded as a prompt over the context - `message` is the engine's.
+#[must_use]
+pub fn kv_room_error_text(message: &str) -> String {
+    format!("request exceeds the context window: {message}; requests are never truncated")
+}
+
+/// `PromptText.explain` (basalt @ v0.10.0, serve/prompt.py 151-164): the engine's ERR text
 /// in the server's words.  A `context_overflow` with the `prompt`, `max_new` and `context`
-/// fields and no `slot` field becomes [`overflow_error_text`] over those fields, and a
-/// `context_no_room` with `prompt` and `context` becomes [`room_error_text`]; each also sets
-/// the prompt count, returned beside the shown text.  `None` is Python's last line - the
-/// error is shown as the engine worded it, and the message is `split_err(raw).2`.
+/// fields and no `slot` field becomes [`overflow_error_text`] over those fields, a
+/// `context_no_room` with `prompt` and `context` becomes [`room_error_text`], and a
+/// `context_kv_room` with a `prompt` field becomes [`kv_room_error_text`] over the engine's
+/// message; each also sets the prompt count, returned beside the shown text.  `None` is
+/// Python's last line - the error is shown as the engine worded it, and the message is
+/// `split_err(raw).2`.
 #[must_use]
 pub fn explain(raw: &str) -> Option<(String, i64)> {
-    let (code, fields, _message) = split_err(raw);
+    let (code, fields, message) = split_err(raw);
     match code.as_deref() {
         Some("context_overflow")
             if !fields.iter().any(|(k, _)| k == "slot") && has_all(&fields, &["prompt", "max_new", "context"]) =>
@@ -84,6 +110,10 @@ pub fn explain(raw: &str) -> Option<(String, i64)> {
         Some("context_no_room") if has_all(&fields, &["prompt", "context"]) => {
             let (prompt, context) = (field(&fields, "prompt")?, field(&fields, "context")?);
             Some((room_error_text(prompt, context), prompt))
+        }
+        Some("context_kv_room") if has_all(&fields, &["prompt"]) => {
+            let prompt = field(&fields, "prompt")?;
+            Some((kv_room_error_text(&message), prompt))
         }
         _ => None,
     }

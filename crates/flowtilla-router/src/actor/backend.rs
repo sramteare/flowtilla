@@ -424,6 +424,13 @@ pub(crate) fn map_engine_error(error: EngineError) -> Result<OpResult, Outcome> 
             message,
             engine_refused: true,
         }),
+        // A context refusal is a live engine's answer to *this* request,
+        // never a death or a start failure; control ops never produce it,
+        // and the alive-refusal arm keeps it off the death path if one does.
+        EngineError::ContextOverflow { message, .. } => Err(Outcome::GpuBusy {
+            message,
+            engine_refused: true,
+        }),
     }
 }
 

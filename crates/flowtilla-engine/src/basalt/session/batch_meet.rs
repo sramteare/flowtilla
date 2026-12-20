@@ -76,7 +76,7 @@ impl BatchCore {
         match end {
             None => {}
             Some(DrainEnd::Line(line)) => self.on_meet_reply(line, snap_epoch, now, board, out),
-            Some(DrainEnd::Err(err)) => self.ctl_err_end(err, now, board, out), // `_meet` raises request_err (P1927-1928)
+            Some(DrainEnd::Err(err)) => self.ctl_err_end(&err, now, board, out), // `_meet` raises request_err (P1927-1928)
             Some(DrainEnd::Silent) => {
                 out.push(Output::KillEngine {
                     reason: LOST_STEP.to_string(),

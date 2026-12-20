@@ -360,7 +360,17 @@ fn a_coded_prompt_err_is_split_like_request_err() {
     let text = "context_overflow prompt=5 max_new=9 context=8: prompt (5 tokens) will not fit";
     ctl_line_prompt(&mut core, &mut board, 1.1, &format!("PROMPT ERR {text}"), &mut log);
     match &log.ends[..] {
-        [End::Error(SessionError::Request { message, raw })] => {
+        // v0.10.0 `request_err`: a coded `context_overflow` with its fields
+        // is a `ContextOverflow` (process_lines.py 162-163), message the
+        // stripped text.
+        [End::Error(SessionError::ContextOverflow {
+            prompt,
+            context,
+            max_new,
+            message,
+            raw,
+        })] => {
+            assert_eq!((*prompt, *context, *max_new), (5, 8, Some(9)));
             assert!(
                 message.starts_with("prompt ("),
                 "the code is stripped (P205-210): {message}"
