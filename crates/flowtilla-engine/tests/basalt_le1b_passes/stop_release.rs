@@ -6,12 +6,20 @@
 //! Done's figures are the `BDONE`'s, and the next pass takes whatever `pick_slot` gives (the
 //! old slot is free again by then, process.py 1584-1640).
 
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use crate::helpers::{collect_all, Ended, Served};
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, PassWords, SinkEnd, SinkFacts, SinkMaker, TokenSink};
 use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest};
+
+/// A solo engine (no `--max-running`: no batch slots, so the pass runs on
+/// the `SoloCore`, as `stop_bound.rs`'s `SOLO_LATE3`) with the `--late-done`
+/// hold: the first solo `DONE` with finish word `cancel` (the soft STOP's
+/// DONE) is held 3 s, marking `LATEDONE` in the `--log` file
+/// (`fake_ext.py:181-186`), so a cancel raised once the soft `STOP` is on
+/// stdin is guaranteed to land before that `DONE`.
+const LATE_DONE3: &[&str] = &["--late-done", "3"];
 
 /// The fake words: two slots, `continuous=1` (slot streams), and the first slot's `BDONE` held
 /// 3 s - over the 2.0 s `BDONE_WAIT_S`, so a release that took the WAIT path is told from one
@@ -208,6 +216,87 @@ impl TokenSink for SoftWrap {
     }
 }
 
+/// Like `SoftWrap`, but a `Cancel` engine finish ends the reply (the way the
+/// real Shaper's `end_of_pass` reads `Cancel` as a client cancel): `next_pass`
+/// returns `None` on `Cancel` and otherwise runs one more pass (cap 3). Every
+/// engine value `next_pass` saw is recorded in the shared `seen`, so a test can
+/// pin that a delivered soft stop never presented it with `Cancel`.
+pub(super) struct SoftCancelWrap {
+    body: ByteSink,
+    ids: Vec<u32>,
+    first_len: u32,
+    pushed: usize,
+    soft_armed: bool,
+    asked: u32,
+    seen: mpsc::Sender<FinishReason>,
+}
+
+impl SoftCancelWrap {
+    fn new(facts: &SinkFacts, seen: mpsc::Sender<FinishReason>) -> Self {
+        let ids = facts.prompt_ids.as_ref().map_or_else(Vec::new, |ids| ids.to_vec());
+        Self {
+            body: ByteSink::new(),
+            first_len: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+            ids,
+            pushed: 0,
+            soft_armed: true,
+            asked: 0,
+            seen,
+        }
+    }
+}
+
+impl TokenSink for SoftCancelWrap {
+    fn push(
+        &mut self,
+        id: u32,
+        logprobs: Option<flowtilla_engine::basalt::wire::Logprobs>,
+    ) -> flowtilla_engine::generate::Delta {
+        self.pushed += 1;
+        self.ids.push(id);
+        self.body.push(id, logprobs)
+    }
+
+    fn wants_stop_soon(&self) -> bool {
+        self.soft_armed && self.pushed >= 3
+    }
+
+    fn first_pass(&mut self) -> Option<PassWords> {
+        Some(PassWords {
+            prompt: None,
+            cap: 8,
+            ban_ids: Vec::new(),
+            reply_at: Some(self.first_len),
+            grammar_at: None,
+        })
+    }
+
+    fn next_pass(&mut self, engine: FinishReason) -> Option<PassWords> {
+        let _ = self.seen.send(engine);
+        if engine == FinishReason::Cancel {
+            return None;
+        }
+        self.asked += 1;
+        if self.asked > 1 {
+            return None;
+        }
+        self.soft_armed = false;
+        let mut prompt = self.ids.clone();
+        prompt.extend_from_slice(&[9, 9]);
+        Some(PassWords {
+            prompt: Some(prompt),
+            cap: 3,
+            ban_ids: Vec::new(),
+            reply_at: Some(self.first_len),
+            grammar_at: None,
+        })
+    }
+
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd {
+        self.body.finish(engine)
+    }
+}
+
 /// P4.10: a sink's soft ask delivers exactly one BSTOP on a batch slot, the
 /// tokens the engine still writes reach the stream (a Cancel delivery would
 /// swallow them), the pass ends on the BDONE, and the next pass runs to Length.
@@ -257,6 +346,132 @@ async fn a_soft_stop_on_a_solo_run_writes_one_stop() {
         "the next pass ran to its cap: {ended:?}"
     );
     assert_eq!(engine.runs().len(), 2, "two runs (pass 1 and the next pass): {ended:?}");
+    engine.unload().await;
+}
+
+/// P4.10 soft stop on a batch slot: the soft-stopped pass's `BDONE` says
+/// `cancel`, but the soft stop was delivered and nobody cancelled, so the
+/// sink must see a drained pass (not `Cancel`), run the next pass, and the
+/// reply ends `Length` - not the 503-style `Cancel` ending.
+#[tokio::test]
+async fn a_soft_stop_batch_pass_keeps_the_next_pass_after_a_cancel_bdone() {
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let maker: SinkMaker =
+        Arc::new(move |_request: &GenRequest, facts: &SinkFacts| Box::new(SoftCancelWrap::new(facts, seen_tx.clone())));
+    let engine = Served::tee("soft-cancel-bstop", maker, LATE3_HOLD);
+    let _guard = engine.start(1).await;
+    let mut stream = engine
+        .generate_session(vec![97, 98, 99], 8, 1, "conv-soft-cancel")
+        .await;
+    let ended = collect_all(&mut stream).await;
+    assert_eq!(engine.stdin_count("BSTOP"), 1, "ONE BSTOP on stdin: {ended:?}");
+    assert_eq!(
+        ended.finish,
+        FinishReason::Length,
+        "pass 2 runs to its cap, not a cancel"
+    );
+    assert_eq!(engine.runs().len(), 2, "two passes: {ended:?}");
+    let mut seen = Vec::new();
+    while let Ok(value) = seen_rx.try_recv() {
+        seen.push(value);
+    }
+    assert_eq!(seen.len(), 2, "both pass ends reached next_pass: {seen:?}");
+    assert!(
+        !seen.contains(&FinishReason::Cancel),
+        "the sink saw no Cancel for a delivered soft stop: {seen:?}"
+    );
+    engine.unload().await;
+}
+
+/// P4.10 soft stop on a solo run: the soft-stopped run's `DONE` says
+/// `cancel`, but the soft stop was delivered and nobody cancelled, so the
+/// sink must see a drained pass (not `Cancel`), run the next pass, and the
+/// reply ends `Length`.
+#[tokio::test]
+async fn a_soft_stop_solo_pass_keeps_the_next_pass_after_a_cancel_done() {
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let maker: SinkMaker =
+        Arc::new(move |_request: &GenRequest, facts: &SinkFacts| Box::new(SoftCancelWrap::new(facts, seen_tx.clone())));
+    let engine = Served::tee("soft-cancel-solo", maker, &["--max-running", "2"]);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    let ended: Ended = collect_all(&mut stream).await;
+    assert_eq!(engine.stop_count(), 1, "ONE STOP on stdin: {ended:?}");
+    assert_eq!(
+        ended.finish,
+        FinishReason::Length,
+        "the next pass ran to its cap: {ended:?}"
+    );
+    assert_eq!(engine.runs().len(), 2, "two runs (pass 1 and the next pass): {ended:?}");
+    let mut seen = Vec::new();
+    while let Ok(value) = seen_rx.try_recv() {
+        seen.push(value);
+    }
+    assert_eq!(seen.len(), 2, "both pass ends reached next_pass: {seen:?}");
+    assert!(
+        !seen.contains(&FinishReason::Cancel),
+        "the sink saw no Cancel for a delivered soft stop: {seen:?}"
+    );
+    engine.unload().await;
+}
+
+/// A real client cancel after a soft stop's `STOP` was already written still
+/// ends `Cancel`: the fix that reads a delivered soft stop's `cancel` word as
+/// a drained pass must not hide a cancel the client actually raised. Merged
+/// from `a_client_cancel_with_a_soft_stop_still_ends_cancel` and
+/// `a_client_cancel_with_a_soft_stop_delivers_only_the_cancel`, which after
+/// the `--late-done` hold pin the same order: wait until the soft `STOP` is
+/// on stdin, then cancel before the held `DONE` can arrive, so both pin
+/// finish `Cancel`, the sink seeing `Cancel`, one run, and exactly two
+/// `STOP`s (see below).
+#[tokio::test]
+async fn a_client_cancel_after_the_soft_stop_was_written_ends_cancel() {
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let maker: SinkMaker =
+        Arc::new(move |_request: &GenRequest, facts: &SinkFacts| Box::new(SoftCancelWrap::new(facts, seen_tx.clone())));
+    let engine = Served::tee("cancel-after-soft-stop", maker, LATE_DONE3);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    // Deterministic: the soft `STOP` is on stdin (the sink's `wants_stop_soon`
+    // arms on its 3rd push), and the `--late-done` hold keeps the soft
+    // STOP's `DONE` `cancel` back for 3 s, so this cancel lands before it.
+    assert!(
+        wait_for_stop_count(&engine, 1).await,
+        "the soft STOP reached stdin: {}",
+        engine.stop_count()
+    );
+    stream.state().cancel();
+    let ended = collect_all(&mut stream).await;
+    assert!(
+        engine.log_has("LATEDONE"),
+        "the soft STOP's DONE was held, so the cancel landed before it: {ended:?}"
+    );
+    assert_eq!(
+        ended.finish,
+        FinishReason::Cancel,
+        "the client's cancel ends it, soft stop or not: {ended:?}"
+    );
+    let mut seen = Vec::new();
+    while let Ok(value) = seen_rx.try_recv() {
+        seen.push(value);
+    }
+    assert!(
+        seen.contains(&FinishReason::Cancel),
+        "the sink saw the cancel as a cancel, not as a drained pass: {seen:?}"
+    );
+    assert_eq!(engine.runs().len(), 1, "no next pass after a client cancel: {ended:?}");
+    // Exactly TWO `STOP`s: the soft stop's `STOP` (`solo.rs:198-203`,
+    // `I::StopSoon` with `Soft::NotSent`) and the drain's `STOP`
+    // (`solo.rs:191-196` `I::Cancel` -> `enter_drain`, `solo.rs:320-323`).
+    // `enter_drain` sends a `STOP` whenever `can_stop` regardless of
+    // `Soft::Sent`, and `I::StopSoon` is ignored once `Draining`
+    // (`solo.rs:315`), so no `StopSoon` is delivered alongside or after the
+    // cancel - a third `STOP` would mean the soft ask was re-sent.
+    assert_eq!(
+        engine.stop_count(),
+        2,
+        "soft STOP + drain STOP, no StopSoon re-sent: {ended:?}"
+    );
     engine.unload().await;
 }
 
@@ -311,37 +526,6 @@ async fn a_soft_and_hard_stop_in_one_step_delivers_only_the_hard_stop() {
     engine.unload().await;
 }
 
-/// A client cancel plus a soft stop: only the cancel's inputs are delivered.
-/// A `StopSoon` delivered alongside would write a second `STOP` (the soft
-/// `STOP`, then the cancel's drain `STOP`).
-#[tokio::test]
-async fn a_client_cancel_with_a_soft_stop_delivers_only_the_cancel() {
-    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| {
-        Box::new(SoftOnly {
-            body: ByteSink::new(),
-            pushed: 0,
-        })
-    });
-    let engine = Served::tee("cancel-and-soft", maker, &["--max-running", "2"]);
-    let _guard = engine.start(1).await;
-    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
-    first_delta(&mut stream).await;
-    tokio::time::sleep(Duration::from_millis(200)).await; // the soft ask is in
-    stream.state().cancel();
-    let ended = collect_all(&mut stream).await;
-    assert_eq!(
-        ended.finish,
-        FinishReason::Cancel,
-        "the client's cancel ends it: {ended:?}"
-    );
-    assert_eq!(
-        engine.stop_count(),
-        1,
-        "ONE STOP: the cancel alone, no StopSoon alongside: {ended:?}"
-    );
-    engine.unload().await;
-}
-
 /// P4.10 single-pass soft sink: asks after the first BT's 3 tokens, no
 /// next pass. The held second BT carries exactly one more token, yielded
 /// only on a `StopSoon` (a `Cancel` delivery swallows it).
@@ -387,6 +571,18 @@ async fn a_soft_stop_keeps_the_token_the_engine_writes_after_the_bstop() {
         "the BT after the BSTOP is yielded (StopSoon), not swallowed (Cancel): {ended:?}"
     );
     engine.unload().await;
+}
+
+/// Poll `engine.stop_count()` every 50 ms until it reaches `want`, at most
+/// 5 s - the soft `STOP` reaching stdin, without racing the fake's decode.
+async fn wait_for_stop_count(engine: &Served, want: usize) -> bool {
+    for _ in 0..100 {
+        if engine.stop_count() == want {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
 }
 
 /// The stream's first delta under the helpers' bound.

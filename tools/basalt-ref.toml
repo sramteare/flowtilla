@@ -36,6 +36,19 @@ ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-engine/tests/data/le1b_r2/reply_golden.json"]
 args = []
 family = "engine"
+python = [
+  "serve/prompt.py::PromptText",
+  "serve/prompt.py::PromptText.header_words",
+  "serve/prompt.py::PromptText.ids",
+  "serve/service.py::Service",
+  "serve/service.py::Service.prepare",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/render.rs",
+  "crates/flowtilla-engine/src/generate.rs",
+  "crates/flowtilla-engine/src/outcome.rs",
+  "crates/flowtilla-models/src/bpe.rs",
+]
 
 [goldens.chat_defaults_fixtures]
 ref = "v0.7.1-70"
@@ -70,6 +83,19 @@ outputs = [
 ]
 args = []
 family = "routes"
+python = [
+  "serve/config.py::build_parser",
+  "serve/config.py::parse_settings",
+  "serve/config.py::sampling_defaults_from_config",
+  "serve/handler.py::make_handler",
+  "serve/server.py::build_model",
+]
+rust = [
+  "crates/flowtilla-api/src/openai/request.rs",
+  "crates/flowtilla-config/src/cli.rs",
+  "crates/flowtilla-config/src/schema.rs",
+  "crates/flowtilla-server/src/startup/mod.rs",
+]
 
 [goldens.deepseek41_render_fixtures]
 ref = "v0.7.1-70"
@@ -78,12 +104,64 @@ outputs = [
 ]
 args = ["--pack"]
 family = "render"
+python = [
+  "serve/api/responses.py::check_request",
+  "serve/api/responses.py::input_messages",
+  "serve/api/responses.py::request_tools",
+  "serve/api/responses.py::template_kwargs",
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::forced_call",
+  "serve/frontend.py::openai_to_messages",
+  "serve/handler.py::_checked_max_tokens",
+  "serve/models/__init__.py::chat_protocol",
+  "serve/models/__init__.py::dialect_for",
+  "serve/models/deepseek41.py::DeepSeek41.effort_level",
+  "serve/models/deepseek41.py::DeepSeek41.template",
+  "serve/models/deepseek41.py::DeepSeek41.template_kwargs",
+  "serve/models/deepseek41.py::DeepseekTemplate.render",
+  "serve/models/deepseek41_encoding.py::encode_messages",
+  "serve/prompt.py::PromptText.byte_cuts",
+  "serve/prompt.py::PromptText.byte_spans",
+  "serve/prompt.py::PromptText.header_words",
+  "serve/prompt.py::PromptText.ids",
+  "serve/server.py::tokenizer_of",
+  "serve/service.py::Service.prepare",
+  "serve/service.py::Service.render_text",
+  "serve/service.py::Service.thinking_kwargs",
+  "serve/service.py::Service.thinking_on",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/render.rs",
+  "crates/flowtilla-engine/src/basalt/render/deepseek41.rs",
+  "crates/flowtilla-engine/src/generate.rs",
+  "crates/flowtilla-families/src/deepseek41/engines/basalt.rs",
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-models/src/deepseek41_dialect.rs",
+]
 
 [goldens.err_kind_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-engine/tests/data/basalt_err_kind/cases.json"]
 args = []
 family = "engine"
+python = [
+  "serve/engine/errors.py::EngineError",
+  "serve/engine/errors.py::KvRoomRefused",
+  "serve/engine/errors.py::split_err",
+  "serve/engine/process_lines.py::request_err",
+  "serve/prompt.py::ContextOverflow",
+  "serve/prompt.py::ContextOverflow.anthropic_text",
+  "serve/prompt.py::PromptText",
+  "serve/prompt.py::PromptText.explain",
+  "serve/prompt.py::kv_room_error",
+  "serve/prompt.py::room_error",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/session/err_kind.rs",
+  "crates/flowtilla-engine/src/basalt/session/mod.rs",
+  "crates/flowtilla-engine/src/basalt/session/text_prompt.rs",
+  "crates/flowtilla-engine/src/basalt/wire.rs",
+]
 
 [goldens.family_fixtures]
 ref = "v0.10.0"
@@ -102,30 +180,144 @@ outputs = [
 ]
 args = []
 family = "render"
+python = [
+  "serve/frontend.py::ChatTemplate",
+  "serve/frontend.py::ChatTemplate.render",
+  "serve/frontend.py::mark_think_literals",
+  "serve/frontend.py::unmark_think_literals",
+  "serve/models/__init__.py::dialect_for",
+  "serve/models/gemma4.py::Gemma4",
+  "serve/models/gemma4.py::Gemma4.effort_level",
+  "serve/models/gemma4.py::Gemma4.forced_opening",
+  "serve/models/gemma4.py::Gemma4.literal_tags",
+  "serve/models/gemma4.py::Gemma4.parser",
+  "serve/models/gemma4.py::Gemma4.template",
+  "serve/models/gemma4.py::Gemma4.template_kwargs",
+  "serve/models/gemma4.py::Gemma4Parser",
+  "serve/models/gemma4.py::Gemma4Parser.feed",
+  "serve/models/gemma4.py::Gemma4Parser.finish",
+  "serve/models/gemma4.py::_Renderer",
+  "serve/models/gemma4.py::_Renderer.render",
+  "serve/service_prompt.py::ServicePrompt",
+  "serve/service_prompt.py::ServicePrompt.minimal_off",
+  "serve/service_prompt.py::ServicePrompt.template_args",
+  "serve/util/text.py::ByteTokenizer",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/render.rs",
+  "crates/flowtilla-engine/src/basalt/render/gemma4.rs",
+  "crates/flowtilla-families/src/gemma4/engines/basalt.rs",
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-models/src/gemma4_dialect.rs",
+  "crates/flowtilla-models/src/parse.rs",
+]
 
 [goldens.ld1_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-api/tests/data/anthropic/request/translate.json"]
 args = []
 family = "api"
+python = [
+  "serve/api/grammar.py::grammar_spec",
+  "serve/api/logprobs.py::checked",
+  "serve/api/structured.py::anthropic_format",
+  "serve/config.py::checked_sampling",
+  "serve/frontend.py::_late_system_to_user",
+  "serve/frontend.py::_order_chat_tool_results",
+  "serve/frontend.py::_parts_of",
+  "serve/frontend.py::_video_item",
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::forced_call",
+  "serve/frontend.py::tool_choice_of",
+  "serve/handler.py::_checked_max_tokens",
+  "serve/handler.py::make_handler",
+  "serve/service.py::Service",
+  "serve/service.py::Service.reasoning_budget",
+  "serve/service.py::Service.require_grammar",
+  "serve/service.py::Service.thinking_on",
+  "serve/util/text.py::stop_strings",
+]
+rust = [
+  "crates/flowtilla-api/src/anthropic/request.rs",
+  "crates/flowtilla-api/src/openai/request.rs",
+  "crates/flowtilla-engine/src/generate.rs",
+]
 
 [goldens.ld2_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-api/tests/data/anthropic/events/cases.json"]
 args = []
 family = "api"
+python = [
+  "serve/api/anthropic.py::anthropic_collect",
+  "serve/api/anthropic.py::anthropic_events",
+  "serve/frontend.py::Event",
+  "serve/frontend.py::ToolCall",
+  "serve/handler.py::make_handler",
+  "serve/router.py::Router",
+  "serve/service.py::request_timings",
+]
+rust = [
+  "crates/flowtilla-api/src/anthropic/collect.rs",
+  "crates/flowtilla-api/src/anthropic/events.rs",
+  "crates/flowtilla-engine/src/generate.rs",
+]
 
 [goldens.ld3_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-api/tests/data/responses/request/translate.json"]
 args = []
 family = "api"
+python = [
+  "serve/api/documents.py::_data_url",
+  "serve/api/documents.py::expand_documents",
+  "serve/api/responses.py::ResponsesError",
+  "serve/api/responses.py::_order_tool_results",
+  "serve/api/responses.py::check_request",
+  "serve/api/responses.py::input_messages",
+  "serve/api/responses.py::requested_logprobs",
+  "serve/api/responses.py::request_tools",
+  "serve/api/responses.py::template_kwargs",
+  "serve/api/responses.py::text_format",
+  "serve/api/structured.py::check_format",
+  "serve/config.py::checked_sampling",
+  "serve/frontend.py::forced_call",
+  "serve/frontend.py::stable_tool_order",
+  "serve/frontend.py::tool_choice_of",
+  "serve/service.py::Service",
+  "serve/service.py::Service.reasoning_budget",
+  "serve/service.py::Service.require_grammar",
+  "serve/service.py::Service.require_more_samplers",
+  "serve/service.py::Service.thinking_on",
+  "serve/util/text.py::stop_strings",
+]
+rust = [
+  "crates/flowtilla-api/src/openai/request.rs",
+  "crates/flowtilla-api/src/responses/request.rs",
+  "crates/flowtilla-engine/src/generate.rs",
+]
 
 [goldens.ld4_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-api/tests/data/responses/events/cases.json"]
 args = []
 family = "api"
+python = [
+  "serve/api/responses.py::Assembler",
+  "serve/api/responses.py::Assembler.failed",
+  "serve/api/responses.py::Assembler.feed",
+  "serve/api/responses.py::Assembler.finish",
+  "serve/api/responses.py::Assembler.in_progress",
+  "serve/api/responses.py::Assembler.snapshot",
+  "serve/api/responses.py::Assembler.start",
+  "serve/api/responses.py::collect",
+  "serve/frontend.py::Event",
+  "serve/frontend.py::ToolCall",
+]
+rust = [
+  "crates/flowtilla-api/src/responses/assembler.rs",
+  "crates/flowtilla-engine/src/generate.rs",
+]
 
 [goldens.ld8_fixtures]
 ref = "v0.7.1-70"
@@ -135,24 +327,108 @@ outputs = [
 ]
 args = []
 family = "api"
+python = [
+  "serve/api/grammar.py::grammar_spec",
+  "serve/api/responses.py::check_request",
+  "serve/api/responses.py::input_messages",
+  "serve/api/responses.py::requested_logprobs",
+  "serve/api/responses.py::request_tools",
+  "serve/api/responses.py::template_kwargs",
+  "serve/api/responses.py::text_format",
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::forced_call",
+  "serve/frontend.py::stable_tool_order",
+  "serve/frontend.py::tool_choice_of",
+  "serve/handler.py::make_handler",
+  "serve/service.py::Service.grammar_for",
+]
+rust = [
+  "crates/flowtilla-api/src/anthropic/request.rs",
+  "crates/flowtilla-api/src/openai/request.rs",
+  "crates/flowtilla-api/src/responses/request.rs",
+  "crates/flowtilla-engine/src/generate.rs",
+]
 
 [goldens.le4_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-engine/tests/data/basalt_le4/render_corpus.json"]
 args = ["--pack"]
 family = "render"
+python = [
+  "serve/api/responses.py::check_request",
+  "serve/api/responses.py::input_messages",
+  "serve/api/responses.py::request_tools",
+  "serve/api/responses.py::template_kwargs",
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::forced_call",
+  "serve/frontend.py::openai_to_messages",
+  "serve/handler.py::_checked_max_tokens",
+  "serve/models/qwen.py::Qwen.forced_opening",
+  "serve/models/qwen4.py::Qwen4",
+  "serve/models/qwen4.py::Qwen4.effort_level",
+  "serve/models/qwen4.py::Qwen4.template",
+  "serve/models/qwen4.py::Qwen4Template",
+  "serve/models/qwen4.py::Qwen4Template.render_spans",
+  "serve/models/qwen4_encoding.py::Qwen4ChatEncoder",
+  "serve/models/qwen4_encoding.py::Qwen4ChatEncoder.encode",
+  "serve/prompt.py::PromptText.byte_cuts",
+  "serve/prompt.py::PromptText.byte_spans",
+  "serve/prompt.py::PromptText.header_words",
+  "serve/prompt.py::PromptText.ids",
+  "serve/server.py::tokenizer_of",
+  "serve/service.py::Service.prepare",
+  "serve/service.py::Service.render_text",
+  "serve/service.py::Service.thinking_kwargs",
+  "serve/service.py::Service.thinking_on",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/render.rs",
+  "crates/flowtilla-engine/src/generate.rs",
+  "crates/flowtilla-engine/src/outcome.rs",
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-models/src/jinja.rs",
+]
 
 [goldens.le4_handler_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-engine/tests/data/basalt_le4/handler_answers.json"]
 args = []
 family = "routes"
+python = [
+  "serve/config.py::build_parser",
+  "serve/config.py::model_settings",
+  "serve/handler.py::Server",
+  "serve/handler.py::make_handler",
+  "serve/handler.py::serve",
+  "serve/server.py::main",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/pack.rs",
+  "crates/flowtilla-server/src/main.rs",
+]
 
 [goldens.literals_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-models/tests/data/literals/literals_corpus.json"]
 args = ["--qwen-pack", "--deepseek-pack"]
 family = "models"
+python = [
+  "serve/frontend.py::literal_tags",
+  "serve/frontend.py::mark_think_literals",
+  "serve/frontend.py::unmark_think_literals",
+  "serve/models/deepseek41.py::DeepSeek41",
+  "serve/models/deepseek41.py::DeepSeek41.literal_tags",
+  "serve/models/qwen.py::Qwen",
+  "serve/models/qwen.py::Qwen.literal_tags",
+  "serve/server.py::tokenizer_of",
+  "serve/util/text.py::control_literals",
+]
+rust = [
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-models/src/deepseek41_dialect.rs",
+  "crates/flowtilla-models/src/dialect_base.rs",
+  "crates/flowtilla-models/src/literals.rs",
+]
 
 [goldens.live_routes_fixtures]
 ref = "v0.7.1-70"
@@ -161,6 +437,29 @@ outputs = [
 ]
 args = []
 family = "routes"
+python = [
+  "serve/api/logs.py::stream_logs",
+  "serve/engine/process.py::ProcessEngine",
+  "serve/engine/progress.py::load_progress",
+  "serve/frontend.py::ChatTemplate",
+  "serve/handler.py::make_handler",
+  "serve/handler.py::serve",
+  "serve/router.py::Router",
+  "serve/security.py::api_key_of",
+  "serve/service.py::Service",
+  "serve/util/logbuf.py::LogBuffer",
+  "serve/util/logbuf.py::LogBuffer.add",
+  "serve/util/logbuf.py::tail_file",
+  "serve/util/text.py::ByteTokenizer",
+]
+rust = [
+  "crates/flowtilla-router/src/api.rs",
+  "crates/flowtilla-server/src/routes/logs.rs",
+  "crates/flowtilla-server/src/routes/mod.rs",
+  "crates/flowtilla-server/src/routes/monitor.rs",
+  "crates/flowtilla-server/src/telemetry/logs.rs",
+  "crates/flowtilla-server/src/telemetry/monitor.rs",
+]
 
 [goldens.metrics_fixtures]
 ref = "v0.7.1-70"
@@ -275,6 +574,32 @@ outputs = [
 ]
 args = []
 family = "metrics"
+python = [
+  "serve/prometheus.py::render_prometheus",
+  "serve/prometheus.py::wants_prometheus",
+  "serve/router.py::Router",
+  "serve/router.py::Router._row",
+  "serve/router.py::Router.metrics",
+  "serve/router.py::Router.models",
+  "serve/router.py::Router.prom_snapshot",
+  "serve/router.py::Router.swap_status",
+  "serve/service.py::Service",
+  "serve/service.py::Service._drop_stale_best",
+  "serve/service.py::Service._note_best",
+  "serve/service.py::Service.metrics",
+  "serve/service.py::Service.model_entry",
+  "serve/service.py::Service.prom_snapshot",
+  "serve/startup.py::Registry",
+  "serve/startup.py::Registry.placeholder",
+  "serve/startup.py::Registry.status",
+  "serve/startup.py::Slot",
+  "serve/totals.py::totals_with_cost",
+]
+rust = [
+  "crates/flowtilla-server/src/telemetry/assemble.rs",
+  "crates/flowtilla-server/src/telemetry/prom.rs",
+  "crates/flowtilla-server/src/telemetry/totals.rs",
+]
 
 [goldens.museglimmer_fixtures]
 ref = "v0.10.0"
@@ -285,12 +610,60 @@ outputs = [
 ]
 args = ["--pack"]
 family = "render"
+python = [
+  "serve/frontend.py::ChatTemplate",
+  "serve/frontend.py::ChatTemplate.render",
+  "serve/models/__init__.py::dialect_for",
+  "serve/models/museglimmer.py::GlimmerParser",
+  "serve/models/museglimmer.py::GlimmerParser.feed",
+  "serve/models/museglimmer.py::GlimmerParser.finish",
+  "serve/models/museglimmer.py::MuseGlimmer",
+  "serve/models/museglimmer.py::MuseGlimmer.effort_level",
+  "serve/models/museglimmer.py::MuseGlimmer.forced_opening",
+  "serve/models/museglimmer.py::MuseGlimmer.literal_tags",
+  "serve/models/museglimmer.py::MuseGlimmer.parser",
+  "serve/models/museglimmer.py::MuseGlimmer.template",
+  "serve/models/museglimmer.py::MuseGlimmer.template_kwargs",
+  "serve/models/museglimmer.py::MuseGlimmer.video_text",
+  "serve/models/museglimmer.py::_Renderer",
+  "serve/models/museglimmer.py::_Renderer.render",
+  "serve/models/museglimmer.py::image_ids",
+  "serve/models/museglimmer.py::parse_calls",
+  "serve/server.py::tokenizer_of",
+  "serve/service_prompt.py::ServicePrompt",
+  "serve/service_prompt.py::ServicePrompt.effort_tiers",
+  "serve/service_prompt.py::ServicePrompt.render_text",
+  "serve/service_prompt.py::ServicePrompt.thinking_kwargs",
+  "serve/util/text.py::control_literals",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/render.rs",
+  "crates/flowtilla-engine/src/basalt/render/museglimmer.rs",
+  "crates/flowtilla-families/src/museglimmer/engines/basalt.rs",
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-models/src/museglimmer_dialect.rs",
+  "crates/flowtilla-models/src/parse.rs",
+]
 
 [goldens.pk1_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-engine/tests/data/basalt_pk1/packs.json"]
 args = ["--pack"]
 family = "packs"
+python = [
+  "serve/engine/modelfile.py::cache_dir",
+  "serve/engine/modelfile.py::model_config",
+  "serve/engine/modelfile.py::sampling_defaults",
+  "serve/engine/modelfile.py::tokenizer_files",
+  "serve/models/__init__.py::chat_protocol",
+  "serve/models/__init__.py::dialect_for",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/pack.rs",
+  "crates/flowtilla-engine/src/basalt/pack/dialect.rs",
+  "crates/flowtilla-engine/src/basalt/pack/file.rs",
+  "crates/flowtilla-engine/src/basalt/pack/index.rs",
+]
 
 [goldens.pmatch_turn_fixtures]
 ref = "v0.10.0"
@@ -303,30 +676,131 @@ outputs = [
 ]
 args = []
 family = "engine"
+python = [
+  "serve/engine/errors.py::EngineError",
+  "serve/engine/process_slots.py::EngineSlots",
+  "serve/engine/process_slots.py::EngineSlots._meet",
+  "serve/engine/process_slots.py::EngineSlots.pick_slot",
+  "serve/engine/process_slots.py::EngineSlots.slot_choice_note",
+  "serve/engine/process_slots.py::EngineSlots.slot_hint",
+  "serve/engine/process_slots.py::EngineSlots.stamp_slot",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/session/batch.rs",
+  "crates/flowtilla-engine/src/basalt/session/board.rs",
+  "crates/flowtilla-engine/src/basalt/session/mod.rs",
+  "crates/flowtilla-engine/src/basalt/wire.rs",
+]
 
 [goldens.pricing_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-server/tests/data/pricing_tm10b2b2/goldens.json"]
 args = []
 family = "routes"
+python = [
+  "serve/engine/process.py::ProcessEngine",
+  "serve/frontend.py::ChatTemplate",
+  "serve/frontend.py::ChatTemplate.from_file",
+  "serve/handler.py::serve",
+  "serve/router.py::CardHold",
+  "serve/router.py::Router",
+  "serve/router.py::Router.add_service",
+  "serve/router.py::Router.shown",
+  "serve/security.py::api_key_of",
+  "serve/service.py::Service",
+  "serve/service.py::Service._save_totals",
+  "serve/service.py::Service.load_totals",
+  "serve/startup.py::Registry",
+  "serve/startup.py::Shared",
+  "serve/util/logbuf.py::LogBuffer",
+  "serve/util/text.py::ByteTokenizer",
+]
+rust = [
+  "crates/flowtilla-router/src/api.rs",
+  "crates/flowtilla-router/src/registry/slots.rs",
+  "crates/flowtilla-server/src/routes/mod.rs",
+  "crates/flowtilla-server/src/routes/pricing.rs",
+  "crates/flowtilla-server/src/telemetry/live_input.rs",
+  "crates/flowtilla-server/src/telemetry/totals.rs",
+]
 
 [goldens.pyfmt_fixtures]
 ref = "none"
 outputs = ["prototype/basalt-pyfmt/tests/fixtures.json"]
 args = []
 family = "engine"
+python = []
+rust = [
+  "crates/flowtilla-models/src/pyfmt.rs",
+  "prototype/basalt-pyfmt/src/lib.rs",
+]
 
 [goldens.qwen_render_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-engine/tests/data/basalt_qwen/render_corpus.json"]
 args = ["--pack"]
 family = "render"
+python = [
+  "serve/api/responses.py::check_request",
+  "serve/api/responses.py::input_messages",
+  "serve/api/responses.py::request_tools",
+  "serve/api/responses.py::template_kwargs",
+  "serve/frontend.py::ChatTemplate",
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::forced_call",
+  "serve/frontend.py::mark_think_literals",
+  "serve/frontend.py::openai_to_messages",
+  "serve/frontend.py::unmark_think_literals",
+  "serve/handler.py::_checked_max_tokens",
+  "serve/models/__init__.py::chat_protocol",
+  "serve/models/__init__.py::dialect_for",
+  "serve/models/qwen.py::Qwen",
+  "serve/models/qwen.py::Qwen.forced_opening",
+  "serve/models/qwen.py::Qwen.literal_tags",
+  "serve/models/qwen.py::Qwen.template",
+  "serve/prompt.py::PromptText",
+  "serve/prompt.py::PromptText.byte_cuts",
+  "serve/prompt.py::PromptText.byte_spans",
+  "serve/prompt.py::PromptText.header_words",
+  "serve/prompt.py::PromptText.ids",
+  "serve/server.py::tokenizer_of",
+  "serve/service.py::Service",
+  "serve/service.py::Service.prepare",
+  "serve/service.py::Service.render_text",
+  "serve/service.py::Service.thinking_kwargs",
+  "serve/service.py::Service.thinking_on",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/render.rs",
+  "crates/flowtilla-engine/src/generate.rs",
+  "crates/flowtilla-families/src/qwen/dialect.rs",
+  "crates/flowtilla-families/src/qwen/engines/basalt.rs",
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-models/src/jinja.rs",
+]
 
 [goldens.registry_pass_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-server/tests/data/registry_pass/goldens.json"]
 args = []
 family = "routes"
+python = [
+  "serve/startup.py::Registry",
+  "serve/startup.py::Registry.abort",
+  "serve/startup.py::Registry.failed",
+  "serve/startup.py::Registry.finish",
+  "serve/startup.py::Registry.placeholder",
+  "serve/startup.py::Registry.ready",
+  "serve/startup.py::Registry.status",
+  "serve/startup.py::Registry.wait",
+  "serve/startup.py::Slot",
+]
+rust = [
+  "crates/flowtilla-config/src/cli.rs",
+  "crates/flowtilla-config/src/schema.rs",
+  "crates/flowtilla-router/src/registry/slots.rs",
+  "crates/flowtilla-server/src/startup/mod.rs",
+]
 
 [goldens.router_view_fixtures]
 ref = "v0.7.1-70"
@@ -343,6 +817,25 @@ outputs = [
 ]
 args = []
 family = "routes"
+python = [
+  "serve/router.py::Router",
+  "serve/router.py::Router._row",
+  "serve/router.py::Router.metrics",
+  "serve/router.py::Router.models",
+  "serve/router.py::Router.replicas_for",
+  "serve/router.py::Router.swap_status",
+  "serve/service.py::Service",
+  "serve/service.py::Service._drop_stale_best",
+  "serve/service.py::Service.load_progress",
+  "serve/service.py::Service.metrics",
+  "serve/service.py::Service.model_entry",
+]
+rust = [
+  "crates/flowtilla-router/src/core/state.rs",
+  "crates/flowtilla-router/src/core/types.rs",
+  "crates/flowtilla-router/src/driver.rs",
+  "crates/flowtilla-router/src/views.rs",
+]
 
 [goldens.slots_fixtures]
 ref = "v0.7.1-70"
@@ -364,12 +857,45 @@ outputs = [
 ]
 args = []
 family = "metrics"
+python = [
+  "serve/service.py::Service",
+  "serve/service.py::Service._engine_slots",
+  "serve/service.py::Service._rate_of",
+  "serve/service.py::Service.slot_stats",
+  "serve/service.py::Service.slot_table",
+]
+rust = [
+  "crates/flowtilla-engine/src/backend.rs",
+  "crates/flowtilla-router/src/core/types.rs",
+  "crates/flowtilla-server/src/routes/status.rs",
+  "crates/flowtilla-server/src/telemetry/live_input.rs",
+]
 
 [goldens.text_prompt_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-engine/tests/data/basalt_text_prompt/cases.json"]
 args = []
 family = "models"
+python = [
+  "serve/engine/errors.py::KvRoomRefused",
+  "serve/engine/errors.py::split_err",
+  "serve/prompt.py::ContextOverflow",
+  "serve/prompt.py::ContextOverflow.anthropic_text",
+  "serve/prompt.py::PromptText",
+  "serve/prompt.py::PromptText.explain",
+  "serve/prompt.py::PromptText.set_counted",
+  "serve/prompt.py::PromptText.settle",
+  "serve/prompt.py::kv_room_error",
+  "serve/prompt.py::overflow_error",
+  "serve/prompt.py::room_error",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/session/batch.rs",
+  "crates/flowtilla-engine/src/basalt/session/mod.rs",
+  "crates/flowtilla-engine/src/basalt/session/solo.rs",
+  "crates/flowtilla-engine/src/basalt/session/text_prompt.rs",
+  "crates/flowtilla-engine/src/basalt/wire.rs",
+]
 
 [goldens.text_routes_fixtures]
 ref = "v0.7.1-70"
@@ -381,12 +907,61 @@ outputs = [
 ]
 args = []
 family = "routes"
+python = [
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::forced_call",
+  "serve/frontend.py::openai_to_messages",
+  "serve/handler.py::make_handler",
+  "serve/models/__init__.py::chat_protocol",
+  "serve/models/__init__.py::dialect_for",
+  "serve/models/qwen4.py::Qwen4",
+  "serve/models/qwen4.py::Qwen4.effort_level",
+  "serve/models/qwen4.py::Qwen4.template",
+  "serve/models/qwen4.py::Qwen4Template",
+  "serve/models/qwen4.py::Qwen4Template.render_spans",
+  "serve/models/qwen4_encoding.py::Qwen4ChatEncoder",
+  "serve/models/qwen4_encoding.py::Qwen4ChatEncoder.encode",
+  "serve/server.py::tokenizer_of",
+  "serve/service.py::Service",
+  "serve/service.py::Service.encode_prompt",
+  "serve/service.py::Service.render_text",
+  "serve/service.py::Service.thinking_kwargs",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/pack.rs",
+  "crates/flowtilla-server/src/basalt_kit.rs",
+  "crates/flowtilla-server/src/model_text.rs",
+  "crates/flowtilla-server/src/routes/messages.rs",
+  "crates/flowtilla-server/src/routes/mod.rs",
+  "crates/flowtilla-server/src/routes/util.rs",
+]
 
 [goldens.tool_calls_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-models/tests/data/tool_calls_v010/cases.json"]
 args = []
 family = "models"
+python = [
+  "serve/output_parser.py::OutputParser",
+  "serve/output_parser.py::OutputParser.feed",
+  "serve/output_parser.py::OutputParser.finish",
+  "serve/tool_calls.py::Event",
+  "serve/tool_calls.py::ToolCall",
+  "serve/tool_calls.py::_decode_param",
+  "serve/tool_calls.py::_deref",
+  "serve/tool_calls.py::_is_bare_type_union",
+  "serve/tool_calls.py::_is_string_choice_union",
+  "serve/tool_calls.py::_may_reopen",
+  "serve/tool_calls.py::_resolve_mixed_parameter",
+  "serve/tool_calls.py::_string_object_union",
+  "serve/tool_calls.py::_text_kinds",
+  "serve/tool_calls.py::_tool_properties",
+  "serve/tool_calls.py::_union_variants",
+  "serve/tool_calls.py::call_end",
+  "serve/tool_calls.py::param_end",
+  "serve/tool_calls.py::parse_tool_call",
+]
+rust = ["crates/flowtilla-models/src/parse.rs"]
 
 [goldens.watched_cards_fixtures]
 ref = "v0.7.1-70"
@@ -396,9 +971,32 @@ outputs = [
 ]
 args = []
 family = "metrics"
+python = [
+  "serve/engine/vision.py::gpu_list",
+  "serve/engine/vision.py::gpu_text",
+  "serve/engine/vision.py::gpus_in_play",
+  "serve/router.py::_placement_cards",
+  "serve/router.py::_watched_cards",
+]
+rust = [
+  "crates/flowtilla-config/src/cli.rs",
+  "crates/flowtilla-config/src/schema.rs",
+  "crates/flowtilla-router/src/core/state.rs",
+  "crates/flowtilla-router/src/driver.rs",
+  "crates/flowtilla-router/src/views.rs",
+  "crates/flowtilla-server/src/startup/mod.rs",
+]
 
 [goldens.wire_fixtures]
 ref = "v0.7.1-70"
 outputs = ["prototype/basalt-engine/tests/fixtures/sampling.json"]
 args = []
 family = "wire"
+python = [
+  "serve/engine/process.py::ProcessEngine",
+  "serve/engine/process.py::ProcessEngine.sampling_keys",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/sampling.rs",
+  "prototype/basalt-engine/src/sampling.rs",
+]

@@ -35,6 +35,49 @@ Single generators still work directly:
 BASALT_REF="$BASALT_OLD" "$BASALT_OLD/.venv/bin/python" -I tools/ld4_fixtures.py [--check]
 ```
 
+## Python symbols and Rust owners (`python` / `rust`)
+
+Each `[goldens.<stem>]` entry may also carry:
+
+- `python`: the Basalt Python symbols the generator calls or whose
+  behaviour its golden pins, as `"serve/x.py::name"` (a top-level
+  function or class) or `"serve/x.py::Class.method"` (a method defined
+  directly in that class) - exactly the names `tools/engine_delta`'s
+  symbol table uses. Fill it from the generator's `from serve.x import
+  a, b` lines (each imported function/class is a symbol at `serve/x.py`)
+  plus the symbols its docstring cites; check whether a cited name is a
+  top-level function, a class, or a method of a top-level class, and use
+  the enclosing top-level function when the cited name is nested (e.g.
+  a handler method defined inside `make_handler`). Keep the list to what
+  the generator really exercises - typically 5-25 entries, never every
+  symbol of a file, and omit symbols the docstring says are not
+  generated.
+- `rust`: the Rust source files that port that behaviour - the files
+  the golden's Rust tests exercise. Find the tests with
+  `grep -rln "<output file name>" crates/*/tests crates/*/src`, then map
+  their `use flowtilla_...::` paths to the defining `src` files. List
+  1-6 `src` files, never test files.
+
+Verify the two keys against the pinned commits and this repo:
+
+```sh
+python3 tools/goldens/run.py --verify-manifest \
+                             --basalt-dir v0.7.1-70="$BASALT_OLD" \
+                             --basalt-dir v0.10.0="$BASALT_NEW"
+```
+
+It prints `OK <stem>` or `BAD <stem>: <reason>` per entry, and exits 1
+on any `BAD`. Every entry's `rust` paths are checked against this repo
+and every `python` spec's shape (`serve/...py::Name` or
+`::Class.method`) is checked, whatever the ref. Only the
+symbol-exists check needs a `--basalt-dir` for the entry's ref
+(`git -C <checkout> show <pinned commit>:<path>`, parsed with `ast`):
+without one it prints
+`SKIP <stem>: python symbols not checked (no --basalt-dir for <ref>)`
+instead of `OK`, and if no entry's python symbols could be checked it
+ends with a line saying so. A `ref = "none"` entry with `python`
+entries is `BAD`.
+
 ## Moving a pin
 
 1. Point a checkout at the new commit and confirm it runs.
