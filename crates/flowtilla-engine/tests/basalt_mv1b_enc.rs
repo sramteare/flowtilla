@@ -387,7 +387,7 @@ async fn a_vram_command_over_an_encode_in_flight_is_busy() {
     });
     // Let the encode reach the pipe (enc_pending set) before the VRAM is asked.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let vram = bounded!(engine.backend.vram(100));
+    let vram = bounded!(engine.backend.vram(Some(100)));
     assert!(
         matches!(vram, Err(EngineError::Busy)),
         "a VRAM over an encode in flight is the busy, got {vram:?}"

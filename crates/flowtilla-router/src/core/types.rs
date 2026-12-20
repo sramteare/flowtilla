@@ -1331,6 +1331,15 @@ pub enum Reply {
         /// How it ended.
         result: SleepResult,
     },
+    /// A `POST /v1/vram` answered: the shown model's answer, plus one row per
+    /// other loaded model when more than one model is loaded.
+    Vram {
+        /// The shown model's answer.
+        shown: VramAnswer,
+        /// One `(name, answer)` per other loaded model, shown first when the
+        /// shown model is loaded; empty when one model is loaded.
+        models: Vec<(String, VramAnswer)>,
+    },
     /// A `GET /v1/cards` answered (R2.9).
     Cards(Vec<CardRow>),
     /// A `/slots` read: the replicas to ask, in resident order (R5.3).
@@ -1370,6 +1379,7 @@ impl fmt::Display for Reply {
             Self::Reserved { hold, .. } => write!(f, "hold {hold:?}"),
             Self::Released { cards, .. } => write!(f, "cards {cards:?} released"),
             Self::Slept { .. } => f.write_str("slept"),
+            Self::Vram { shown, .. } => write!(f, "vram reserve {:?}", shown.status),
             Self::Cards(rows) => write!(f, "{} cards", rows.len()),
             Self::Slots(rows) => write!(f, "{} slots", rows.len()),
             Self::Metrics(rows) => write!(f, "{} model statuses", rows.len()),
@@ -1425,6 +1435,34 @@ pub enum SleepResult {
     NotLoaded,
     /// It ended another way; the message is the first failure (E1).
     Failed(String),
+}
+
+/// How a `POST /v1/vram` reserve ended for one model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VramStatus {
+    /// Applied to the model's resident engines at once.
+    Ok,
+    /// The model is asleep or parked; the figure is kept for the wake.
+    Asleep,
+    /// The model is not loaded; the figure is kept for its load.
+    NotLoaded,
+    /// A turn of the model is running; the reserve is queued for the gap.
+    Pending {
+        /// An earlier queued reserve was replaced by this one.
+        replaced: bool,
+    },
+    /// The model's engine cannot resize its VRAM use; nothing was stored,
+    /// queued, gated or applied for it.
+    Error(String),
+}
+
+/// One model's answer to a `POST /v1/vram` reserve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VramAnswer {
+    /// How the reserve ended for the model.
+    pub status: VramStatus,
+    /// The reserve asked for; `None` is the bare `VRAM`.
+    pub reserve_mib: Option<u64>,
 }
 
 /// One settle held behind a pending totals reset ([`crate::core::state::TotalsResetState::held`]).
@@ -1529,8 +1567,8 @@ pub enum Effect {
     ApplyVramReserve {
         /// The replica whose engine takes the reserve.
         replica: ReplicaId,
-        /// The MiB of VRAM the engine keeps free.
-        reserve_mib: u64,
+        /// The MiB of VRAM the engine keeps free; `None` is the bare `VRAM`.
+        reserve_mib: Option<u64>,
     },
     /// A line for the server log (F2, F5, R2.4, R3.2).
     Log {
@@ -1663,8 +1701,19 @@ pub enum Event {
     /// for the shown model, the figure kept for every other service),
     /// `serve/tests/test_router.py` `Swap::test_a_reserve_applies_to_the_models_loaded_later`
     VramReserve {
-        /// The MiB of VRAM every engine keeps free.
-        reserve_mib: u64,
+        /// The MiB of VRAM every engine keeps free; `None` is the bare `VRAM`.
+        reserve_mib: Option<u64>,
+        /// Loaded models whose first replica cannot resize its VRAM use
+        /// (the route's `can_vram` check): answered `Error`, and nothing is
+        /// stored, queued, gated or applied for them.
+        skip: Vec<ModelId>,
+    },
+    /// A `push_vram_reserve` side task finished, with any outcome: the
+    /// replica's apply is done and the model's gate may open once its
+    /// last applying replica reports.
+    VramApplied {
+        /// The replica whose apply finished.
+        replica: ReplicaId,
     },
     /// The server is stopping (F11).
     Stop,

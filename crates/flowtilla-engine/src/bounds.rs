@@ -59,6 +59,13 @@ pub const PARK_BUSY_WAIT_S: u64 = 3;
 /// L778, L786, L805.
 pub const ENGINE_OP_S: u64 = 120;
 
+/// How long a flight-recorder dump (`TRACE`) may take before the engine is
+/// reported as not answering.
+///
+/// Python: the `timeout: float = 15.0` default of `ProcessEngine.trace`,
+/// `serve/engine/process_control.py`.
+pub const TRACE_S: u64 = 15;
+
 /// One `ENC`/`ENCV` encode round trip may take this long; past it the engine is
 /// retired ("a late reply leaves the command stream unsafe to reuse, so the next
 /// request restarts a fresh one").

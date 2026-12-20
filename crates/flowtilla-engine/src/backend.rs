@@ -526,6 +526,18 @@ pub enum ParkOutcome {
 /// again. The reason a refusal has lives in the core's own RAM books.
 pub type ParkCheck = Box<dyn FnOnce(Parked) -> bool + Send>;
 
+/// The flight-recorder dump of one engine: where the engine wrote it.
+///
+/// Python: the `{"path": <file>}` `ProcessEngine.trace` returns for a
+/// `TRACE path=<file>` line (`serve/engine/process_control.py`), surfaced by
+/// `Service.trace` / `Router.trace` and answered by `POST /v1/trace`
+/// (`serve/handler.py`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceDump {
+    /// The file the dump was written to.
+    pub path: String,
+}
+
 /// One replica's engine: the only surface the router's actor sees of it
 /// (`docs/design.md` §4.1). Every method maps one Python `ProcessEngine`
 /// operation; each future must be `Send` (the actor runs them on workers).
@@ -618,7 +630,7 @@ pub trait Backend: Send + Sync + 'static {
     /// for the shown model's engine, the figure kept for every other service)
     /// and re-applied after a restart (`serve/service.py` L523-527) and after
     /// a wake (L806-810), both logging a failure and going on.
-    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+    fn vram(&self, reserve_mib: Option<u64>) -> impl Future<Output = EngineResult<()>> + Send {
         let _ = reserve_mib;
         std::future::ready(Err(EngineError::Unsupported("vram")))
     }
@@ -747,6 +759,22 @@ pub trait Backend: Send + Sync + 'static {
     fn wrap_up(&self, lease: Lease) -> impl Future<Output = EngineResult<()>> + Send {
         let _ = lease;
         std::future::ready(Err(EngineError::Unsupported("wrap_up")))
+    }
+
+    /// The engine's flight-recorder dump: write the ring and answer where
+    /// the dump went.
+    ///
+    /// Python: `ProcessEngine.trace(timeout=15.0)` (`serve/engine/process_control.py`,
+    /// the `TRACE` command, bounded by [`bounds::TRACE_S`](crate::bounds::TRACE_S)),
+    /// behind `Service.trace` (`serve/service.py`: an engine without a `trace`
+    /// method raises `ValueError("this engine cannot dump a trace")`, a dead
+    /// engine `EngineDied`, a timeout `TimeoutError`) and `Router.trace`
+    /// (`serve/router.py`: the shown model's service), answered by
+    /// `POST /v1/trace` (`serve/handler.py`). The default answers
+    /// [`EngineError::Unsupported`]: a backend without the dump keeps it,
+    /// which the route answers as Python's engine-without-trace 409.
+    fn trace(&self) -> impl Future<Output = EngineResult<TraceDump>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("trace")))
     }
 
     /// Resolves once, when the engine's process is gone: the pid, the
