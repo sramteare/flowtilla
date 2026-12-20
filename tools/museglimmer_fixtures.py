@@ -231,6 +231,8 @@ def build_parser_corpus(mf, raw, tok, dialect, controls, sp):
          _calls_body("typed", [("count", "42"), ("meta", '{"a": [1, 2]}')])),
         ("entities_in_name_and_value", {"quote": QUOTE},
          _calls_body("quote", [("say &quot;hi&quot;", "a &amp; b &lt; c")])),
+        ("entities_in_invoke_and_param_names", {},
+         _calls_body("a&amp;b&#39;c&gt;d&lt;e", [("k&amp;&#39;", "v")])),
         ("tool_name_not_in_tools", {"get_weather": WEATHER},
          _calls_body("nope", [("x", "42")])),
         ("two_invokes", {"get_weather": WEATHER},
@@ -294,6 +296,8 @@ def build_parser_corpus(mf, raw, tok, dialect, controls, sp):
         # finish() with a held-back partial marker in reasoning/content
         ("finish_reasoning_partial_marker", ' to=self<|message|>thinking<|e', None, True),
         ("finish_content_partial_marker", ' to=user<|message|>answer<|st', None, True),
+        ("header_trailing_unit_separator", ' to=user\x1f<|message|>x<|eot|>', [], True),
+        ("header_leading_file_separator", '\x1c to=self <|message|>r<|eom|>', [], True),
     ]
     parser_cases = []
     for name, text, tools, st in pcases:

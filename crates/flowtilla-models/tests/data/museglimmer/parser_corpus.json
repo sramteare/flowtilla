@@ -10565,6 +10565,19 @@
    }
   },
   {
+   "body": "<atem:function_calls>\n<atem:invoke name=\"a&amp;b&#39;c&gt;d&lt;e\">\n<atem:parameter name=\"k&amp;&#39;\">v</atem:parameter>\n</atem:invoke>\n</atem:function_calls>",
+   "name": "entities_in_invoke_and_param_names",
+   "output": [
+    [
+     "a&b'c>d<e",
+     {
+      "k&'": "v"
+     }
+    ]
+   ],
+   "tools": {}
+  },
+  {
    "body": "<atem:function_calls>\n<atem:invoke name=\"nope\">\n<atem:parameter name=\"x\">42</atem:parameter>\n</atem:invoke>\n</atem:function_calls>",
    "name": "tool_name_not_in_tools",
    "output": [
@@ -15154,6 +15167,129 @@
    "stream_tools": true,
    "thinking": true,
    "tools": null
+  },
+  {
+   "deltas": [
+    " to=user\u001f<|message|>x<|eot|>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "x"
+    }
+   ],
+   "finish": [],
+   "name": "header_trailing_unit_separator",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": []
+  },
+  {
+   "deltas": [
+    " ",
+    "t",
+    "o",
+    "=",
+    "u",
+    "s",
+    "e",
+    "r",
+    "\u001f",
+    "<",
+    "|",
+    "m",
+    "e",
+    "s",
+    "s",
+    "a",
+    "g",
+    "e",
+    "|",
+    ">",
+    "x",
+    "<",
+    "|",
+    "e",
+    "o",
+    "t",
+    "|",
+    ">"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "x"
+    }
+   ],
+   "finish": [],
+   "name": "header_trailing_unit_separator/chars",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": []
+  },
+  {
+   "deltas": [
+    "\u001c to=self <|message|>r<|eom|>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "r"
+    }
+   ],
+   "finish": [],
+   "name": "header_leading_file_separator",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": []
+  },
+  {
+   "deltas": [
+    "\u001c",
+    " ",
+    "t",
+    "o",
+    "=",
+    "s",
+    "e",
+    "l",
+    "f",
+    " ",
+    "<",
+    "|",
+    "m",
+    "e",
+    "s",
+    "s",
+    "a",
+    "g",
+    "e",
+    "|",
+    ">",
+    "r",
+    "<",
+    "|",
+    "e",
+    "o",
+    "m",
+    "|",
+    ">"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "r"
+    }
+   ],
+   "finish": [],
+   "name": "header_leading_file_separator/chars",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": []
   }
  ],
  "template_kwargs": [

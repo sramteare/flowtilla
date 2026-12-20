@@ -365,7 +365,7 @@ fn literal_tags_matches_corpus() {
 fn parse_calls_matches_corpus() {
     let cases = section(&read_corpus(), "parse_calls");
     assert!(!cases.is_empty(), "the corpus holds no parse_calls cases");
-    assert_eq!(cases.len(), 8, "the corpus holds 8 parse_calls cases");
+    assert_eq!(cases.len(), 9, "the corpus holds 9 parse_calls cases");
     let mut fails: Vec<String> = Vec::new();
 
     for case in &cases {
@@ -404,7 +404,7 @@ fn parse_calls_matches_corpus() {
 fn parser_matches_corpus() {
     let cases = section(&read_corpus(), "parser");
     assert!(!cases.is_empty(), "the corpus holds no parser cases");
-    assert_eq!(cases.len(), 48, "the corpus holds 48 parser cases");
+    assert_eq!(cases.len(), 52, "the corpus holds 52 parser cases");
     let mut fails: Vec<String> = Vec::new();
 
     for case in &cases {

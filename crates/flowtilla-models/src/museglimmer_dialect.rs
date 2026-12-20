@@ -16,8 +16,9 @@ use fancy_regex::Regex;
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
-use crate::parse::{decode_param, hold_back, tool_properties, Event, EventKind, ToolCall};
-use crate::pyfmt;
+use crate::parse::{
+    decode_param, hold_back, py_json_dumps_compact, py_strip, tool_properties, Event, EventKind, ToolCall,
+};
 use crate::qwen4_dialect::EffortInput;
 use crate::qwen_dialect::Caps;
 
@@ -290,81 +291,6 @@ pub fn parse_calls(body: &str, tools: &Map<String, Value>) -> Option<Vec<(String
     }
 }
 
-// ------------------------------------------------------------------ json
-
-/// Python's `json.dumps(value, ensure_ascii=False, separators=(",", ":"))`,
-/// what `_emit_calls` writes a call's arguments as: keys in insertion order
-/// (`preserve_order`), ints as ints, floats via their Python repr, strings
-/// escaped the Python way with nothing HTML-escaped.
-fn py_json_compact(value: &Value) -> String {
-    let mut out = String::new();
-    py_dump_into(value, &mut out);
-    out
-}
-
-fn py_dump_into(value: &Value, out: &mut String) {
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => {
-            if n.is_f64() {
-                if let Some(f) = n.as_f64() {
-                    out.push_str(&pyfmt::repr(f));
-                }
-            } else {
-                out.push_str(&n.to_string());
-            }
-        }
-        Value::String(s) => py_json_escaped(s, out),
-        Value::Array(a) => {
-            out.push('[');
-            for (k, item) in a.iter().enumerate() {
-                if k > 0 {
-                    out.push(',');
-                }
-                py_dump_into(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(o) => {
-            out.push('{');
-            for (k, (key, item)) in o.iter().enumerate() {
-                if k > 0 {
-                    out.push(',');
-                }
-                py_json_escaped(key, out);
-                out.push(':');
-                py_dump_into(item, out);
-            }
-            out.push('}');
-        }
-    }
-}
-
-/// A string as `json.dumps` with `ensure_ascii=False` escapes it: `\"`, `\\`,
-/// `\n`, `\r`, `\t`, `\b`, `\f`, the other control characters as lowercase
-/// `\u00xx`, and everything else raw (non-ASCII included).
-fn py_json_escaped(s: &str, out: &mut String) {
-    use std::fmt::Write as _;
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
 // ---------------------------------------------------------------- parser
 
 /// Python's `self.state` (basalt v0.10.0 museglimmer.py:74-79): `"header"` (a
@@ -447,12 +373,12 @@ impl GlimmerParser {
             }
             return false;
         };
-        let mut head = self.buf[..at].trim().to_string();
+        let mut head = py_strip(&self.buf[..at]).to_string();
         if let Some(rest) = head.strip_prefix(ROLE) {
-            head = rest.trim().to_string();
+            head = py_strip(rest).to_string();
         }
         let recipient = if let Some(rest) = head.strip_prefix("to=") {
-            rest.trim().to_string()
+            py_strip(rest).to_string()
         } else {
             head
         };
@@ -560,7 +486,7 @@ impl GlimmerParser {
                 });
                 out.push(Event {
                     kind: EventKind::ToolArgs,
-                    text: py_json_compact(&arguments),
+                    text: py_json_dumps_compact(&arguments),
                     call: Some(call.clone()),
                 });
             }
@@ -631,12 +557,12 @@ impl GlimmerParser {
                 }
             }
             GlimmerState::Header => {
-                if !self.buf.trim().is_empty() && !self.buf.contains(MESSAGE) {
+                if !py_strip(&self.buf).is_empty() && !self.buf.contains(MESSAGE) {
                     let mut text = std::mem::take(&mut self.buf);
                     if let Some(rest) = text.strip_prefix(START) {
                         text = rest.to_string();
                     }
-                    let trimmed = text.trim();
+                    let trimmed = py_strip(&text);
                     if !(trimmed.is_empty() || trimmed.starts_with("to=") || trimmed.starts_with(ROLE)) {
                         out.push(Event {
                             kind: EventKind::Content,
