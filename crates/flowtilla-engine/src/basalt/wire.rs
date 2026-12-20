@@ -156,6 +156,18 @@ pub struct EngineErr {
     pub fatal: bool,
 }
 
+/// One ` <match>:<held>[:turn]` word of a `PMATCH` line (process_slots.py:326-330): a `:turn`
+/// entry is a partial match that keeps the slot's latest turn checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmatchEntry {
+    /// The `match` number: prompt tokens the slot's held conversation covers.
+    pub matched: i64,
+    /// The `held` number: the engine's count for the slot.
+    pub held: i64,
+    /// Whether the word ended with `:turn`.
+    pub turn: bool,
+}
+
 /// One line of the engine's stdout.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineLine {
@@ -229,16 +241,15 @@ pub enum EngineLine {
     },
     /// `PROMPT ERR <why>` (process.py:1899-1901).
     PromptErr(String),
-    /// `PMATCH <handle> <match>:<held>[:turn] ...` (process_slots.py:316-338, `_meet`).  The pairs are
-    /// `Some` only when every one of them is `int:int` (after one `:turn` suffix is stripped): the engine
-    /// reads them positionally, one per slot, so a malformed pair shifts the later slots and the whole line
-    /// is refused (`None`, `turns` empty), as Python's `_meet` raises.  `turns` holds the 0-based positions
-    /// of the entries that ended with `:turn` - a partial match that keeps the slot's latest turn
-    /// checkpoint - stripped once each, as Python's `removesuffix(":turn")` does.
+    /// `PMATCH <handle> <match>:<held>[:turn] ...` (process_slots.py:316-338, `_meet`).  Each word
+    /// after the handle is parsed on its own into an `Ok` [`PmatchEntry`] (one `:turn` suffix
+    /// stripped, as Python's `removesuffix(":turn")` does) or an `Err` carrying the word: the
+    /// engine reads them positionally, one per slot, and only the first `batch` entries, so a
+    /// malformed word past the batch must not refuse the line here - the board refuses at the
+    /// first malformed entry within the batch, and the counter counts any `Err` on the line.
     Pmatch {
         handle: i64,
-        pairs: Option<Vec<(i64, i64)>>,
-        turns: Vec<usize>,
+        entries: Vec<Result<PmatchEntry, String>>,
         /// The line as received (unframed), so a reply whose pairs do not read
         /// can be named whole in the error instead of rebuilt as `PMATCH <handle>`.
         raw: String,
@@ -374,36 +385,25 @@ fn parse_startup(s: &str) -> Option<EngineLine> {
     if s.starts_with("PMATCH ") {
         let f = fields(s);
         if let Some(handle) = f.get(1).copied().and_then(int) {
-            let mut pairs = Vec::new();
-            let mut turns = Vec::new();
-            let mut malformed = false;
-            for (b, w) in f[2..].iter().enumerate() {
-                // `_meet` (process_slots.py:326-330): a `:turn` suffix comes off once, and its
-                // position is recorded before the rest must be exactly `int:int`.
-                let w = match w.strip_suffix(":turn") {
-                    Some(rest) => {
-                        turns.push(b);
-                        rest
+            // `_meet` (process_slots.py:326-330): a `:turn` suffix comes off once, and the
+            // rest must be exactly `int:int`. Each word reads on its own: a bad word is an
+            // `Err` carrying it, never a refusal of the words around it.
+            let entries = f[2..]
+                .iter()
+                .map(|w| {
+                    let (rest, turn) = match w.strip_suffix(":turn") {
+                        Some(rest) => (rest, true),
+                        None => (*w, false),
+                    };
+                    match rest.split_once(':').and_then(|(a, h)| Some((int(a)?, int(h)?))) {
+                        Some((matched, held)) => Ok(PmatchEntry { matched, held, turn }),
+                        None => Err(w.to_string()),
                     }
-                    None => *w,
-                };
-                if let Some((a, h)) = w.split_once(':') {
-                    if let (Some(a), Some(h)) = (int(a), int(h)) {
-                        pairs.push((a, h));
-                        continue;
-                    }
-                }
-                malformed = true;
-            }
-            let (pairs, turns) = if malformed {
-                (None, Vec::new())
-            } else {
-                (Some(pairs), turns)
-            };
+                })
+                .collect();
             return Some(EngineLine::Pmatch {
                 handle,
-                pairs,
-                turns,
+                entries,
                 raw: s.to_string(),
             });
         }

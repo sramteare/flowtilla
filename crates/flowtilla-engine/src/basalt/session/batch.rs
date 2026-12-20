@@ -67,11 +67,11 @@ pub struct BatchCore {
     pub(super) left: i64,
     /// `extra`: what the held prompt plus this request's earlier runs already produced (P1448).
     pub(super) extra: Vec<i64>,
-    /// `meet`: per slot, the prompt tokens its idle conversation covers (P1449).
-    pub(super) meet: Vec<i64>,
-    /// `turns` (`process_batch.py:59`): the slots whose latest-turn match `meet` carries - a match of
-    /// the latest turn belongs to this prompt and epoch only; `note(slot)` does not touch it.
-    pub(super) turns: Vec<usize>,
+    /// `meet`: per slot, the prompt tokens its idle conversation covers (P1449), with the
+    /// `:turn` flag folded into each slot's value (`process_batch.py:59`): a match of the
+    /// latest turn belongs to this prompt and epoch only; `note(slot)` updates the match
+    /// but does not touch the turn flag.
+    pub(super) meet: Vec<super::SlotMatch>,
     /// `epoch`: the slot epochs `meet` was read at; a moved epoch means "covers nothing" (P1449, P1470).
     pub(super) epoch: Vec<i64>,
     /// `held["handle"]` (P1430); meaningless until `held_ok`.
@@ -140,7 +140,6 @@ impl BatchCore {
             left: spec.max_new,
             extra: Vec::new(),
             meet: Vec::new(),
-            turns: Vec::new(),
             epoch: Vec::new(),
             handle: 0,
             held_ok: false,

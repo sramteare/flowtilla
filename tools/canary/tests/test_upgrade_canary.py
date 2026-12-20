@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+import importlib.util, json, os, re, signal, subprocess, sys, tempfile, threading, time, unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location(
+    "upgrade_canary_mod", Path(__file__).resolve().parent.parent / "upgrade_canary.py")
+assert _spec is not None and _spec.loader is not None
+UC = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(UC)
+
+ROOT = Path(__file__).resolve().parent.parent.parent.parent
+SCRIPT = ROOT / "tools" / "canary" / "upgrade_canary.py"
+FAKE = ROOT / "tools" / "canary" / "fake_flowtilla.py"
+TMP_PARENT = ROOT / "logs" / "tmp"
+
+def free_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+class FakeRouter:
+    """Copied pattern from test_canary.py (not imported)."""
+    def __init__(self):
+        self.reservations = {}
+        self.calls = []
+        self.reserve_status: int | None = None
+        self.release_status: int | None = None
+        self.free_mib = 97000
+        self.forget_after_gets: int | None = None
+        self.get_count = 0
+        self._forgotten = False
+        self.lock = threading.Lock()
+        outer = self
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+            def do_GET(self):
+                with outer.lock:
+                    outer.calls.append(("GET", "/v1/cards", None))
+                    outer.get_count += 1
+                    if outer.forget_after_gets and not outer._forgotten \
+                            and outer.get_count >= outer.forget_after_gets:
+                        outer._forgotten = True
+                        outer.reservations.clear()
+                body = outer.cards_json()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                try:
+                    payload = json.loads(self.rfile.read(length) or b"{}")
+                except Exception:
+                    payload = {}
+                with outer.lock:
+                    outer.calls.append(("POST", "/v1/cards", payload))
+                if "reserve" in payload:
+                    if outer.reserve_status:
+                        self.send_response(outer.reserve_status)
+                        self.end_headers()
+                        return
+                    card = int(payload["reserve"][0])
+                    with outer.lock:
+                        outer.reservations[card] = {"holder": payload.get("holder"),
+                                                    "pid": payload.get("pid")}
+                    self.send_response(200)
+                    self.end_headers()
+                    return
+                if "release" in payload:
+                    if outer.release_status:
+                        self.send_response(outer.release_status)
+                        self.end_headers()
+                        return
+                    with outer.lock:
+                        outer.reservations.pop(int(payload["release"][0]), None)
+                    self.send_response(200)
+                    self.end_headers()
+                    return
+                self.send_response(400)
+                self.end_headers()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=lambda: self.httpd.serve_forever(poll_interval=0.05), daemon=True)
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}"
+    def cards_json(self):
+        cards = []
+        for n in range(4):
+            res = self.reservations.get(n)
+            cards.append({"card": n, "reserved_by": None if res is None else res["holder"],
+                          "residents": [] if res is None else [res["holder"]], "free_mib": self.free_mib})
+        return json.dumps({"cards": cards}).encode()
+    def start(self):
+        self.thread.start()
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+    def reserves(self):
+        with self.lock:
+            return [c for c in self.calls if c[0] == "POST" and "reserve" in (c[2] or {})]
+    def releases(self):
+        with self.lock:
+            return [c for c in self.calls if c[0] == "POST" and "release" in (c[2] or {})]
+
+class UpgradeCanaryTest(unittest.TestCase):
+    def setUp(self):
+        TMP_PARENT.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix="upgrade-canary-", dir=str(TMP_PARENT))
+        self.dir = Path(self.tmp.name)
+        self.router = FakeRouter()
+        self.router.start()
+        self.addCleanup(self.router.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.pack = self.dir / "pack.bin"
+        self.pack.write_bytes(b"fake pack")
+        self.out = self.dir / "out"
+    def knobs(self, name, fast=False, **kw):
+        path = self.dir / name
+        data = {"decode_tok_s": 200, "ttft_ms": 200, "decode_scale": 1.0,
+                "drop_tool_call": False, "vision": True, "finish": "length",
+                "never_ready": False, "usage_chunk": True,
+                "props_missing": False, "no_modalities": False, "no_finish": False,
+                 "perf_no_usage": False, "perf_fail_first": False,
+                "spawn_stubborn_child": False, "hang_health": False}
+        if fast:
+            data.update({"ttft_ms": 100, "decode_tok_s": 400})
+        data.update(kw)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+    def make_canary(self, extra=()):
+        # Build a Canary without running it, for unit-level probe tests.
+        args = UC.parse_args(["--dry-run", "--router", self.router.url,
+                              "--card", "0", "--flowtilla", str(FAKE),
+                              "--current-engine", str(self.knobs("u-cur.json", fast=True)),
+                              "--candidate-engine", str(self.knobs("u-cand.json", fast=True)),
+                              "--pack", str(self.pack), "--alias", "test-alias",
+                              "--port", str(free_port()), "--out", str(self.out),
+                              "--ready-timeout", "5", "--runs", "3", *extra])
+        return UC.Canary(args)
+    def args(self, cur, cand, extra=()):
+        return [sys.executable, str(SCRIPT), "--dry-run", "--router", self.router.url,
+                "--card", "0", "--flowtilla", str(FAKE), "--current-engine", str(cur),
+                "--candidate-engine", str(cand), "--pack", str(self.pack), "--alias", "test-alias",
+                "--port", str(free_port()), "--out", str(self.out),
+                "--ready-timeout", "10", "--runs", "3", *extra]
+    def run_canary(self, cur, cand, extra=()):
+        proc = subprocess.run(self.args(cur, cand, extra), capture_output=True, text=True, timeout=50)
+        return proc
+    def report_md(self):
+        return (self.out / "report.md").read_text(encoding="utf-8")
+    def report_json(self):
+        return json.loads((self.out / "report.json").read_text(encoding="utf-8"))
+    def assert_check(self, check, result):
+        rows = [ln for ln in self.report_md().splitlines() if ln.startswith(f"| {check} |")]
+        self.assertTrue(rows, self.report_md())
+        self.assertIn(f"| {result} |", rows[0], rows[0])
+        self.assertTrue(any(c["check"] == check and c["result"] == result
+                            for c in self.report_json()["checks"]), self.report_json())
+    def test_identical_engines_pass(self):
+        proc = self.run_canary(self.knobs("cur.json"), self.knobs("cand.json"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Overall: PASS", self.report_md())
+        self.assertEqual(self.report_json()["overall"], "PASS")
+        self.assertEqual(len(self.router.reserves()), 1)
+        self.assertEqual(len(self.router.releases()), 1)
+        for check in ("conversation", "tool", "image", "compare:1", "compare:2",
+                      "compare:3", "compare:4", "perf:decode", "perf:prefill",
+                      "perf:ttft", "release"):
+            self.assert_check(check, "PASS")
+    def test_decode_30_percent_slower_fails(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, decode_tok_s=140))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("perf:decode", "FAIL")
+    def test_candidate_drops_tool_call_fails(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, drop_tool_call=True))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("tool", "FAIL")
+    def test_finish_stop_where_current_length_fails(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, finish="stop"))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("compare:1", "FAIL")
+    def test_event_shape_differs_fails(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, usage_chunk=False))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("compare:1", "FAIL")
+        self.assertIn("event shape", self.report_md())
+    def test_candidate_never_ready_releases(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", never_ready=True),
+                               extra=("--ready-timeout", "3"))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("start:candidate", "FAIL")
+        self.assertEqual(len(self.router.releases()), 1)
+        # Item 12: start failure makes comparison rows FAIL, not SKIP.
+        for check in ("conversation", "tool", "image", "compare:1", "perf:decode"):
+            self.assert_check(check, "FAIL")
+        self.assertIn("not reached on candidate", self.report_md())
+    def test_threshold_9_percent_passes(self):
+        proc = self.run_canary(self.knobs("cur.json"), self.knobs("cand.json", decode_scale=1.10),
+                               extra=("--threshold", "10"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assert_check("perf:decode", "PASS")
+        row = [c for c in self.report_json()["checks"] if c["check"] == "perf:decode"][0]
+        self.assertRegex(row["note"], r"change -9\.\d+%")
+    def test_threshold_11_percent_fails(self):
+        proc = self.run_canary(self.knobs("cur.json"), self.knobs("cand.json", decode_scale=1.13),
+                               extra=("--threshold", "10"))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("perf:decode", "FAIL")
+        row = [c for c in self.report_json()["checks"] if c["check"] == "perf:decode"][0]
+        self.assertRegex(row["note"], r"change -11\.\d+%")
+    def test_vision_auto_non_vision_skips_image(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True, vision=False),
+                               self.knobs("cand.json", fast=True, vision=False))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assert_check("image", "SKIP")
+    def test_router_refuses_reservation_exit_2(self):
+        self.router.reserve_status = 409
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True))
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(len(self.router.reserves()), 1)
+        self.assertEqual(len(self.router.releases()), 0)
+        self.assertFalse((self.out / "config-candidate.json").exists())
+    def test_sigterm_during_candidate(self):
+        proc = subprocess.Popen(self.args(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True)),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            # Wait until candidate phase: candidate config written.
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and not (self.out / "config-candidate.json").exists():
+                time.sleep(0.1)
+            self.assertTrue((self.out / "config-candidate.json").exists())
+            time.sleep(0.5)
+            proc.send_signal(signal.SIGTERM)
+            out, _ = proc.communicate(timeout=20)
+            self.assertEqual(proc.returncode, 143, out)
+            # Card released.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not self.router.releases():
+                time.sleep(0.1)
+            self.assertTrue(self.router.releases(), out)
+            # No candidate fake flowtilla left: scan /proc for a python process
+            # whose argv names this run's candidate config (pgrep -f would match
+            # any outer shell whose command line mentions the fake).
+            time.sleep(0.3)
+            alive = []
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    argv = (entry / "cmdline").read_bytes().split(b"\0")
+                except Exception:
+                    continue
+                if any(a.decode(errors="replace").endswith("fake_flowtilla.py") for a in argv) \
+                        and any("config-candidate.json" in a.decode(errors="replace") for a in argv):
+                    alive.append(entry.name)
+            self.assertEqual(alive, [], out)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=5)
+    # --- Item 1: fragmented streaming tool calls ---
+    def test_check_tool_answer_fragmented(self):
+        args = json.dumps({"city": "Paris"})
+        events = [(0.0, {"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "c1", "type": "function",
+             "function": {"name": "get_weather", "arguments": ""}}]}}]}),
+                  (0.1, {"choices": [{"delta": {"tool_calls": [
+                      {"index": 0, "function": {"arguments": args[:4]}}]}}]}),
+                  (0.2, {"choices": [{"delta": {"tool_calls": [
+                      {"index": 0, "function": {"arguments": args[4:]}}]}}]}),
+                  (0.3, "DONE")]
+        ok, why, found = UC.check_tool_answer(None, events)
+        self.assertTrue(ok, why)
+        self.assertEqual(found, {"city": "Paris"})
+    # --- Item 2: /metrics loaded rule + generated config ---
+    def test_metrics_loaded_rule(self):
+        good = {"models": [{"id": "test-alias", "status": {"value": "loaded"}}]}
+        self.assertTrue(UC.metrics_loaded(good, "test-alias"))
+        self.assertFalse(UC.metrics_loaded({"models": [{"id": "test-alias", "status": {"value": "loading"}}]}, "test-alias"))
+        self.assertFalse(UC.metrics_loaded({"models": [{"id": "other", "status": {"value": "loaded"}}]}, "test-alias"))
+        self.assertFalse(UC.metrics_loaded({"models": [{"name": "test-alias", "value": "loaded"}]}, "test-alias"))
+        self.assertFalse(UC.metrics_loaded({"models": []}, "test-alias"))
+        self.assertFalse(UC.metrics_loaded("not json", "test-alias"))
+    def test_generated_config_server_and_cache_min(self):
+        canary = self.make_canary()
+        self.out.mkdir(parents=True, exist_ok=True)
+        path = canary.write_config("current", self.knobs("cfg.json", fast=True))
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(cfg["server"], {"model-cache-mib": 0})
+        self.assertEqual(cfg["models"][0]["conversation-cache-min-tokens"], 1024)
+    # --- Item 4: failed release fails the run ---
+    def test_release_refused_fails(self):
+        self.router.release_status = 500
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True),
+                               extra=("--release-retry", "1"))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("release", "FAIL")
+        self.assertTrue(self.router.releases())
+    # --- Item 5: re-reserve after router restart ---
+    def test_rereserve_mid_run(self):
+        # GETs: 1 clear-wait, then 5 probe steps for current; forget on the
+        # perf-step GET so the next probe step must re-reserve.
+        self.router.forget_after_gets = 6
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("re-reserved after a router restart", proc.stdout)
+        self.assertEqual(len(self.router.reserves()), 2)
+        self.assertEqual(len(self.router.releases()), 1)
+    # --- Item 6: low free_mib never clears ---
+    def test_clear_low_free_mib_exit_2(self):
+        self.router.free_mib = 1000
+        proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True),
+                               extra=("--clear-timeout", "2", "--min-free-mib", "80000"))
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(len(self.router.releases()), 1)
+        self.assertFalse((self.out / "config-current.json").exists())
+    # --- Item 7: stubborn child is group-killed ---
+    def test_stubborn_child_killed(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True, spawn_stubborn_child=True),
+                               self.knobs("cand.json", fast=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        time.sleep(0.5)
+        alive = []
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                cmdline = (entry / "cmdline").read_bytes().decode(errors="replace")
+                stat = (entry / "stat").read_bytes().decode(errors="replace")
+            except Exception:
+                continue
+            if "STUBBORN_CANARY_CHILD" in cmdline:
+                alive.append((entry.name, cmdline, stat.rsplit(")", 1)[-1].split()))
+        self.assertEqual(alive, [])
+    # --- Item 8: perf prompts have unique nonce lines ---
+    def test_perf_prompts_unique_nonce(self):
+        canary = self.make_canary()
+        prompts = []
+        orig = UC.http_stream
+        def fake_stream(url, body, headers=None, timeout=300):
+            prompts.append(body["messages"][0]["content"])
+            base = time.monotonic()
+            events = [(base + 0.1, {"choices": [{"delta": {"content": "x "}}]}),
+                      (base + 0.2, {"choices": [{"delta": {"content": "y "}}]}),
+                      (base + 0.2, {"choices": [{"delta": {}, "finish_reason": "length"}]}),
+                      (base + 0.2, {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 10}}),
+                      (base + 0.2, "DONE")]
+            return 200, events
+        canary.engines["current"] = {"probes": {}}
+        try:
+            UC.http_stream = fake_stream
+            # ensure_reserved would hit the router; it succeeds (reserved_by None triggers a reserve)
+            canary.probe_perf("current", canary.engines["current"])
+        finally:
+            UC.http_stream = orig
+        self.assertEqual(len(prompts), 3)
+        first_lines = [p.splitlines()[0] for p in prompts]
+        self.assertTrue(all(l.startswith("Unique nonce: ") for l in first_lines), first_lines)
+        self.assertEqual(len(set(first_lines)), 3)
+    # --- Item 9a: /props missing / no modalities, vision auto -> FAIL ---
+    def test_vision_auto_props_missing_fails(self):
+        for kw in ({"props_missing": True}, {"no_modalities": True}):
+            with self.subTest(**kw):
+                # Fresh out dir per subTest to avoid stale reports.
+                self.out = self.dir / ("out-" + ("missing" if kw.get("props_missing") else "nomod"))
+                proc = self.run_canary(self.knobs("cur.json", fast=True, **kw),
+                                       self.knobs("cand.json", fast=True, **kw))
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assert_check("vision:current", "FAIL")
+                self.assertIn("cannot tell whether the model reads images", self.report_md())
+    # --- Item 9b: missing finish_reason -> compare FAIL ---
+    def test_compare_no_finish_fails(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True),
+                               self.knobs("cand.json", fast=True, no_finish=True))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("compare:1", "FAIL")
+    # --- Item 9c: perf fewer timed runs than --runs ---
+    def test_perf_fail_first_fails_with_count(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True),
+                               self.knobs("cand.json", fast=True, perf_fail_first=True))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("FAIL perf:candidate", proc.stdout)
+        self.assertIn("2/3 timed runs", proc.stdout)
+        self.assert_check("perf:decode", "FAIL")
+        self.assertIn("not reached on candidate", self.report_md())
+    def test_perf_no_usage_no_median_fails(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True),
+                               self.knobs("cand.json", fast=True, perf_no_usage=True))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("perf:decode", "FAIL")
+        self.assertIn("not reached on candidate", self.report_md())
+    # --- Item 9d: compare row counts differ ---
+    def test_compare_row_count_mismatch_fails(self):
+        canary = self.make_canary()
+        row = {"prompt": "p", "prompt_tokens": 5, "completion_tokens": 2,
+               "finish_reason": "length", "event_shape": ["role", "content"]}
+        canary.engines = {"current": {"probes": {"compare": {"status": "PASS", "prompts": [row, row]}}},
+                          "candidate": {"probes": {"compare": {"status": "PASS", "prompts": [row]}}}}
+        canary.compare_prompts()
+        self.assertTrue(any(c["check"] == "compare:1" and c["result"] == "FAIL"
+                            and "row count differs" in c["note"] for c in canary.checks), canary.checks)
+    # --- Item 10: first conversation turn is long enough ---
+    def test_conversation_first_turn_long(self):
+        canary = self.make_canary()
+        canary.engines["current"] = {"probes": {}}
+        captured = []
+        orig = UC.http_req
+        def fake_req(method, url, body=None, timeout=300, headers=None):
+            if method == "POST" and isinstance(body, dict) and "messages" in body:
+                captured.append([dict(m) for m in body["messages"]])
+            return 200, {"choices": [{"message": {"content": "ok"}}],
+                         "usage": {"prompt_tokens": 2000, "completion_tokens": 2,
+                                   "prompt_tokens_details": {"cached_tokens": 100}}}
+        try:
+            UC.http_req = fake_req
+            canary.probe_conversation("current", canary.engines["current"])
+        finally:
+            UC.http_req = orig
+        self.assertTrue(captured)
+        first = captured[0][0]["content"]
+        self.assertGreaterEqual(len(first) // 4, 1500, len(first))
+    # --- Item 11: SIGTERM while polling /health ---
+    def test_sigterm_while_polling_health(self):
+        proc = subprocess.Popen(self.args(self.knobs("cur.json", fast=True, hang_health=True),
+                                          self.knobs("cand.json", fast=True),
+                                          extra=("--ready-timeout", "30")),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            time.sleep(1.0)
+            proc.send_signal(signal.SIGTERM)
+            out, _ = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 143, out)
+            self.assertEqual(len(self.router.releases()), 1)
+            self.assertTrue((self.out / "report.md").exists())
+            self.assertTrue((self.out / "report.json").exists())
+            row = [c for c in self.report_json()["checks"] if c["check"] == "interrupted"]
+            self.assertTrue(row and row[0]["result"] == "FAIL" and "start:current" in row[0]["note"],
+                            self.report_json())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=5)
+    # --- Item 13: invalid timings rejected, decode formula ---
+    def test_perf_invalid_timings_rejected(self):
+        canary = self.make_canary()
+        canary.engines["current"] = {"probes": {}}
+        orig = UC.http_stream
+        def bad_stream(url, body, headers=None, timeout=300):
+            # first == last, ct == 1
+            events = [(1.0, {"choices": [{"delta": {"content": "x "}}]}),
+                      (1.0, {"choices": [{"delta": {}, "finish_reason": "length"}]}),
+                      (1.0, {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 1}}),
+                      (1.0, "DONE")]
+            return 200, events
+        try:
+            UC.http_stream = bad_stream
+            canary.probe_perf("current", canary.engines["current"])
+        finally:
+            UC.http_stream = orig
+        probe = canary.engines["current"]["probes"]["perf"]
+        self.assertEqual(probe["status"], "FAIL")
+        self.assertNotIn("median", probe)
+    def test_perf_decode_formula(self):
+        canary = self.make_canary()
+        canary.engines["current"] = {"probes": {}}
+        orig = UC.http_stream
+        def good_stream(url, body, headers=None, timeout=300):
+            base = time.monotonic()
+            events = [(base + 1.0, {"choices": [{"delta": {"content": "x "}}]}),
+                      (base + 2.0, {"choices": [{"delta": {"content": "y "}}]}),
+                      (base + 2.0, {"choices": [{"delta": {}, "finish_reason": "length"}]}),
+                      (base + 2.0, {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 11}}),
+                      (base + 2.0, "DONE")]
+            return 200, events
+        try:
+            UC.http_stream = good_stream
+            canary.probe_perf("current", canary.engines["current"])
+        finally:
+            UC.http_stream = orig
+        med = canary.engines["current"]["probes"]["perf"]["median"]
+        self.assertAlmostEqual(med["decode_tok_s"], 10.0)  # (11-1) / (2.0-1.0)
+    # --- Item 14: unexpected exception writes report, exit 2 ---
+    def test_unexpected_exception_report_exit_2(self):
+        canary = self.make_canary()
+        orig = UC.Canary.reserve
+        def boom(self):
+            raise RuntimeError("boom-unexpected")
+        try:
+            UC.Canary.reserve = boom
+            rc = UC.main(["--dry-run", "--router", self.router.url, "--card", "0",
+                          "--flowtilla", str(FAKE), "--current-engine", str(self.knobs("x-cur.json", fast=True)),
+                          "--candidate-engine", str(self.knobs("x-cand.json", fast=True)),
+                          "--pack", str(self.pack), "--alias", "test-alias",
+                          "--port", str(free_port()), "--out", str(self.out),
+                          "--ready-timeout", "5"])
+        finally:
+            UC.Canary.reserve = orig
+        self.assertEqual(rc, 2)
+        data = self.report_json()
+        self.assertIn("Traceback", data.get("traceback", ""))
+        self.assertIn("boom-unexpected", data.get("traceback", ""))
+    def test_http_stream_returns_real_status(self):
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+            def do_POST(self):
+                self.send_response(503)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        httpd.daemon_threads = True
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            code, events = UC.http_stream(f"http://127.0.0.1:{httpd.server_address[1]}/x", {})
+            self.assertEqual(code, 503)
+            self.assertIsNone(events)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+    def test_no_home_paths_in_new_files(self):
+        home_needle = "/" + "home" + "/"
+        tilde_needle = "~" + "/"
+        for path in [SCRIPT, FAKE, Path(__file__), ROOT / "tools" / "canary" / "UPGRADE.md"]:
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn(home_needle, text, path.name)
+            self.assertNotIn(tilde_needle, text, path.name)
+
+if __name__ == "__main__":
+    unittest.main()

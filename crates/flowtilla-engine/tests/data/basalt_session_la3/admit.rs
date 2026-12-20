@@ -3,7 +3,7 @@
 
 use flowtilla_engine::basalt::session::batch::BatchCore;
 use flowtilla_engine::basalt::session::{Core, End, Input, Output, Prompt, SessionError, SessionSpec, SlotBoard};
-use flowtilla_engine::basalt::wire::{Command, EngineLine, Ids};
+use flowtilla_engine::basalt::wire::{Command, EngineLine, Ids, PmatchEntry};
 
 use super::support::{bytes_ids, facts, t};
 
@@ -66,8 +66,16 @@ pub(super) fn pmatch(core: &mut BatchCore, board: &mut SlotBoard, now: f64, pair
         now,
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
-            pairs: Some(pairs),
-            turns: Vec::new(),
+            entries: pairs
+                .into_iter()
+                .map(|(matched, held)| {
+                    Ok(PmatchEntry {
+                        matched,
+                        held,
+                        turn: false,
+                    })
+                })
+                .collect(),
             raw: String::new(),
         }),
     )
@@ -395,8 +403,11 @@ fn a_moved_epoch_on_an_idle_held_slot_sends_the_core_attaching_again() {
         4.0,
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
-            pairs: Some(vec![(0, 7)]),
-            turns: Vec::new(),
+            entries: vec![Ok(PmatchEntry {
+                matched: 0,
+                held: 7,
+                turn: false,
+            })],
             raw: String::new(),
         }),
     );

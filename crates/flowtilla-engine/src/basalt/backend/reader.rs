@@ -300,7 +300,7 @@ pub fn unknown_protocol_word(line: &str) -> bool {
 
 /// EU2 fix 2: what a line that is not understood is. `Malformed` - a known
 /// protocol word whose reply [`wire::EngineLine::parse`] refuses (`Other`, or
-/// a `Pmatch` whose pairs do not read); `UnknownWord` - a first word of the
+/// a `Pmatch` with an `Err` entry); `UnknownWord` - a first word of the
 /// protocol-word shape that no known word matches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotUnderstood {
@@ -315,7 +315,7 @@ pub enum NotUnderstood {
 /// whitespace-separated word of the unframed line decides, by whole-word
 /// equality against the known words - never by prefix, so `DONE_EXTRA`
 /// is not `DONE` and `READY2` is not `READY`. A known word counts only
-/// when `parse` refuses it (`Other`) or yields a `Pmatch` with no pairs;
+/// when `parse` refuses it (`Other`) or yields a `Pmatch` with an `Err` entry;
 /// tolerated parses (`P`, `RESUME`, `BP 0`) are understood. Otherwise a
 /// first word of the [`unknown_protocol_word`] shape is an unknown word,
 /// except `CUDA`, engine chatter of that shape. The caller counts the
@@ -330,11 +330,13 @@ pub fn not_understood(line: &str) -> Option<NotUnderstood> {
         .any(|p| p.trim_end() == word)
         || wire::AUTO_FLAGS.trim_end() == word;
     if known {
-        return matches!(
-            wire::EngineLine::parse(s),
-            wire::EngineLine::Other(_) | wire::EngineLine::Pmatch { pairs: None, .. }
-        )
-        .then_some(NotUnderstood::Malformed);
+        // A `Pmatch` is malformed when ANY entry is `Err`, even past the batch the
+        // session would read: that is a wire fact, not the session's meet.
+        let parsed = wire::EngineLine::parse(s);
+        let malformed = matches!(parsed, wire::EngineLine::Other(_))
+            || matches!(&parsed, wire::EngineLine::Pmatch { entries, .. }
+                if entries.iter().any(Result::is_err));
+        return malformed.then_some(NotUnderstood::Malformed);
     }
     if word != "CUDA" && unknown_protocol_word(word) {
         return Some(NotUnderstood::UnknownWord);

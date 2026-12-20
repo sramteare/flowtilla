@@ -8,10 +8,12 @@
 //! test data. The fairness rows of `try_take` and the `_meet` reply follow `process.py` by the
 //! P-lines `board.rs` cites.
 
+use flowtilla_engine::basalt::session::SlotMatch;
 use flowtilla_engine::basalt::session::{
     AdmissionQueue, BatchFacts, EngineFacts, InfoFacts, SlotBoard, TakeResult, SHARED_HEAD_MIN, SOLO_AGAIN_MAX,
     SOLO_AGAIN_MIN_LEFT,
 };
+use flowtilla_engine::basalt::wire::{EngineLine, PmatchEntry};
 
 const U: [f64; 4] = [0.0, 1.0, 2.0, 3.0];
 const F: [bool; 4] = [false; 4];
@@ -411,7 +413,12 @@ fn pick_slot_matches_python() {
     let mut bad: Vec<String> = Vec::new();
     for (i, c) in PICK.iter().enumerate() {
         let board = board4(&c.t);
-        let got = board.pick_slot(c.meet, c.size, c.ses, c.pin, &[]);
+        let meet: Vec<SlotMatch> = c
+            .meet
+            .iter()
+            .map(|&matched| SlotMatch { matched, turn: false })
+            .collect();
+        let got = board.pick_slot(&meet, c.size, c.ses, c.pin);
         if got != c.want {
             bad.push(format!("{i:02}: got {got:?}, Python {want:?}", want = c.want));
         }
@@ -608,47 +615,60 @@ fn release_control_frees_the_lines_unconditionally() {
 // 4. the `_meet` reply (P1921-1938)
 // ---------------------------------------------------------------------------------------------
 
-fn words(line: &str) -> Vec<String> {
-    line.split(' ').map(str::to_string).collect()
+/// Parse a line through the wire, as the real path does, and return its entries and raw line.
+fn parsed(line: &str) -> (Vec<Result<PmatchEntry, String>>, String) {
+    let EngineLine::Pmatch { entries, raw, .. } = EngineLine::parse(line) else {
+        panic!("{line} must parse as PMATCH");
+    };
+    (entries, raw)
+}
+
+fn sm(matched: i64, turn: bool) -> SlotMatch {
+    SlotMatch { matched, turn }
 }
 
 #[test]
 fn pmatch_reply_moves_idle_held() {
     let mut b = SlotBoard::new(3);
     b.busy[1] = true;
-    let (meet, turns) = b.apply_pmatch(&words("PMATCH 7 5:3 9:8 0:0"), 3).unwrap();
-    assert_eq!(meet, vec![5, 9, 0]);
-    assert_eq!(turns, Vec::<usize>::new());
+    let (entries, raw) = parsed("PMATCH 7 5:3 9:8 0:0");
+    assert_eq!(
+        b.apply_pmatch(&entries, 3, &raw).unwrap(),
+        vec![sm(5, false), sm(9, false), sm(0, false)]
+    );
     assert_eq!(b.held[0], 3); // idle: the engine's count corrects ours (P1932-1933)
     assert_eq!(b.held[1], 0); // busy: untouched
     assert_eq!(b.held[2], 0);
     // fewer words than slots: the rest stay 0, no held correction there
+    let (entries, raw) = parsed("PMATCH 8 4:2");
     assert_eq!(
-        b.apply_pmatch(&words("PMATCH 8 4:2"), 3).unwrap(),
-        (vec![4, 0, 0], Vec::<usize>::new())
+        b.apply_pmatch(&entries, 3, &raw).unwrap(),
+        vec![sm(4, false), sm(0, false), sm(0, false)]
     );
     assert_eq!(b.held[0], 2);
     assert_eq!(b.held[2], 0);
     // words past `batch` are never read (P1930): a malformed one there is no error
-    assert_eq!(
-        b.apply_pmatch(&words("PMATCH 9 1:1 oops"), 1).unwrap(),
-        (vec![1], Vec::<usize>::new())
-    );
+    let (entries, raw) = parsed("PMATCH 9 1:1 oops");
+    assert_eq!(b.apply_pmatch(&entries, 1, &raw).unwrap(), vec![sm(1, false)]);
     // malformed: Python's `EngineError` text (P1936-1938), the slots read before the bad word
     // keeping their correction as Python's loop leaves it
-    let err = b.apply_pmatch(&words("PMATCH 9 1:1 oops:1 2:2"), 3).unwrap_err();
+    let (entries, raw) = parsed("PMATCH 9 1:1 oops:1 2:2");
+    let err = b.apply_pmatch(&entries, 3, &raw).unwrap_err();
     assert_eq!(
         err,
         "the engine's reply to a prompt was not understood: PMATCH 9 1:1 oops:1 2:2"
     );
     assert_eq!(b.held[0], 1);
     assert_eq!(b.held[2], 0);
-    assert!(b.apply_pmatch(&words("PMATCH 9 1:2:3"), 3).is_err()); // too many values
-    assert!(b.apply_pmatch(&words("PMATCH 9 1"), 3).is_err()); // too few
-                                                               // a bare `PMATCH <handle>` answers all-zero without an error
+    let (entries, raw) = parsed("PMATCH 9 1:2:3");
+    assert!(b.apply_pmatch(&entries, 3, &raw).is_err()); // too many values
+    let (entries, raw) = parsed("PMATCH 9 1");
+    assert!(b.apply_pmatch(&entries, 3, &raw).is_err()); // too few
+                                                         // a bare `PMATCH <handle>` answers all-zero without an error
+    let (entries, raw) = parsed("PMATCH 10");
     assert_eq!(
-        b.apply_pmatch(&words("PMATCH 10"), 2).unwrap(),
-        (vec![0, 0], Vec::<usize>::new())
+        b.apply_pmatch(&entries, 2, &raw).unwrap(),
+        vec![sm(0, false), sm(0, false)]
     );
 }
 
