@@ -531,3 +531,8 @@ reason = "the faithful port of `EngineVision._encode_pinned` (basalt @ 0db0a4faa
 path = "crates/flowtilla-engine/src/basalt/vision/cache.rs"
 lints = ["clippy::case_sensitive_file_extension_comparisons"]
 reason = "the tests check the scratch-file names the cache itself wrote (`.sve`, `.part`, `.img`, `.vid`): our own names, not a user's, and the platform is the one the cache runs on"
+
+[[allow]]
+path = "crates/flowtilla-models/tests/tool_calls_v010.rs"
+lints = ["clippy::too_many_lines", "clippy::assert_is_empty"]
+reason = "the golden-corpus runner walks every v0.10.0 tool-call case kind in one loop, and asserts the generated corpus is not empty before comparing it"

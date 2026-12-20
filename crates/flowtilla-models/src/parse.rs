@@ -597,7 +597,134 @@ pub fn forced_call(
     Ok((Some(tools.clone()), Some(open)))
 }
 
-/// Python `_text_kinds` (frontend.py:1037-1073): `(text, null)` for a
+/// Python `_is_string_choice_union` (tool_calls.py:211-233): a `oneOf`/`anyOf`
+/// of finite string `const`/`enum` branches that can be written as raw text.
+fn is_string_choice_union(schema: &Value) -> bool {
+    let Some(obj) = schema.as_object() else {
+        return false;
+    };
+    let forms = ["oneOf", "anyOf"].iter().filter(|k| obj.contains_key(**k)).count();
+    if forms != 1
+        || obj
+            .keys()
+            .any(|k| !matches!(k.as_str(), "oneOf" | "anyOf" | "title" | "description"))
+    {
+        return false;
+    }
+    let form = if obj.contains_key("oneOf") { "oneOf" } else { "anyOf" };
+    let Some(branches) = obj.get(form).and_then(Value::as_array) else {
+        return false;
+    };
+    if branches.is_empty() {
+        return false;
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for branch in branches {
+        let Some(b) = branch.as_object() else {
+            return false;
+        };
+        if b.keys()
+            .any(|k| !matches!(k.as_str(), "type" | "enum" | "const" | "title" | "description"))
+        {
+            return false;
+        }
+        let bt = match b.get("type") {
+            None => "string",
+            Some(Value::String(t)) => t.as_str(),
+            Some(_) => return false,
+        };
+        if bt != "string" || b.contains_key("enum") == b.contains_key("const") {
+            return false;
+        }
+        let values: Vec<&str> = if let Some(arr) = b.get("enum").and_then(Value::as_array) {
+            if arr.is_empty() {
+                return false;
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for v in arr {
+                let Some(s) = v.as_str() else {
+                    return false;
+                };
+                out.push(s);
+            }
+            out
+        } else if let Some(Value::String(s)) = b.get("const") {
+            vec![s.as_str()]
+        } else {
+            return false;
+        };
+        for value in values {
+            if value.is_empty()
+                || value.chars().any(|c| (c as u32) < 32 || c == '\u{7f}' || c == '<')
+                || (form == "oneOf" && seen.contains(&value))
+            {
+                return false;
+            }
+            seen.push(value);
+        }
+    }
+    true
+}
+
+/// Python `_is_bare_type_union` (tool_calls.py:236-258): a `oneOf`/`anyOf`
+/// whose branches carry only `type`/`title`/`description` and name `"string"`.
+fn is_bare_type_union(schema: &Value) -> (bool, bool) {
+    let Some(obj) = schema.as_object() else {
+        return (false, false);
+    };
+    let forms: Vec<&str> = ["oneOf", "anyOf"]
+        .into_iter()
+        .filter(|k| obj.contains_key(*k))
+        .collect();
+    if forms.len() != 1
+        || ["type", "enum", "const", "properties", "items", "allOf"]
+            .iter()
+            .any(|k| obj.contains_key(*k))
+    {
+        return (false, false);
+    }
+    let Some(branches) = obj.get(forms[0]).and_then(Value::as_array) else {
+        return (false, false);
+    };
+    if branches.is_empty() {
+        return (false, false);
+    }
+    let (mut text, mut is_null) = (false, false);
+    for b in branches {
+        let Some(bobj) = b.as_object() else {
+            return (false, false);
+        };
+        if bobj
+            .keys()
+            .any(|k| !matches!(k.as_str(), "type" | "title" | "description"))
+        {
+            return (false, false);
+        }
+        let types: Vec<&str> = match bobj.get("type") {
+            Some(Value::String(t)) => vec![t.as_str()],
+            Some(Value::Array(a)) if !a.is_empty() => {
+                let mut out = Vec::with_capacity(a.len());
+                for v in a {
+                    let Some(s) = v.as_str() else {
+                        return (false, false);
+                    };
+                    out.push(s);
+                }
+                out
+            }
+            _ => return (false, false),
+        };
+        text |= types.contains(&"string");
+        is_null |= types.contains(&"null");
+    }
+    if text {
+        (true, is_null)
+    } else {
+        (false, false)
+    }
+}
+
+/// Python `_text_kinds` (tool_calls.py:261-295): `(text, null)` for a
 /// parameter schema - whether the grammar lets the model write it as raw
 /// text, and whether null is one of its types.
 #[must_use]
@@ -626,6 +753,13 @@ pub fn text_kinds(schema: &Value) -> (bool, bool) {
             .any(|k| obj.contains_key(*k))
     {
         return (false, false);
+    }
+    if is_string_choice_union(schema) {
+        return (true, false);
+    }
+    let (bare_text, bare_null) = is_bare_type_union(schema);
+    if bare_text {
+        return (true, bare_null);
     }
     let unions: Vec<&Vec<Value>> = ["anyOf", "oneOf", "allOf"]
         .iter()
@@ -670,7 +804,7 @@ pub fn text_kinds(schema: &Value) -> (bool, bool) {
     (text, is_null)
 }
 
-/// Python `_decode_param` (frontend.py:1075-1083): a parameter's raw text
+/// Python `_decode_param` (tool_calls.py:297-309): a parameter's raw text
 /// as its declared value: kept as text when the schema allows a string
 /// (`null` is `None` only where null is a type), else JSON-decoded when it
 /// parses (text when it does not).
@@ -683,10 +817,128 @@ pub fn decode_param(value: &str, schema: &Value) -> Value {
         }
         return Value::String(value.to_string());
     }
-    match serde_json::from_str(value) {
-        Ok(v) => v,
+    match serde_json::from_str::<Value>(value) {
+        Ok(v) => {
+            if string_object_union(schema) && !v.is_object() && !v.is_string() {
+                return Value::String(value.to_string());
+            }
+            v
+        }
         Err(_) => Value::String(value.to_string()),
     }
+}
+
+/// Python `_starts_json_object` (tool_calls.py:312-315): whether a value
+/// begins a JSON object (`{` followed by `"` or `}`, whitespace aside).
+fn starts_json_object(value: &str) -> bool {
+    let s = value.trim_start_matches([' ', '\t', '\r', '\n']);
+    s.starts_with('{')
+        && s[1..]
+            .trim_start_matches([' ', '\t', '\r', '\n'])
+            .chars()
+            .next()
+            .is_some_and(|c| c == '"' || c == '}')
+}
+
+/// Python `_object_text_types` (tool_calls.py:345-370): resolve refs in a
+/// string-or-object union and collect its leaf types; empty for an
+/// ambiguous branch. Returns `(schema, types)` with refs inlined.
+fn object_text_types(root: &Value, schema: &Value, depth: usize) -> (Value, Vec<String>) {
+    let resolved = deref(root, schema);
+    let schema = match resolved {
+        Some(v) => v.clone(),
+        None => Value::Null,
+    };
+    let Some(obj) = schema.as_object() else {
+        return (schema, Vec::new());
+    };
+    if depth > 16 {
+        return (schema, Vec::new());
+    }
+    let t = obj.get("type");
+    if type_is(t.unwrap_or(&Value::Null), "object") {
+        return (schema, vec!["object".to_string()]);
+    }
+    if type_is(t.unwrap_or(&Value::Null), "string")
+        && !["enum", "const", "anyOf", "oneOf", "allOf", "properties", "items"]
+            .iter()
+            .any(|k| obj.contains_key(*k))
+    {
+        return (schema, vec!["string".to_string()]);
+    }
+    if let Some(Value::Array(types)) = t {
+        if types.iter().any(|v| type_is(v, "string"))
+            && types.iter().all(|v| type_is(v, "string") || type_is(v, "object"))
+            && !["enum", "const", "anyOf", "oneOf", "allOf"]
+                .iter()
+                .any(|k| obj.contains_key(*k))
+        {
+            let collected: Vec<String> = types.iter().filter_map(Value::as_str).map(str::to_string).collect();
+            return (schema, collected);
+        }
+    }
+    if t.is_some_and(|v| !v.is_null())
+        || ["enum", "const", "properties", "items"]
+            .iter()
+            .any(|k| obj.contains_key(*k))
+    {
+        return (schema, Vec::new());
+    }
+    for k in ["oneOf", "anyOf", "allOf"] {
+        let Some(branches) = obj.get(k).and_then(Value::as_array) else {
+            continue;
+        };
+        if branches.is_empty() || (k == "allOf" && branches.len() != 1) {
+            continue;
+        }
+        let found: Vec<(Value, Vec<String>)> = branches.iter().map(|b| object_text_types(root, b, depth + 1)).collect();
+        if found.iter().all(|(_, types)| !types.is_empty()) {
+            let mut rebuilt = obj.clone();
+            rebuilt.insert(
+                k.to_string(),
+                Value::Array(found.iter().map(|(b, _)| b.clone()).collect()),
+            );
+            let mut union: Vec<String> = Vec::new();
+            for (_, types) in &found {
+                for ty in types {
+                    if !union.contains(ty) {
+                        union.push(ty.clone());
+                    }
+                }
+            }
+            return (Value::Object(rebuilt), union);
+        }
+        return (schema, Vec::new());
+    }
+    (schema, Vec::new())
+}
+
+/// Python `_string_object_union` (tool_calls.py:373-375).
+fn string_object_union(schema: &Value) -> bool {
+    let (_, types) = object_text_types(&Value::Object(Map::new()), schema, 0);
+    types.len() == 2 && types.iter().all(|t| t == "string" || t == "object") && !text_kinds(schema).0
+}
+
+/// Python `_resolve_mixed_parameter` (tool_calls.py:378-382): resolve nested
+/// refs for mixed-parameter decoding, retaining the union's structure.
+fn resolve_mixed_parameter(root: &Value, schema: &Value) -> Value {
+    let (mixed, types) = object_text_types(root, schema, 0);
+    if types.len() == 2 && types.iter().all(|t| t == "string" || t == "object") && !text_kinds(&mixed).0 {
+        mixed
+    } else {
+        schema.clone()
+    }
+}
+
+/// Python `_may_reopen` (tool_calls.py:318-322): text may contain a
+/// repeated parameter tag; a JSON object may not. A missing (`None`)
+/// schema reopens, like a text one.
+#[must_use]
+pub fn may_reopen(schema: Option<&Value>, value: &str) -> bool {
+    let Some(schema) = schema.filter(|v| !v.is_null()) else {
+        return true;
+    };
+    text_kinds(schema).0 || (string_object_union(schema) && !starts_json_object(value))
 }
 
 /// Python `_deref` (frontend.py:1080-1097): follows local `$ref` links
@@ -708,8 +960,9 @@ fn deref<'a>(root: &'a Value, schema: &'a Value) -> Option<&'a Value> {
         }
         let mut cur = root;
         for part in ref_s[2..].split('/') {
+            let part = part.replace("~1", "/").replace("~0", "~");
             cur = if let Some(o) = cur.as_object() {
-                o.get(part)?
+                o.get(&part)?
             } else {
                 let a = cur.as_array()?;
                 if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
@@ -765,11 +1018,11 @@ fn string_enum(v: &Value) -> Option<&Vec<Value>> {
     }
 }
 
-/// Python `_tool_properties` (frontend.py:1112-1134): a tool's parameter
+/// Python `_tool_properties` (tool_calls.py:398-430): a tool's parameter
 /// schemas by name; a union-sent parameter (`{"properties": {}, "oneOf":
-/// [...]}`) takes the properties of every variant, string enums united. A
-/// `properties` value that is not an object, and a non-dict tool, are
-/// leniently no properties (Python would crash downstream).
+/// [...]}`) takes the properties of every variant, string enums united.
+/// Each property is resolved through `_resolve_mixed_parameter`, and a
+/// `properties` value present but not an object returns `{}` at once.
 #[must_use]
 pub fn tool_properties(tool: &Value) -> Map<String, Value> {
     let no_params = Value::Object(Map::new());
@@ -777,15 +1030,19 @@ pub fn tool_properties(tool: &Value) -> Map<String, Value> {
         Some(p) if tool.is_object() && truthy(p) => p,
         _ => &no_params,
     };
-    let props_obj = params
-        .as_object()
-        .and_then(|p| p.get("properties"))
-        .and_then(Value::as_object);
-    if props_obj.is_some_and(|m| !m.is_empty()) || !params.is_object() {
-        return match props_obj {
-            Some(m) => m.clone(),
-            None => Map::new(),
-        };
+    let Some(params_obj) = params.as_object() else {
+        return Map::new();
+    };
+    let props = params_obj.get("properties");
+    if let Some(Value::Object(m)) = props {
+        if !m.is_empty() {
+            return m
+                .iter()
+                .map(|(k, v)| (k.clone(), resolve_mixed_parameter(params, v)))
+                .collect();
+        }
+    } else if props.is_some_and(|v| !v.is_null()) {
+        return Map::new();
     }
     let mut variants: Vec<&Value> = Vec::new();
     for k in ["oneOf", "anyOf"] {
@@ -853,6 +1110,9 @@ pub fn tool_properties(tool: &Value) -> Map<String, Value> {
         }
     }
     merged
+        .into_iter()
+        .map(|(k, v)| (k, resolve_mixed_parameter(params, &v)))
+        .collect()
 }
 
 /// Python `parse_tool_call` (frontend.py:1136-1175): `FUNC_START NAME ...
@@ -892,7 +1152,7 @@ pub fn parse_tool_call(
         let pname = &rest[..pg];
         rest = &rest[pg + 1..];
         let prop = props.get(pname).filter(|v| !v.is_null());
-        let keep_reopen = prop.is_none_or(|p| text_kinds(p).0);
+        let keep_reopen = may_reopen(prop, rest);
         // the body stops before its CALL_END: put it back, so a quoted whole
         // close inside a value is told from the real one the same way as in
         // the output; non-string schema types cannot contain a reopened tag,
@@ -2179,11 +2439,8 @@ impl OutputParser {
             return false;
         }
         self.flush_call_parts();
-        let keep_reopen = match self.sdeclared.get(&self.spname) {
-            Some(p) => text_kinds(p).0,
-            None => true,
-        };
         let rest = rest_of(&self.buf, self.scan.sp);
+        let keep_reopen = may_reopen(self.sdeclared.get(&self.spname), rest);
         let (end, wait_tags) = if self.param.has_end || rest.contains(PARAM_END) {
             param_end_info(
                 rest,
