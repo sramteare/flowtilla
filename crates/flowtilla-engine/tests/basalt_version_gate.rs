@@ -37,10 +37,10 @@ const WAIT: Duration = Duration::from_secs(30);
 /// The refusal's exact words for an engine `0.11.0` on model `A` - the message
 /// shape [`flowtilla_engine::basalt::backend::life::BasaltBackend`]'s gate answers,
 /// pinned byte for byte.
-const REFUSED_0_11_0: &str = "engine 0.11.0 is newer than every verified range (the newest verified range ends at 0.11.0); set allow-unverified-engine: true on model A to run it anyway";
+const REFUSED_0_11_0: &str = "engine 0.11.0 is newer than every verified version (the newest verified range is 0.10.0 up to, not including, 0.11.0); set allow-unverified-engine: true on model A to run it anyway";
 
 /// The refusal's exact words for the BUILD.json `0.12.0` on model `A`.
-const REFUSED_0_12_0: &str = "engine 0.12.0 is newer than every verified range (the newest verified range ends at 0.11.0); set allow-unverified-engine: true on model A to run it anyway";
+const REFUSED_0_12_0: &str = "engine 0.12.0 is newer than every verified version (the newest verified range is 0.10.0 up to, not including, 0.11.0); set allow-unverified-engine: true on model A to run it anyway";
 
 macro_rules! bounded {
     ($wait:expr) => {

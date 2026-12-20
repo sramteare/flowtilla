@@ -98,10 +98,12 @@ impl Refusal {
     #[must_use]
     pub fn newer_text(&self) -> String {
         let (major, minor, patch) = self.version;
+        let (_, start, end) = RANGES[RANGES.len() - 1];
         format!(
-            "engine {major}.{minor}.{patch} is newer than every verified range \
-             (the newest verified range ends at {})",
-            fmt_version(RANGES[RANGES.len() - 1].2)
+            "engine {major}.{minor}.{patch} is newer than every verified version \
+             (the newest verified range is {} up to, not including, {})",
+            fmt_version(start),
+            fmt_version(end)
         )
     }
 }
@@ -288,11 +290,11 @@ mod tests {
         assert_eq!(refusal.version, (0, 11, 0));
         assert_eq!(
             refusal.newer_text(),
-            "engine 0.11.0 is newer than every verified range (the newest verified range ends at 0.11.0)"
+            "engine 0.11.0 is newer than every verified version (the newest verified range is 0.10.0 up to, not including, 0.11.0)"
         );
         assert_eq!(
             refusal.message("A"),
-            "engine 0.11.0 is newer than every verified range (the newest verified range ends at 0.11.0); \
+            "engine 0.11.0 is newer than every verified version (the newest verified range is 0.10.0 up to, not including, 0.11.0); \
              set allow-unverified-engine: true on model A to run it anyway"
         );
     }

@@ -702,7 +702,7 @@ fn phase_b() -> (PathBuf, PathBuf) {
     assert!(
         row["detail"]
             .as_str()
-            .is_some_and(|detail| detail.contains("newer than every verified range")),
+            .is_some_and(|detail| detail.contains("newer than every verified version")),
         "the detail carries the gate's text: {got}"
     );
     assert_eq!(

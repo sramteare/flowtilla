@@ -226,7 +226,7 @@ async fn a_newer_engine_is_refused() {
     let outcome = bounded!(backend.start(&spec, Generation(1), report));
     match outcome {
         Err(EngineError::Start(text)) => assert!(
-            text.contains("engine 0.11.0 is newer than every verified range") && text.contains("model A"),
+            text.contains("engine 0.11.0 is newer than every verified version") && text.contains("model A"),
             "the refusal names both versions and the model: {text}"
         ),
         other => panic!("a newer engine is refused: {other:?}"),
