@@ -66,6 +66,12 @@ def find_flowtilla() -> Path | None:
     return candidate if candidate.exists() else None
 
 
+def harness_env() -> dict:
+    env = dict(os.environ)
+    env.pop("BASALT_REF", None)
+    return env
+
+
 def port_free(port: int) -> bool:
     probe = socket.socket()
     probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -108,7 +114,7 @@ class DryRunTest(unittest.TestCase):
         cmd = [sys.executable, str(HARNESS), "--json",
                "--state-dir", str(self.state), *extra]
         proc = subprocess.run(cmd, check=False, capture_output=True,
-                              text=True, timeout=240)
+                              text=True, timeout=240, env=harness_env())
         try:
             doc = json.loads(proc.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -171,7 +177,8 @@ class DryRunTest(unittest.TestCase):
         proc = subprocess.Popen(
             [sys.executable, str(HARNESS), "--state-dir", str(self.state),
              "--flowtilla", str(binary), "--soak-secs", "120"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            env=harness_env())
         out_pipe = proc.stdout
         assert out_pipe is not None
         port = None
