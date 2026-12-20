@@ -5,8 +5,8 @@
 //! `tools/pmatch_turn_fixtures.py` over Basalt v0.10.0, `tests/data/basalt_pmatch_turn/meet.json`
 //! (19 cases) and `pick_slot.json` (26 cases).  The JSON is the Python's own output: never edit it.
 
-use flowtilla_engine::basalt::session::board::SlotMatch;
 use flowtilla_engine::basalt::session::SlotBoard;
+use flowtilla_engine::basalt::session::SlotMatch;
 use flowtilla_engine::basalt::wire::EngineLine;
 use serde_json::Value;
 

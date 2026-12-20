@@ -8,7 +8,7 @@
 //! test data. The fairness rows of `try_take` and the `_meet` reply follow `process.py` by the
 //! P-lines `board.rs` cites.
 
-use flowtilla_engine::basalt::session::board::SlotMatch;
+use flowtilla_engine::basalt::session::SlotMatch;
 use flowtilla_engine::basalt::session::{
     AdmissionQueue, BatchFacts, EngineFacts, InfoFacts, SlotBoard, TakeResult, SHARED_HEAD_MIN, SOLO_AGAIN_MAX,
     SOLO_AGAIN_MIN_LEFT,

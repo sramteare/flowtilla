@@ -154,7 +154,7 @@ impl BatchCore {
         };
         let want = board.batch.max(slot + 1);
         if self.meet.len() < want {
-            self.meet.resize(want, super::board::SlotMatch::default());
+            self.meet.resize(want, super::SlotMatch::default());
         }
         if self.epoch.len() < want {
             self.epoch.resize(want, 0);
@@ -167,7 +167,7 @@ impl BatchCore {
 
     /// `meets()` (P1469-1470): what each slot still covers of the prompt — nothing once its
     /// epoch moved.
-    pub(super) fn meets(&self, board: &SlotBoard) -> Vec<super::board::SlotMatch> {
+    pub(super) fn meets(&self, board: &SlotBoard) -> Vec<super::SlotMatch> {
         (0..board.batch)
             .map(|b| {
                 let m = self.meet.get(b).copied().unwrap_or_default();
@@ -175,7 +175,7 @@ impl BatchCore {
                 if e == board.epoch.get(b).copied().unwrap_or(0) {
                     m
                 } else {
-                    super::board::SlotMatch::default()
+                    super::SlotMatch::default()
                 }
             })
             .collect()

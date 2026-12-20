@@ -233,11 +233,11 @@ mod tests {
         assert_eq!(
             meet,
             vec![
-                super::super::board::SlotMatch {
+                super::super::SlotMatch {
                     matched: 300,
                     turn: true
                 },
-                super::super::board::SlotMatch {
+                super::super::SlotMatch {
                     matched: 0,
                     turn: false
                 }
@@ -259,11 +259,11 @@ mod tests {
         assert_eq!(
             core.meet,
             vec![
-                super::super::board::SlotMatch {
+                super::super::SlotMatch {
                     matched: 300,
                     turn: true
                 },
-                super::super::board::SlotMatch {
+                super::super::SlotMatch {
                     matched: 0,
                     turn: false
                 }

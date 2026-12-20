@@ -12,18 +12,9 @@
 
 use super::super::wire::PmatchEntry;
 use super::{
-    first_max, AdmissionQueue, EngineFacts, RoomWaiter, SlotBoard, TakeResult, WaitEntry, WaitTicket, NOT_UNDERSTOOD,
-    SHARED_HEAD_MIN, SOLO_AGAIN_MAX, SOLO_AGAIN_MIN_LEFT,
+    first_max, AdmissionQueue, EngineFacts, RoomWaiter, SlotBoard, SlotMatch, TakeResult, WaitEntry, WaitTicket,
+    NOT_UNDERSTOOD, SHARED_HEAD_MIN, SOLO_AGAIN_MAX, SOLO_AGAIN_MIN_LEFT,
 };
-
-/// One slot's folded `meet` value: the prompt tokens its held conversation covers, and
-/// whether the reply marked it with `:turn` (a partial match keeping the slot's latest
-/// turn checkpoint). The turn flag rides in the slot's own value, not a parallel list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct SlotMatch {
-    pub matched: i64,
-    pub turn: bool,
-}
 
 impl AdmissionQueue {
     /// `join`: a place at the end of the free-slot line (slots.py:30-33).

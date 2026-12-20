@@ -71,7 +71,7 @@ pub struct BatchCore {
     /// `:turn` flag folded into each slot's value (`process_batch.py:59`): a match of the
     /// latest turn belongs to this prompt and epoch only; `note(slot)` updates the match
     /// but does not touch the turn flag.
-    pub(super) meet: Vec<super::board::SlotMatch>,
+    pub(super) meet: Vec<super::SlotMatch>,
     /// `epoch`: the slot epochs `meet` was read at; a moved epoch means "covers nothing" (P1449, P1470).
     pub(super) epoch: Vec<i64>,
     /// `held["handle"]` (P1430); meaningless until `held_ok`.
