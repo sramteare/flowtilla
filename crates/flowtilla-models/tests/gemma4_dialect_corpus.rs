@@ -22,7 +22,7 @@ use flowtilla_models::gemma4_dialect::{
     effort_level, forced_opening, literal_tags, template_kwargs, Gemma4Parser, BOS, CALL, CALL_END,
     CALL_NEWLINES, CAPS, CHANNEL, CLOSE, END_TURN, EOS, FORCED_CALL_ENDS_REPLY, HEAD, IMAGE, IMAGE_END,
     IMAGE_PAD, IN_ENGINE_VISION, MARK0, NAME, NOTHINK_LEAD, OWN_TOKENS, QUOTE, REASONING_BAN,
-    REASONING_CLOSE, RESPONSE, STOP_TEXTS,
+    REASONING_CLOSE, RESPONSE, STOP_TEXTS, THOUGHT,
 };
 use flowtilla_models::parse::{Event, EventKind, ToolCall};
 use flowtilla_models::qwen4_dialect::EffortInput;
@@ -92,7 +92,7 @@ fn want_event(v: &Value) -> Event {
 #[test]
 fn constants_match_corpus() {
     let c = &read_corpus()["constants"];
-    assert_eq!(c.as_object().map_or(0, |o| o.len()), 16, "the corpus holds 16 constants");
+    assert_eq!(c.as_object().map_or(0, serde_json::Map::len), 16, "the corpus holds 16 constants");
     let mut fails: Vec<String> = Vec::new();
 
     let strs: [(&str, &str, &Value); 14] = [
@@ -109,9 +109,7 @@ fn constants_match_corpus() {
         ("IMAGE", IMAGE, &c["IMAGE"]),
         ("IMAGE_PAD", IMAGE_PAD, &c["IMAGE_PAD"]),
         ("IMAGE_END", IMAGE_END, &c["IMAGE_END"]),
-        // THOUGHT is CHANNEL + "thought" (gemma4.py:25); the Rust port has no
-        // THOUGHT constant, HEAD is that plus a newline.
-        ("THOUGHT", &format!("{CHANNEL}thought"), &c["THOUGHT"]),
+        ("THOUGHT", THOUGHT, &c["THOUGHT"]),
     ];
     for (key, got, want) in strs {
         if want.as_str() != Some(got) {
@@ -143,7 +141,7 @@ fn constants_match_corpus() {
 #[test]
 fn dialect_matches_corpus() {
     let d = &read_corpus()["dialect"];
-    assert_eq!(d.as_object().map_or(0, |o| o.len()), 23, "the corpus holds 23 dialect attributes");
+    assert_eq!(d.as_object().map_or(0, serde_json::Map::len), 23, "the corpus holds 23 dialect attributes");
     let mut fails: Vec<String> = Vec::new();
 
     let strs: [(&str, &str, &Value); 7] = [
@@ -402,19 +400,26 @@ fn literal_tags_matches_corpus() {
 fn parser_matches_corpus() {
     let cases = section(&read_corpus(), "parser");
     assert!(!cases.is_empty(), "the corpus holds no parser cases");
-    assert_eq!(cases.len(), 38, "the corpus holds 38 parser cases");
+    assert_eq!(cases.len(), 46, "the corpus holds 46 parser cases");
     let mut fails: Vec<String> = Vec::new();
 
     for case in &cases {
-        let name = case["name"].as_str().unwrap_or_default();
-        let thinking = case["thinking"].as_bool().unwrap_or(false);
-        let stream_tools = case["stream_tools"].as_bool().unwrap_or(true);
+        let name = case["name"].as_str().unwrap_or_else(|| panic!("a parser case has no `name`: {case}"));
+        let thinking = case["thinking"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{name}: parser case is missing `thinking`"));
+        let stream_tools = case["stream_tools"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{name}: parser case is missing `stream_tools`"));
         let tools_val = case["tools"].clone();
         let tools = if tools_val.is_null() { None } else { Some(&tools_val) };
         let mut parser = Gemma4Parser::new(thinking, tools, stream_tools);
 
         let mut got: Vec<Event> = Vec::new();
-        for delta in case["deltas"].as_array().map_or_else(Vec::new, Vec::clone) {
+        let deltas = case["deltas"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: parser case is missing `deltas`"));
+        for delta in deltas {
             let Some(s) = delta.as_str() else {
                 fails.push(format!("{name}: a delta is not a string"));
                 continue;
@@ -423,24 +428,26 @@ fn parser_matches_corpus() {
         }
         let want: Vec<Event> = case["events"]
             .as_array()
-            .map_or_else(Vec::new, Vec::clone)
+            .unwrap_or_else(|| panic!("{name}: parser case is missing `events`"))
             .iter()
             .map(want_event)
             .collect();
         if got != want {
-            fails.push(format!("{name}: feed events differ:\n got  {got:#?}\n want {want:#?}"));
+            fails.push(format!(
+                "{name}: feed events differ (call ids are not compared):\n got  {got:#?}\n want {want:#?}"
+            ));
         }
 
         let got_finish = parser.finish();
         let want_finish: Vec<Event> = case["finish"]
             .as_array()
-            .map_or_else(Vec::new, Vec::clone)
+            .unwrap_or_else(|| panic!("{name}: parser case is missing `finish`"))
             .iter()
             .map(want_event)
             .collect();
         if got_finish != want_finish {
             fails.push(format!(
-                "{name}: finish events differ:\n got  {got_finish:#?}\n want {want_finish:#?}"
+                "{name}: finish events differ (call ids are not compared):\n got  {got_finish:#?}\n want {want_finish:#?}"
             ));
         }
     }

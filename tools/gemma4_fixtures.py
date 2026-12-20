@@ -173,11 +173,31 @@ def _sorted(obj):
     return json.loads(json.dumps(obj, sort_keys=True))
 
 
+def _no_lone_surrogates(obj):
+    """Lone surrogates recorded as U+FFFD.
+
+    Python's `json` decoder returns a lone surrogate as a code point, but
+    JSON/UTF-8 cannot hold one: `json.dumps(..., ensure_ascii=False)` leaves
+    it as a raw surrogate code point (not an escape), which cannot be written
+    as UTF-8, and `serde_json` refuses a lone `\\uXXXX` escape. The Rust
+    port maps a lone surrogate to U+FFFD (`gemma4_dialect::json_str`), so the
+    corpus records U+FFFD, the form the Rust side produces and can compare.
+    """
+    if isinstance(obj, str):
+        return "".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in obj)
+    if isinstance(obj, dict):
+        return {_no_lone_surrogates(k): _no_lone_surrogates(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_no_lone_surrogates(x) for x in obj]
+    return obj
+
+
 def _rec_event(e):
     """An Event as recorded. ToolCall.id is left out: a fresh uuid4 per call, so recording it
     would make --check fail on every run."""
-    return {"kind": e.kind, "text": e.text,
-            "call": None if e.call is None else {"name": e.call.name, "arguments": _as_json(e.call.arguments)}}
+    return _no_lone_surrogates({"kind": e.kind, "text": e.text,
+                                "call": None if e.call is None else {"name": e.call.name,
+                                                                     "arguments": _as_json(e.call.arguments)}})
 
 
 def _run_parser(dialect, deltas, thinking, tools, stream_tools):
@@ -225,6 +245,22 @@ def build_parser_corpus(dialect, controls):
                   f"tags:[1,{_q('x')},true],meta:{{note:{_q('hi')},count:2}}")
     weather_one = _call("get_weather", f"city:{_q('Paris')},days:3")
     weather_two = _call("get_weather", f"city:{_q('Rome')},days:1")
+    # JSON-quoted call values: the escapes are built as `"\\" + "u00e9"` (and
+    # so on), so the Python source itself never decodes them - the delta the
+    # parser sees holds a real backslash followed by `u...`.
+    _bs = "\\"
+    _json_escaped_quote = _call("get_weather", f'city:"a{_bs}"b"')
+    _json_unicode_escape = _call("get_weather", f'city:"{_bs}u00e9"')
+    _json_surrogate_pair = _call("get_weather", f'city:"{_bs}ud83d{_bs}ude00"')
+    # The same surrogate pair, split in the middle of the second escape.
+    _json_surrogate_pair_split = [
+        G4.CALL + f'call:get_weather{{city:"{_bs}ud83d{_bs}ude',
+        '00"}' + G4.CALL_END,
+    ]
+    # A lone high surrogate followed by a surrogate pair (U+10000): Python's
+    # decoder returns the lone surrogate and then the pair.
+    _json_lone_then_pair = _call("get_weather", f'city:"{_bs}ud800{_bs}ud800{_bs}udc00"')
+    _json_invalid_escape = _call("get_weather", f'city:"a{_bs}qb"')
     # (name, deltas, thinking, tools, stream_tools)
     pcases = [
         # plain answer, thinking off; and the same answer fed one character at a time
@@ -281,8 +317,20 @@ def build_parser_corpus(dialect, controls):
                                            ], False, TOOLS, True),
         ("call_nested_json_quoted_key", ['<|tool_call>call:get_weather{meta:{"k":1}}<tool_call|>',
                                          ], False, TOOLS, True),
-        ("call_space_after_value", [_call("get_weather", "{ note : 1 }")], False, TOOLS, True),
+        ("call_malformed_spaced_key", [_call("get_weather", "{ note : 1 }")], False, TOOLS, True),
+        ("call_space_after_value", [_call("get_weather", f"city:{_q('Paris')} ,days:2")], False, TOOLS, True),
         ("call_nested_space_key", [_call("get_weather", "meta:{ note : 1 }")], False, TOOLS, True),
+        # JSON-string escape branches in _json_str: an escaped quote, a
+        # `\u00e9` escape, a surrogate pair, the pair split in the middle of
+        # the second escape, a lone surrogate then a pair, an invalid
+        # escape, and a JSON value fed one character per delta.
+        ("call_json_escaped_quote", [_json_escaped_quote], False, TOOLS, True),
+        ("call_json_unicode_escape", [_json_unicode_escape], False, TOOLS, True),
+        ("call_json_surrogate_pair", [_json_surrogate_pair], False, TOOLS, True),
+        ("call_json_surrogate_pair_split", _json_surrogate_pair_split, False, TOOLS, True),
+        ("call_json_lone_surrogate_then_pair", [_json_lone_then_pair], False, TOOLS, True),
+        ("call_json_invalid_escape", [_json_invalid_escape], False, TOOLS, True),
+        ("call_json_value_per_char", list(_json_unicode_escape), False, TOOLS, True),
         ("thought_without_newline_then_close", ["<|channel>thought<channel|>done"], True, None, True),
         ("thought_without_newline_then_call",
          ["<|channel>thought<|tool_call>call:get_weather{city:" + _q("Paris") + "}<tool_call|>"], True, TOOLS, True),

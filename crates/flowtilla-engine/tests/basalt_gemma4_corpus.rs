@@ -26,7 +26,9 @@
 //! A case the reference raised records the error as `{"type", "message"}`.
 //! Only a `ValueError` - raised by the dialect's own code - is compared by
 //! message, and by the 400 `invalid_request_error` exactly as
-//! `basalt_museglimmer_render.rs`'s `check_refusal` does. Any other type
+//! `basalt_museglimmer_render.rs`'s `check_refusal` does. No current render
+//! case raises `ValueError`, so the exact-message branch is there for future
+//! cases. Any other type
 //! is a template runtime error (for example `TypeError` or
 //! `UndefinedError` from jinja2): its message is the template engine's
 //! wording, not the port's, so for those only the refusal itself is

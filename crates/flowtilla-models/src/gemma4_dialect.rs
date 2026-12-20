@@ -403,10 +403,15 @@ fn json_str(s: &str, i: usize) -> Result<Option<(String, usize)>, ValueError> {
                                         out.push(char::from_u32(combined).unwrap_or(char::REPLACEMENT_CHARACTER));
                                         pos = after;
                                     }
-                                    Some((low, after)) => {
+                                    Some((_low, _after)) => {
+                                        // Not a low surrogate: Python's decoder
+                                        // leaves this escape for the next step
+                                        // (it may itself pair with a following
+                                        // low surrogate), so push U+FFFD for
+                                        // the high surrogate only and do not
+                                        // advance past the second escape; the
+                                        // loop decodes it.
                                         out.push(char::REPLACEMENT_CHARACTER);
-                                        out.push(char::from_u32(low).unwrap_or(char::REPLACEMENT_CHARACTER));
-                                        pos = after;
                                     }
                                     None => return Ok(None),
                                 }
