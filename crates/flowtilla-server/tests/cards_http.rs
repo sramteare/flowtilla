@@ -129,8 +129,11 @@ async fn cards_carry_over_budget_only_with_card_share() {
     let (status, state) = server.get_json("/v1/cards").await;
     assert_eq!(status, 200, "{state}");
     let row = &state["cards"][0];
+    let Value::Object(object) = row else {
+        panic!("card-share off must answer a card row object, not {row}: {state}");
+    };
     assert!(
-        !row.as_object().is_some_and(|object| object.contains_key("over_budget")),
+        !object.contains_key("over_budget"),
         "card-share off must not carry over_budget: {state}"
     );
 }

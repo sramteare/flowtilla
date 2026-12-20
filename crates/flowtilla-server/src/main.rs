@@ -1721,6 +1721,7 @@ fn book_settings(
         // (`PL1b` - the engine reads the spec's mode first, `basalt/argv.rs`'s
         // `launch`, so a dropped sidecar never reaches a command line).
         let mut wide = LaunchSpec::from_model_spec(spec);
+        append_kv_pool(&mut wide, model_settings);
         wide.vision = launched_vision(
             vision_word_of(spec, model_settings),
             model_settings.is_some_and(ModelSettings::lazy),
@@ -1835,11 +1836,34 @@ fn book_placement_specs(
 /// the router's flags.
 fn placement_launch(spec: &ModelSpec, one: &Placement, variant: &ModelSettings, multi: bool) -> LaunchSpec {
     let mut launch = LaunchSpec::from_model_spec(spec).with_cards(one.cards.clone());
+    append_kv_pool(&mut launch, Some(variant));
     launch.gpu_mode = one.gpu_mode.map(gpu_mode_word);
     launch.shares = one.gpu_share.clone().unwrap_or_default();
     launch.vision =
         Some(launched_vision(variant.get("--vision"), variant.lazy(), multi).unwrap_or_else(|| "off".to_string()));
     launch
+}
+
+/// Append the kv-pool floor the config validated to `launch`'s engine
+/// words. It is a model option, so the entry's engine words do not carry
+/// it. The command line's `--kv-pool` wins
+/// over the entry's (`cli_words` over `file_words`); a spec that already
+/// carries `--kv-pool` keeps its own. `--vram-budget-mib` is a server
+/// setting, never an engine word, and is not read here.
+fn append_kv_pool(launch: &mut LaunchSpec, settings: Option<&ModelSettings>) {
+    let Some(settings) = settings else {
+        return;
+    };
+    let Some(value) = flowtilla_config::schema::flag_value(&settings.cli_words, "--kv-pool")
+        .or_else(|| flowtilla_config::schema::flag_value(&settings.file_words, "--kv-pool"))
+    else {
+        return;
+    };
+    if launch.engine_words.iter().any(|word| word == "--kv-pool") {
+        return;
+    }
+    launch.engine_words.push("--kv-pool".to_string());
+    launch.engine_words.push(value.to_string());
 }
 
 /// The gpu-mode as the engine's word, the text [`LaunchSpec::gpu_mode`]
@@ -7522,6 +7546,114 @@ mod tests {
             ["B".to_string()],
             "without a budget the second load swaps the first out"
         );
+        Ok(())
+    }
+
+    /// Books one model from `text` (plus `extra` command-line words),
+    /// loads it through a recording backend and returns the booked launch
+    /// spec the actor launched with - the `Setup` store itself is not
+    /// readable from here.
+    async fn booked_launch_spec(text: &str, file: &str, extra: &[&str]) -> Result<LaunchSpec, String> {
+        let (loaded, settings) = merged_with(text, file, 1, extra)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        let (registry, slots) =
+            startup_registry(&mut setup, &booked, &settings).ok_or("the booked models and the start-up slots pair")?;
+        let (recorder, mut rx) = ArgvRecorder::new();
+        let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        backends.insert(booked[0].replica, Arc::new(recorder) as Arc<dyn ReplicaBackend>);
+        let handle = setup.spawn_with_registry(registry, backends, None, Hooks::logging());
+        handle
+            .hw(flowtilla_server::testing::machine_snapshot(1))
+            .map_err(|err| err.to_string())?;
+        report_slots(&handle.registry(), &slots, &[None]);
+        let turn = handle.ids().next_turn();
+        let waiter = handle.load(turn, booked[0].model).map_err(|err| format!("{err:?}"))?;
+        answered(waiter).await?;
+        let spec = await_spec(&mut rx).await?;
+        handle.stop().await.map_err(|err| format!("{err:?}"))?;
+        Ok(spec)
+    }
+
+    /// A `"kv-pool": 1000000` entry books a launch spec whose engine words
+    /// carry `--kv-pool 1000000` and no `--vram-budget-mib` (the budget is
+    /// a server setting); `--kv-pool full` on the command line wins over
+    /// the entry's value, and an entry without a kv-pool books no word.
+    #[tokio::test]
+    async fn booking_a_kv_pool_reaches_the_engine_words() -> Result<(), String> {
+        let spec = booked_launch_spec(
+            r#"{"models": [{"model": "packs/kv.basalt", "backend": "basalt", "kv-pool": 1000000, "vram-budget-mib": 48000}]}"#,
+            "f2_kv_entry.json",
+            &[],
+        )
+        .await?;
+        assert!(
+            has_pair(&spec.engine_words, "--kv-pool", "1000000"),
+            "the entry's kv-pool reaches the engine: {:?}",
+            spec.engine_words
+        );
+        assert!(
+            !spec.engine_words.iter().any(|word| word == "--vram-budget-mib"),
+            "the vram budget is a server setting, not an engine word: {:?}",
+            spec.engine_words
+        );
+
+        let spec = booked_launch_spec(
+            r#"{"models": [{"model": "packs/kv.basalt", "backend": "basalt", "kv-pool": 1000000}]}"#,
+            "f2_kv_cli.json",
+            &["--kv-pool", "full"],
+        )
+        .await?;
+        assert!(
+            has_pair(&spec.engine_words, "--kv-pool", "full"),
+            "the command line wins over the entry: {:?}",
+            spec.engine_words
+        );
+        assert!(
+            !has_pair(&spec.engine_words, "--kv-pool", "1000000"),
+            "the entry's value does not stand beside the command line's: {:?}",
+            spec.engine_words
+        );
+
+        let spec = booked_launch_spec(
+            r#"{"models": [{"model": "packs/kv.basalt", "backend": "basalt"}]}"#,
+            "f2_kv_none.json",
+            &[],
+        )
+        .await?;
+        assert!(
+            !spec.engine_words.iter().any(|word| word == "--kv-pool"),
+            "no kv-pool, no word: {:?}",
+            spec.engine_words
+        );
+        Ok(())
+    }
+
+    /// A placement variant of a `"kv-pool"` entry gets the floor too: the
+    /// variant's launch spec carries `--kv-pool 1000000` and no
+    /// `--vram-budget-mib`.
+    #[test]
+    fn a_placement_variant_gets_the_kv_pool() -> Result<(), String> {
+        let text = r#"{"server": {"co-resident": true},
+                       "models": [{"model": "packs/kvplaced.basalt", "backend": "basalt", "kv-pool": 1000000, "vram-budget-mib": 48000,
+                       "placements": [{"gpu": 0}, {"gpu": 1}]}]}"#;
+        let (loaded, settings) = merged(text, "f2_kv_placement.json", 2)?;
+        let model = settings.first().ok_or("the entry merges into settings")?;
+        let multi = config_multi(&settings);
+        for (one, variant) in model.placements.iter().zip(&model.variants) {
+            let launch = placement_launch(&loaded.models[0], one, variant, multi);
+            assert!(
+                has_pair(&launch.engine_words, "--kv-pool", "1000000"),
+                "the variant's launch carries the entry's kv-pool: {:?}",
+                launch.engine_words
+            );
+            assert!(
+                !launch.engine_words.iter().any(|word| word == "--vram-budget-mib"),
+                "the vram budget is a server setting, not an engine word: {:?}",
+                launch.engine_words
+            );
+        }
         Ok(())
     }
 
