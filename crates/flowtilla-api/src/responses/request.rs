@@ -339,6 +339,7 @@ pub fn responses_request(
             // allowed, `serve/engine/image_source.py` 3-5).
             image_access: ImageSources::default(),
             video_max_tokens: None,
+            answer_now: None,
         },
         names,
         hosted_skipped: skipped,

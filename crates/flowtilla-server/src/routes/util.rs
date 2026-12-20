@@ -236,6 +236,10 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat,
         Some(&Value::Object(fields.clone())),
     );
     let session = session_key.as_ref().map(|key| session_digest(key));
+    // The raw session string, for the live registry's `answer_now` lookup
+    // (Python `LiveRequest.session`): the translation takes the affinity
+    // key below by value, so the string is kept beside its digest.
+    let session_text = session_key.clone();
     // The whole translation (`serve/handler.py:1388-1408`); a refusal is the 400
     // `invalid_request_error` of 863-867, before anything joins or streams.
     let defaults = shared.cfg.chat_defaults_of(model);
@@ -279,6 +283,10 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat,
             prefix: pool_prefix(None, &prompt),
             gen_request,
             session,
+            client_id: super::live::client_request_id(&headers),
+            session_text,
+            thinking: None,
+            track_thinking: false,
         },
         CompletionsFormat {
             prompt,
@@ -774,6 +782,14 @@ mod restart_hint_tests {
         let mut writer: Box<dyn AnswerWriter> = format.writer(meta());
         let after = writer.failed(error).concat();
         (before, after)
+    }
+
+    #[test]
+    fn the_id_is_stable_for_one_turn() {
+        use flowtilla_router::api::TurnId;
+        let format = completions(running());
+        assert_eq!(Format::id(&format, TurnId(7)), Format::id(&format, TurnId(7)));
+        assert_ne!(Format::id(&format, TurnId(7)), Format::id(&format, TurnId(8)));
     }
 
     #[test]

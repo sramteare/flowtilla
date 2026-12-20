@@ -241,7 +241,7 @@ impl Backend for ServedBasalt {
     }
 
     /// Delegates to [`BasaltBackend`]'s `vram` (the trait method): the `VRAM <mib>` word.
-    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+    fn vram(&self, reserve_mib: Option<u64>) -> impl Future<Output = EngineResult<()>> + Send {
         self.backend.vram(reserve_mib)
     }
 
