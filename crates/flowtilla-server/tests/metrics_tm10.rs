@@ -865,3 +865,45 @@ fn not_understood_the_engine_block_carries_the_figures_when_the_input_has_them()
     let doc = assemble_pooled(&hole, &[]);
     assert_eq!(doc.value["engine"]["not_understood"]["malformed"], Value::Null);
 }
+
+/// EU2 PR2: the engine block carries the wire profile (a 0.10.0 engine's)
+/// when the input's engine block carries it, and `allow_unverified_engine`
+/// only when the input carries it as true.
+#[test]
+fn wire_profile_the_engine_block_carries_the_profile_when_the_input_has_it() {
+    let doc = assemble_pooled(&minimal_input(), &[]);
+    assert!(doc.value["engine"].get("wire_profile").is_none());
+    assert!(doc.value["engine"].get("allow_unverified_engine").is_none());
+    let mut input = minimal_input();
+    input["services"][0]["engine"]["wire_profile"] = json!({
+        "protocol": "v010",
+        "version": "0.10.0",
+        "pmatch_turn": true,
+        "media_cache": false,
+        "fallback": false,
+        "unverified": false,
+    });
+    input["services"][0]["engine"]["allow_unverified_engine"] = json!(true);
+    let doc = assemble_pooled(&input, &[]);
+    assert_eq!(
+        doc.value["engine"]["wire_profile"],
+        json!({
+            "protocol": "v010",
+            "version": "0.10.0",
+            "pmatch_turn": true,
+            "media_cache": false,
+            "fallback": false,
+            "unverified": false,
+        }),
+        "the profile reaches the engine block as it came"
+    );
+    assert_eq!(doc.value["engine"]["allow_unverified_engine"], json!(true));
+    let mut unset = minimal_input();
+    unset["services"][0]["engine"]["allow_unverified_engine"] = json!(false);
+    assert!(
+        assemble_pooled(&unset, &[]).value["engine"]
+            .get("allow_unverified_engine")
+            .is_none(),
+        "false does not render the key"
+    );
+}

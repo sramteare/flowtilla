@@ -100,6 +100,8 @@ impl BasaltBackend {
         mut on_spawn: SpawnReport,
     ) -> EngineResult<Ready> {
         let prior = self.claim_start(generation)?;
+        // A new spawn never shows the previous engine's wire profile.
+        self.wire_profile.send(None).ok();
         // Phase 4: the sidecar encoder comes up FIRST - "a GPU encoder takes its
         // VRAM before the engine sizes its cache" (basalt @ 0db0a4faa
         // serve/service.py 520-522) - and a start that cannot bring it up (a
@@ -306,6 +308,7 @@ impl BasaltBackend {
             stop_bounds,
             log_path: self.log_path(),
             silent: self.silent.clone(),
+            wire_profile: self.wire_profile.clone(),
         };
         if let Err(note) = owner::spawn_owner(format!("basalt-{}", self.log_name), owner) {
             // No thread, no child: the state goes back to what the claim
@@ -404,6 +407,10 @@ impl BasaltBackend {
             facts.known_ctx = context;
             facts.batch = slots;
         });
+        // The wire profile picked at READY stays for the engine's life:
+        // `engine_view` reads it, and the pump counts under it.
+        let wire_profile = ok.wire_profile.clone();
+        self.wire_profile.send(Some(ok.wire_profile)).ok();
         // (M7, fix run fb2) The queues are born under THIS start's generation - the number the
         // claim stamped at the top of `start_engine` - so the wiring can tell a stale set down.
         let (lines, sinks) = split_lines(
@@ -424,7 +431,17 @@ impl BasaltBackend {
         let pump_model = self.log_name.clone();
         if std::thread::Builder::new()
             .name(pump_name)
-            .spawn(move || ready::pump(ok.pipe, sinks, batch, &pump_ctl, &pump_counters, &pump_model))
+            .spawn(move || {
+                ready::pump(
+                    ok.pipe,
+                    sinks,
+                    batch,
+                    &pump_ctl,
+                    &pump_counters,
+                    &pump_model,
+                    &wire_profile,
+                );
+            })
             .is_err()
         {
             // No pump: every queue of the [`Lines`](super::lines::Lines)

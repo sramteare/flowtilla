@@ -301,7 +301,11 @@ fn facts() -> EngineFacts {
     EngineFacts {
         can_stop: true,
         silence_s: 300.0,
-        info: InfoFacts::default(),
+        // EU2 PR2: these goldens are a V010 engine's `:turn` replies.
+        info: InfoFacts {
+            pmatch_turn: true,
+            ..InfoFacts::default()
+        },
         eos_ids: Vec::new(),
         max_context: 8192,
         known_ctx: 8192,

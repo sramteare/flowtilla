@@ -67,6 +67,15 @@ fn task_of_gen(tm9: &Tm9Cell, generation: u64, slots: u32) -> Task {
         vision_mode: crate::basalt::argv::Vision::Off,
         // Phase 4: no sidecar - these unit tasks never reach a media request.
         sidecar: None,
+        // EU2 PR2: a :turn-permitting profile, as a V010 engine would pick.
+        wire_profile: crate::basalt::wire_profile::WireProfile {
+            protocol: crate::basalt::wire_profile::ProtocolId::V010,
+            version: Some((0, 10, 0)),
+            pmatch_turn: true,
+            media_cache: false,
+            fallback: false,
+            unverified: false,
+        },
     };
     let ready = Ready {
         slots,
