@@ -530,6 +530,19 @@ pub(super) fn assert_died_words(make: &dyn Fn(Stopping) -> Box<dyn super::turn::
     }
 }
 
+/// The non-death `BAD_REQUEST` both `OpenAI` formats answer the same
+/// whether stopping or not: a bad prompt with a failed-engine cause.
+#[cfg(test)]
+pub(crate) fn non_death_bad_request() -> super::turn::Error {
+    super::turn::Error {
+        status: StatusCode::BAD_REQUEST,
+        kind: "invalid_request_error".to_string(),
+        message: "prompt: a string or a list of one string".to_string(),
+        cause: Cause::Engine(EngineCause::Failed),
+        overflow: None,
+    }
+}
+
 /// The `OpenAI` counterpart of [`assert_died_words`] for a NON-death: a message
 /// that merely ENDS with the restart hint but carries a non-death cause (here
 /// [`EngineCause::Failed`]) must keep every word of it while stopping, both
