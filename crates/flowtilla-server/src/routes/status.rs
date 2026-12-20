@@ -1146,6 +1146,7 @@ async fn engine_slots(shared: &Shared, replica: ReplicaId) -> SlotsRead {
             | EngineError::Busy
             | EngineError::Asleep
             | EngineError::TimedOut { .. }
+            | EngineError::ContextOverflow { .. }
             | EngineError::Failed { .. } => SlotsRead::Failed,
         },
         Err(_) => SlotsRead::TimedOut,

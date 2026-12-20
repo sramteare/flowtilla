@@ -729,6 +729,7 @@ fn fit_settles_the_cap_the_way_prepare_does() {
         | EngineError::Unsupported(_)
         | EngineError::Busy
         | EngineError::Asleep
+        | EngineError::ContextOverflow { .. }
         | EngineError::TimedOut { .. }) => {
             panic!("no context is the starting 503, got {other:?}");
         }

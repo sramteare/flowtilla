@@ -976,15 +976,20 @@ mod tests {
     /// two-key ones - and an engine failure is `response.failed` with the
     /// `server_error` code and the message as the table built it
     /// (`serve/handler.py` 421-430, 1226-1230).
-    #[test]
-    fn the_cause_picks_the_failed_frame() {
-        let mut writer = ResponsesAnswer::quiet(Duration::ZERO);
-        let refusal = |cause: RefusalCause| Error {
+    fn refusal_error(cause: RefusalCause) -> Error {
+        Error {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "server_error".to_owned(),
             message: "the refusal's words".to_owned(),
             cause: Cause::Refused(cause),
-        };
+            overflow: None,
+        }
+    }
+
+    #[test]
+    fn the_cause_picks_the_failed_frame() {
+        let mut writer = ResponsesAnswer::quiet(Duration::ZERO);
+        let refusal = refusal_error;
         // The busy refusal: its body's code.
         let frames = writer.failed(&refusal(RefusalCause::ModelBusy));
         assert_eq!(1, frames.len(), "{frames:?}");
@@ -1013,6 +1018,7 @@ mod tests {
             cause: Cause::Refused(RefusalCause::EngineDied {
                 plain_message: "basalt did not load: exit status 1".to_owned(),
             }),
+            overflow: None,
         });
         assert_eq!(1, frames.len(), "{frames:?}");
         assert!(
@@ -1035,11 +1041,8 @@ mod tests {
                 "{cause:?}: {frames:?}"
             );
         }
-        // A start-time engine error after a beat (the answer never opened):
-        // `primed` re-raises it, so it is the bare frame `_stream_error`
-        // writes - a failure with do_POST's `server_error` code (851-853), a
-        // refusal with `_responses`' context code (1175-1177) - never
-        // `response.failed`.
+        // A start-time engine error after a beat: `primed` re-raises it, so
+        // it is the bare frame - never `response.failed`.
         for (cause, message, code) in [
             (EngineCause::Failed, "the engine failed", "\"server_error\""),
             (
@@ -1055,6 +1058,7 @@ mod tests {
                 kind: "internal_error".to_owned(),
                 message: message.to_owned(),
                 cause: Cause::Engine(cause),
+                overflow: None,
             });
             assert_eq!(
                 vec![format!(
@@ -1064,9 +1068,7 @@ mod tests {
                 "{cause:?} after a beat: handler.py 418-430"
             );
         }
-        // The engine's failures once the answer opened: `response.failed`
-        // with the `server_error` code - never the bare frame, and never the
-        // engine's own type.
+        // The engine's failures once opened: `response.failed`, never bare.
         let _ = writer.opening();
         for cause in [EngineCause::Died, EngineCause::Failed, EngineCause::Refused] {
             let error = Error {
@@ -1074,6 +1076,7 @@ mod tests {
                 kind: "internal_error".to_owned(),
                 message: "exit status 1; the next request restarts it".to_owned(),
                 cause: Cause::Engine(cause),
+                overflow: None,
             };
             let frames = writer.failed(&error);
             assert!(
@@ -1124,6 +1127,7 @@ mod tests {
             kind: "server_error".to_owned(),
             message: "the engine's words".to_owned(),
             cause,
+            overflow: None,
         };
         assert_eq!(
             StatusCode::SERVICE_UNAVAILABLE,

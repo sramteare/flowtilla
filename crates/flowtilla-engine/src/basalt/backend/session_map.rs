@@ -205,10 +205,17 @@ pub(super) fn engine_error(end: &SessionError) -> EngineError {
         SessionError::Died => EngineError::Died {
             note: "the engine process ended mid-request".to_string(),
         },
-        SessionError::NoRoom { prompt, context } => EngineError::Failed {
-            status: Some(400),
-            kind: "context_no_room".to_string(),
-            message: format!("{prompt} prompt tokens do not fit the {context} token context"),
+        SessionError::ContextOverflow {
+            prompt,
+            context,
+            max_new,
+            message,
+            ..
+        } => EngineError::ContextOverflow {
+            prompt: *prompt,
+            context: *context,
+            max_new: *max_new,
+            message: message.clone(),
         },
     }
 }

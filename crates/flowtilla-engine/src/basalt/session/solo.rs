@@ -276,7 +276,7 @@ impl SoloCore {
                 out.push(Output::Progress(ReadNote::Cached { n }));
             }
             SoloLine::Done(last) => self.finish_done(last, out), // P2129-2131
-            SoloLine::Err(err) => self.finish_err(err, out),     // P2132
+            SoloLine::Err(err) => self.finish_err(&err, out),    // P2132
             // a PT without a text prompt, and every line the loop has no branch for (P2117).
             SoloLine::Pt(..) | SoloLine::Silence => {}
         }
@@ -335,24 +335,23 @@ impl SoloCore {
         }));
     }
 
-    fn finish_err(&mut self, err: EngineErr, out: &mut Vec<Output>) {
-        // `request_err` (P203-209): a REQUEST_ERRS message is the request's fault, anything else the
-        // engine's - the classification stays `err.request`, computed from the stripped message.
-        // A GENT's coded context ERR is shown in the server's words instead
-        // (`PromptText.explain`, prompt.py:118-128, raised at P2136 with `text.explain(err)`);
-        // every other error - and every error of an ids prompt - keeps the engine's message.
-        let raw = raw_err_text(&err);
-        let mut message = err.message;
-        if self.kind == Kind::Text {
-            if let Some((shown, _)) = text_prompt::explain(&raw) {
-                message = shown;
-            }
-        }
-        let end = if err.request {
-            SessionError::Request { message, raw }
+    fn finish_err(&mut self, err: &EngineErr, out: &mut Vec<Output>) {
+        // `request_err` (process_lines.py 155-167): a coded context ERR is the
+        // request's - `context_kv_room` worded as a prompt over the context,
+        // `context_overflow` / `context_no_room` with their fields as a
+        // `ContextOverflow` - and a REQUEST_ERRS message is the request's
+        // fault, anything else the engine's.  A GENT's coded context ERR is
+        // shown in the server's words instead (`PromptText.explain`,
+        // prompt.py 151-164, raised at P2136 with `text.explain(err)`);
+        // every other error - and every error of an ids prompt - keeps the
+        // engine's message.
+        let raw = raw_err_text(err);
+        let explained = if self.kind == Kind::Text {
+            Some(text_prompt::explain(&raw).0)
         } else {
-            SessionError::Engine { message, raw }
+            None
         };
+        let end = super::err_kind::classify_err(err, &raw, explained.as_deref());
         self.state = SoloState::Ended;
         out.push(Output::End(End::Error(end)));
     }

@@ -2,10 +2,10 @@
 """Golden fixtures: Python's text-prompt `settle` and `explain` (lane D, S).
 
 The Python reference tree is taken from the environment and nowhere else: `$BASALT_REF` must
-name the basalt @ 0db0a4faa checkout (the one with `.venv/bin/python`). There is no default
+name the basalt @ v0.10.0 checkout (the one with `.venv/bin/python`). There is no default
 path - the tool refuses to guess one. The real functions are called, never copied:
 `serve.prompt.PromptText.settle` / `.explain` and `serve.prompt.CTX_SLACK`
-(basalt @ 0db0a4faa, serve/prompt.py 13, 100-112, 120-130).
+(basalt @ v0.10.0, serve/prompt.py 13, 100-112, 151-164).
 
 Usage:
     $BASALT_REF/.venv/bin/python -I tools/text_prompt_fixtures.py [--check]
@@ -20,7 +20,10 @@ Writes crates/flowtilla-engine/tests/data/basalt_text_prompt/cases.json:
 A settle case is one `PromptText(None, "x", clip=clip).settle(n, max_new, ctx)` call:
 
     {"name", "n", "max_new", "ctx", "clip", "max_new_out"}   on success, the returned cap
-    {"name", "n", "max_new", "ctx", "clip", "error"}          on refusal, `str(exc)` verbatim
+    {"name", "n", "max_new", "ctx", "clip", "error", "prompt", "context", "max_new_exc",
+     "anthropic_text"}                                        on refusal, `str(exc)` verbatim plus the
+    `ContextOverflow` counts (`max_new_exc` is null for `room_error`, the clip arm, and the
+    asked `max_new` for `overflow_error`) and `anthropic_text()`.
 
 covering both clip values and every boundary: room exactly 1, room 0 and a negative room;
 `max_new` equal to the room, the room plus one and the room minus one; the unset-style
@@ -35,7 +38,8 @@ An explain case is one `PromptText(None, "x").explain(err)` call over a fresh ob
 `shown` is what the object would show and `n_after` the `.n` it holds afterwards (null when
 the branch did not set it). Covering: `context_overflow` with all fields, with a `slot`
 field, with an extra field and missing `max_new` or `prompt`; `context_no_room` with fields,
-with an extra field and missing `context`; a plain message; a coded word with a non-digit
+with an extra field and missing `context`; `context_kv_room` with a `prompt` field, with a
+`slot` field, and missing `prompt`; a plain message; a coded word with a non-digit
 value; and negative field values (the engine's `signed_digits` form).
 
 The reference output is recorded exactly as produced - nothing filtered, mapped or invented.
@@ -52,13 +56,13 @@ REFERENCE = "BASALT_REF"
 if not os.environ.get(REFERENCE):
     sys.exit(
         f"tools/text_prompt_fixtures.py needs the Python reference tree and {REFERENCE} is not set.\n"
-        "Point it at the basalt @ 0db0a4faa checkout (the one with .venv/bin/python) and run\n"
+        "Point it at the basalt @ v0.10.0 checkout (the one with .venv/bin/python) and run\n"
         f"    {REFERENCE}/.venv/bin/python -I tools/text_prompt_fixtures.py"
     )
 ROOT = Path(os.environ[REFERENCE])
 sys.path.insert(0, str(ROOT))
 
-from serve.prompt import CTX_SLACK, PromptText  # noqa: E402
+from serve.prompt import CTX_SLACK, ContextOverflow, PromptText  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "crates/flowtilla-engine/tests/data/basalt_text_prompt/cases.json"
@@ -68,12 +72,18 @@ REL_SCRIPT = "tools/text_prompt_fixtures.py"
 
 
 def settle_case(name: str, n: int, max_new: int, ctx: int, clip: bool) -> dict:
-    """One `settle` call: the returned cap, or the refusal's text exactly as `str(exc)`."""
+    """One `settle` call: the returned cap, or the refusal's text and `ContextOverflow` counts."""
     case = {"name": name, "n": n, "max_new": max_new, "ctx": ctx, "clip": clip}
     try:
         case["max_new_out"] = PromptText(None, "x", clip=clip).settle(n, max_new, ctx)
-    except ValueError as exc:
+    except ContextOverflow as exc:
         case["error"] = str(exc)
+        # `settle` only raises `room_error` / `overflow_error`: both are
+        # `ContextOverflow`, so the counts and `anthropic_text()` ride along.
+        case["prompt"] = exc.prompt
+        case["context"] = exc.context
+        case["max_new_exc"] = exc.max_new
+        case["anthropic_text"] = exc.anthropic_text()
     return case
 
 
@@ -170,6 +180,18 @@ def explain_cases() -> list:
         ),
         # context_no_room missing `context`: the engine's own message stands.
         explain_case("no_room_missing_context", "context_no_room prompt=5200: the prompt cannot fit"),
+        # context_kv_room with a `prompt` field: the server's kv_room_error wording, and `.n` set.
+        explain_case(
+            "kv_room_with_prompt",
+            "context_kv_room prompt=700000: prompt (700000 tokens) exceeds the context the KV pool has room for",
+        ),
+        # ... a `slot` field does not spoil it (only `prompt` is required).
+        explain_case(
+            "kv_room_with_slot",
+            "context_kv_room slot=2 prompt=700000: prompt (700000 tokens) exceeds the context the KV pool has room for",
+        ),
+        # context_kv_room missing `prompt`: the engine's own message stands.
+        explain_case("kv_room_missing_prompt", "context_kv_room slot=2: prompt (700000 tokens) exceeds the context"),
         # a plain message: shown as the engine worded it, `.n` untouched.
         explain_case("plain_message", "the sampler exploded"),
         # a coded word with a non-digit value: `split_err` refuses it, the whole text stands.

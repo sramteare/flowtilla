@@ -140,7 +140,7 @@ impl BatchCore {
             Some(CtlEnd::Done) => self.finish_solo_run(now, board, out),
             // admission answers a solo run should not see; both decide part B
             Some(CtlEnd::Badm { .. } | CtlEnd::Bwait) => self.continue_in_slot(now, false, board, out),
-            Some(CtlEnd::Err(err)) => self.ctl_err_end(err, now, board, out),
+            Some(CtlEnd::Err(err)) => self.ctl_err_end(&err, now, board, out),
             Some(CtlEnd::Silent) => {
                 out.push(Output::KillEngine {
                     reason: LOST_STEP.to_string(),

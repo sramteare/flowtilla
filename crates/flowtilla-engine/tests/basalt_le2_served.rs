@@ -327,6 +327,7 @@ async fn unload_then_a_generate_is_refused() {
         | EngineError::Busy
         | EngineError::Asleep
         | EngineError::TimedOut { .. }
+        | EngineError::ContextOverflow { .. }
         | EngineError::Failed { .. }) => panic!("a dead engine refuses with Died, got {other:?}"),
     }
 }

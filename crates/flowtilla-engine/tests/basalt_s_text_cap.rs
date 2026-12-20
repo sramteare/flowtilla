@@ -344,7 +344,15 @@ async fn an_explicit_text_cap_that_does_not_fit_ends_in_a_400() {
     let refusal = loop {
         match next_event(&mut stream).await {
             Some(GenEvent::Delta(delta)) => text.push_str(&delta.content),
-            Some(GenEvent::Error(EngineError::Failed { status, message, .. })) => break (status, message),
+            Some(GenEvent::Error(EngineError::ContextOverflow {
+                prompt,
+                context,
+                max_new,
+                message,
+            })) => {
+                assert_eq!((prompt, context, max_new), (2, CTX, Some(100)));
+                break (Some(400u16), message);
+            }
             Some(GenEvent::Error(error)) => panic!("the refusal is the request's fault, got {error:?}"),
             Some(GenEvent::Done { .. }) => panic!("the refusal ends the request, not a Done"),
             Some(GenEvent::Counted { .. }) => panic!("the refusal arrives before the count"),

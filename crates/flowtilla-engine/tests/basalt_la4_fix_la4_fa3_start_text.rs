@@ -129,6 +129,7 @@ sys.exit(1)
         | EngineError::Busy
         | EngineError::Asleep
         | EngineError::TimedOut { .. }
+        | EngineError::ContextOverflow { .. }
         | EngineError::Failed { .. }) => panic!("the failure is a Start, not {other:?}"),
     };
     assert!(
@@ -184,6 +185,7 @@ raise SystemExit(1)
         | EngineError::Busy
         | EngineError::Asleep
         | EngineError::TimedOut { .. }
+        | EngineError::ContextOverflow { .. }
         | EngineError::Failed { .. }) => panic!("the failure is a Start, not {other:?}"),
     };
     assert!(

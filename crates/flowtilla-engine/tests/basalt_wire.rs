@@ -162,7 +162,9 @@ fn coded_err() {
             ]
         );
         assert_eq!(e.message, "too long");
-        assert!(!e.request, "an engine overflow is not the request's fault");
+        // A coded `context_overflow` with its fields is the request's fault
+        // (`request_err`, process_lines.py 162-163), whatever the message says.
+        assert!(e.request, "a coded overflow with its fields is the request's fault");
         assert!(!e.fatal);
     } else {
         panic!("got {got:?}");

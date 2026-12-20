@@ -100,7 +100,13 @@ fn a_refused_room_ends_the_request_with_the_tokens_it_has() {
             Output::Counted { n: 5 },
             Output::Send(Command::PMatch { handle: 1 }),
             Output::Send(Command::PFree { handle: 1 }), // the finally's PFREE (P1436-1441)
-            Output::End(End::Error(SessionError::NoRoom { prompt: 5, context: 13 })),
+            Output::End(End::Error(SessionError::ContextOverflow {
+                prompt: 5,
+                context: 13,
+                max_new: None,
+                message: flowtilla_engine::basalt::session::text_prompt::room_error_text(5, 13),
+                raw: flowtilla_engine::basalt::session::text_prompt::room_error_text(5, 13),
+            })),
         ],
         "P1666: with nothing out the room itself refused the request"
     );

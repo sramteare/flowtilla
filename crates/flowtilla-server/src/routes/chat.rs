@@ -640,11 +640,10 @@ impl ChatAnswer {
 #[cfg(test)]
 mod restart_hint_tests {
     use super::super::error_map::{
-        assert_died_words, assert_non_death_keeps_its_hint, running, Stopping, RESTART_HINT,
+        assert_died_words, assert_non_death_keeps_its_hint, non_death_bad_request, running, Stopping, RESTART_HINT,
     };
-    use super::super::turn::{AnswerWriter, Cause, EngineCause, Error, Format, Meta, StartError};
+    use super::super::turn::{AnswerWriter, Error, Format, Meta, StartError};
     use super::ChatFormat;
-    use axum::http::StatusCode;
     use flowtilla_engine::outcome::EngineError;
     use std::sync::Arc;
 
@@ -722,12 +721,7 @@ mod restart_hint_tests {
 
     #[test]
     fn a_non_death_message_is_the_same_whether_stopping_or_not() {
-        let error = Error {
-            status: StatusCode::BAD_REQUEST,
-            kind: "invalid_request_error".to_string(),
-            message: "prompt: a string or a list of one string".to_string(),
-            cause: Cause::Engine(EngineCause::Failed),
-        };
+        let error = non_death_bad_request();
         let while_running = before_and_after(&chat(running()), &error);
         let while_stopping = before_and_after(&chat(flipped(true)), &error);
         assert_eq!(while_running.0, while_stopping.0, "before the stream");
