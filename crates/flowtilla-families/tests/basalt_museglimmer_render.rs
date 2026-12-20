@@ -21,7 +21,16 @@
 //! lands them from a request: thinking from the case's `enable_thinking`, the
 //! effort through `minimal_off` (minimal is thinking off, no effort) and then
 //! the model's `effort_level`, and today the case's `current_date` (the clock
-//! case's `clock`).
+//! case's `clock`). The corpus replay calls `museglimmer::render` directly
+//! with that fixed today, over a template compiled from the model's own
+//! renderer source (`corpus_template`), not `model.renderer.render`: the
+//! renderer's `render` hard-codes `utc_today()` and `RenderInput` carries no
+//! date, so rendering through the model would stamp every case with the run
+//! day instead of its golden `current_date` - every successful case differs
+//! at the date, not just `clock_today` - and the replay would be
+//! non-deterministic. The renderer's source and media values are asserted
+//! against the family's below, so a `render_model` building the wrong
+//! renderer is still caught.
 
 use flowtilla_engine::basalt::render::{museglimmer, render, RenderModel};
 use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, Role, ToolSpec};
@@ -86,10 +95,13 @@ fn corpus_model(corpus: &Value) -> RenderModel {
     model
 }
 
-/// The arm's template of the corpus model.
-fn corpus_template(corpus: &Value) -> flowtilla_models::jinja::ChatTemplate {
-    let source = corpus["template"].as_str().expect("the corpus carries the template");
-    flowtilla_models::jinja::ChatTemplate::new(source).expect("the corpus' template compiles")
+/// The arm's template of the corpus model: the model's own renderer source,
+/// compiled. The `dyn Renderer` hides its compiled template, and the direct
+/// `museglimmer::render` call (kept for the fixed date, see the module doc)
+/// needs one, so it is built from `model.renderer.source()` - the template
+/// `render_model` built - never from the corpus text compiled afresh.
+fn corpus_template(model: &RenderModel) -> flowtilla_models::jinja::ChatTemplate {
+    flowtilla_models::jinja::ChatTemplate::new(model.renderer.source()).expect("the model's renderer template compiles")
 }
 
 /// One case's arm inputs (thinking, effort, today): the derivation
@@ -221,7 +233,20 @@ fn render_matches_the_museglimmer_render_corpus() {
     let corpus = corpus();
     let cases = corpus["cases"].as_array().expect("the corpus has cases");
     let model = corpus_model(&corpus);
-    let template = corpus_template(&corpus);
+    assert_eq!(
+        model.renderer.source(),
+        corpus["template"].as_str().expect("the corpus carries the template"),
+        "the model's renderer carries the corpus' template"
+    );
+    assert_eq!(
+        model.renderer.media().video_pad,
+        glimmer_basalt::media().video_pad,
+        "the model's renderer carries the Muse Glimmer family's media values"
+    );
+    // Direct call with the case's fixed date, over the model's own template
+    // source: `model.renderer.render` hard-codes `utc_today()`, so it cannot
+    // replay the corpus' fixed `current_date` values deterministically.
+    let template = corpus_template(&model);
     let mut checked = 0usize;
     let mut differs = 0usize;
     let mut mismatches: Vec<String> = Vec::new();
