@@ -9,7 +9,7 @@ use std::fs;
 use serde_json::Value;
 
 use flowtilla_engine::basalt::wire::{bdone_last, note_bdone, parse_done, py_split, Last};
-use flowtilla_engine::basalt::wire::{Command, EngineLine, EngineLine::*, Ids};
+use flowtilla_engine::basalt::wire::{Command, EngineLine, EngineLine::*, Ids, PmatchEntry};
 
 fn parse(s: &str) -> EngineLine {
     EngineLine::parse(s)
@@ -312,9 +312,23 @@ fn kinds_prompt_reads_batch_and_replies() {
         panic!("got {got:?}");
     }
     let got = parse("PMATCH 7 3:12 0:0");
-    if let Pmatch { handle, pairs, .. } = got {
+    if let Pmatch { handle, entries, .. } = got {
         assert_eq!(handle, 7);
-        assert_eq!(pairs, Some(vec![(3, 12), (0, 0)]));
+        assert_eq!(
+            entries,
+            vec![
+                Ok(PmatchEntry {
+                    matched: 3,
+                    held: 12,
+                    turn: false
+                }),
+                Ok(PmatchEntry {
+                    matched: 0,
+                    held: 0,
+                    turn: false
+                })
+            ]
+        );
     } else {
         panic!("got {got:?}");
     }
@@ -373,19 +387,30 @@ fn kinds_prompt_reads_batch_and_replies() {
     }
 }
 
+fn entry(matched: i64, held: i64, turn: bool) -> PmatchEntry {
+    PmatchEntry { matched, held, turn }
+}
+
 #[test]
-fn pmatch_a_malformed_pair_refuses_the_whole_line() {
-    // process.py:1925-1938 reads the pairs positionally, one per slot: skipping a malformed pair would shift
-    // the later slots, so any bad pair refuses the whole line.
-    if let Pmatch { handle, pairs, .. } = parse("PMATCH 7 3:4 x 5:6") {
+fn pmatch_a_malformed_pair_is_an_err_entry_not_a_whole_line_refusal() {
+    // process.py:1925-1938 reads the pairs positionally, one per slot: the bad word is an
+    // `Err` entry carrying it, the words around it still read.
+    if let Pmatch { handle, entries, .. } = parse("PMATCH 7 3:4 x 5:6") {
         assert_eq!(handle, 7);
-        assert_eq!(pairs, None);
+        assert_eq!(
+            entries,
+            vec![
+                Ok(entry(3, 4, false)),
+                Result::Err("x".to_string()),
+                Ok(entry(5, 6, false))
+            ]
+        );
     } else {
         panic!("not a PMATCH line");
     }
-    if let Pmatch { handle, pairs, .. } = parse("PMATCH 7 3:4 5:6") {
+    if let Pmatch { handle, entries, .. } = parse("PMATCH 7 3:4 5:6") {
         assert_eq!(handle, 7);
-        assert_eq!(pairs, Some(vec![(3, 4), (5, 6)]));
+        assert_eq!(entries, vec![Ok(entry(3, 4, false)), Ok(entry(5, 6, false))]);
     } else {
         panic!("not a PMATCH line");
     }
@@ -395,36 +420,33 @@ fn pmatch_a_malformed_pair_refuses_the_whole_line() {
 fn pmatch_turn_positions_are_read_and_the_suffix_comes_off() {
     // process_slots.py:326-330 (`_meet`): a `:turn` suffix comes off once, and its position is
     // recorded before the rest must be exactly `int:int`.
-    if let Pmatch {
-        handle, pairs, turns, ..
-    } = parse("PMATCH 7 3:4:turn 5:6")
-    {
+    if let Pmatch { handle, entries, .. } = parse("PMATCH 7 3:4:turn 5:6") {
         assert_eq!(handle, 7);
-        assert_eq!(pairs, Some(vec![(3, 4), (5, 6)]));
-        assert_eq!(turns, vec![0]);
+        assert_eq!(entries, vec![Ok(entry(3, 4, true)), Ok(entry(5, 6, false))]);
     } else {
         panic!("not a PMATCH line");
     }
-    // an old engine's line carries no `:turn`: the pairs read as before, no positions
-    if let Pmatch { pairs, turns, .. } = parse("PMATCH 7 3:4 5:6") {
-        assert_eq!(pairs, Some(vec![(3, 4), (5, 6)]));
-        assert_eq!(turns, Vec::<usize>::new());
+    // an old engine's line carries no `:turn`: the entries read as before, no turns
+    if let Pmatch { entries, .. } = parse("PMATCH 7 3:4 5:6") {
+        assert_eq!(entries, vec![Ok(entry(3, 4, false)), Ok(entry(5, 6, false))]);
     } else {
         panic!("not a PMATCH line");
     }
-    // a mix: the positions of the `:turn` entries, in order
-    if let Pmatch { pairs, turns, .. } = parse("PMATCH 7 1:2:turn 3:4 5:6:turn") {
-        assert_eq!(pairs, Some(vec![(1, 2), (3, 4), (5, 6)]));
-        assert_eq!(turns, vec![0, 2]);
+    // a mix: the `:turn` entries, in order
+    if let Pmatch { entries, .. } = parse("PMATCH 7 1:2:turn 3:4 5:6:turn") {
+        assert_eq!(
+            entries,
+            vec![Ok(entry(1, 2, true)), Ok(entry(3, 4, false)), Ok(entry(5, 6, true))]
+        );
     } else {
         panic!("not a PMATCH line");
     }
 }
 
 #[test]
-fn pmatch_a_malformed_turn_entry_refuses_the_whole_line() {
+fn pmatch_a_malformed_turn_entry_is_an_err_entry() {
     // the rest of a `:turn` entry must still be exactly `int:int`, and `:turn` comes off once:
-    // a malformed entry refuses the whole line - pairs None and the recorded turns empty.
+    // a malformed entry is an `Err` carrying the word, the following entries still read.
     for bad in [
         "3:4:x",
         "3:turn",
@@ -435,13 +457,17 @@ fn pmatch_a_malformed_turn_entry_refuses_the_whole_line() {
         "3:4:5",
     ] {
         let line = format!("PMATCH 7 {bad} 5:6 0:0");
-        if let Pmatch {
-            handle, pairs, turns, ..
-        } = parse(&line)
-        {
+        if let Pmatch { handle, entries, .. } = parse(&line) {
             assert_eq!(handle, 7, "{bad}");
-            assert_eq!(pairs, None, "{bad}: the pairs must be refused");
-            assert!(turns.is_empty(), "{bad}: the turns must be empty");
+            assert_eq!(
+                entries,
+                vec![
+                    Result::Err(bad.to_string()),
+                    Ok(entry(5, 6, false)),
+                    Ok(entry(0, 0, false))
+                ],
+                "{bad}: the entry must be refused"
+            );
         } else {
             panic!("not a PMATCH line: {bad}");
         }
