@@ -64,7 +64,15 @@ pub(crate) const SPAWN_REPLY: Duration = Duration::from_secs(30);
 
 /// The owner thread's spawn answer: the pid, its tree and the piped
 /// stdout, or the words of the failure.
-pub(crate) type SpawnReply = Result<(u32, Vec<u32>, ChildStdout), String>;
+pub(crate) type SpawnReply = Result<
+    (
+        u32,
+        Vec<u32>,
+        ChildStdout,
+        Option<std::sync::Arc<super::wire_tap::WireTap>>,
+    ),
+    String,
+>;
 
 /// The commands the owner thread takes for the child it owns.
 pub(crate) enum Command {
@@ -144,6 +152,10 @@ pub(crate) struct Owner {
     pub run: watch::Sender<RunState>,
     /// What to fork.
     pub request: SpawnRequest,
+    /// The wire-tap directory for this process, `None` when untapped.
+    pub wire_tap_dir: Option<PathBuf>,
+    /// The model alias for the wire-tap file name.
+    pub wire_tap_alias: String,
     /// The generation this process was started under.
     pub generation: Generation,
     /// The stop ladder's bounds this child runs on.
@@ -179,8 +191,18 @@ impl Owner {
             log_path,
             silent,
             wire_profile,
+            wire_tap_dir,
+            wire_tap_alias,
         } = self;
-        let Some((mut child, side, pid)) = start_child(&request, reply, &run, generation, writer_name) else {
+        let Some((mut child, side, pid, wire_tap)) = start_child(
+            &request,
+            reply,
+            &run,
+            generation,
+            writer_name,
+            wire_tap_dir.as_deref(),
+            &wire_tap_alias,
+        ) else {
             return;
         };
         let ending = Ending {
@@ -190,6 +212,7 @@ impl Owner {
             run: &run,
             bounds: &stop_bounds,
             wire_profile: &wire_profile,
+            wire_tap,
         };
         // The reader's trailing `ERR` (`last_err`, P577-578): this thread's
         // own slot, fed by the pump's `LastErr` command over the same FIFO
@@ -290,7 +313,14 @@ fn start_child(
     run: &watch::Sender<RunState>,
     generation: Generation,
     writer_name: String,
-) -> Option<(Supervised, WriteSide, u32)> {
+    wire_tap_dir: Option<&std::path::Path>,
+    wire_tap_alias: &str,
+) -> Option<(
+    Supervised,
+    WriteSide,
+    u32,
+    Option<std::sync::Arc<super::wire_tap::WireTap>>,
+)> {
     let mut child = match spawn(request) {
         Ok(child) => child,
         Err(e) => {
@@ -315,7 +345,8 @@ fn start_child(
     // handle to the engine's stdin, so the Python's caller-thread writes
     // (P2208) can never park the thread that runs the ladder, the bare
     // kill and the reap tick here.
-    let side = WriteSide::start(&mut child, writer_name);
+    let wire_tap = super::wire_tap::WireTap::open(wire_tap_dir, wire_tap_alias, generation.0);
+    let side = WriteSide::start(&mut child, writer_name, wire_tap.clone());
     // The tree: the engine plus the children it forked, so the report
     // covers them and the ladder signals the whole group.
     let pids = read_tree(pid).unwrap_or_else(|_| vec![pid]);
@@ -333,6 +364,6 @@ fn start_child(
         generation,
     })
     .ok();
-    let _ = reply.send(Ok((pid, pids, stdout)));
-    Some((child, side, pid))
+    let _ = reply.send(Ok((pid, pids, stdout, wire_tap.clone())));
+    Some((child, side, pid, wire_tap))
 }

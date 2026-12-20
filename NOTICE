@@ -46,7 +46,7 @@ crates/flowtilla-models/tests/data/jinja_la6/chat_template.jinja) is Qwen's chat
 fixes, as bundled by Basalt (serve/chat_template.jinja). Qwen publishes its model templates under the
 Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0); the file is copied unmodified.
 
-Derived code: crates/flowtilla-models/src/qwen4_encoding.rs ports Basalt's serve/models/qwen4_encoding.py,
+Derived code: crates/flowtilla-families/src/qwen4/encoding.rs ports Basalt's serve/models/qwen4_encoding.py,
 which Basalt vendors from the Qwen team's encoding_qwen4.py in the Qwen/Qwen4-35B-A3B model repository (the
 tokenizer-dependent parts pruned), licensed under the Apache License 2.0
 (https://www.apache.org/licenses/LICENSE-2.0). The port is a derivative work of that file.

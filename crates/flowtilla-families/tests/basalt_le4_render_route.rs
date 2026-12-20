@@ -16,7 +16,7 @@ use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::ChatTemplate;
 use serde_json::Value;
 
-#[path = "data/basalt_le4/render_models.rs"]
+#[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
 mod render_models;
 
 #[path = "support/renderers.rs"]
@@ -205,7 +205,10 @@ fn a_video_part_is_the_route_video_item() {
 /// every request shape pinned here), relative to this crate's directory - the
 /// tests run with the package root as the working directory, as
 /// `data/basalt_le4/render_helpers.rs` says.
-const CORPUS: &str = "tests/data/basalt_le4/render_corpus.json";
+const CORPUS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../flowtilla-engine/tests/data/basalt_le4/render_corpus.json"
+);
 
 /// A corpus case's assistant turn as `(content, reasoning_content, text)`: the two
 /// words Python's `openai_to_messages` keeps on the message dict

@@ -516,7 +516,7 @@ pub fn qwen_effort() {}
     def test_family_impl_import_resolved(self):
         root = self.make_tree({
             "crates/flowtilla-engine/src/extra.rs": """
-use flowtilla_models::qwen4_dialect::Qwen4Parser;
+use flowtilla_families::qwen4::dialect::Qwen4Parser;
 
 impl ShapeParser for Qwen4Parser {}
 """,
@@ -558,7 +558,7 @@ impl ShapeParser for Mystery {}
         root = self.make_tree({
             "crates/flowtilla-engine/src/extra.rs": """
 use flowtilla_models::qwen_dialect::Caps;
-use flowtilla_models::qwen4_dialect::EffortInput;
+use flowtilla_models::effort::EffortInput;
 
 impl ShapeParser for Caps {}
 impl ShapeParser for EffortInput {}
@@ -641,6 +641,21 @@ pub fn inside() -> DialectKind {
         })
         rows = [d for d in self.dispatch(root, "--basalt", str(root / "basalt"))
                 if d["file"].endswith("qwen_dialect.rs")]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["kind"], "family-module")
+        self.assertEqual(rows[0]["line"], 1)
+        self.assertEqual(rows[0]["family"], "qwen")
+
+    def test_family_module_families_crate_one_row(self):
+        root = self.make_tree({
+            "crates/flowtilla-families/src/qwen/dialect.rs": """
+pub fn inside() -> DialectKind {
+    DialectKind::Qwen
+}
+""",
+        })
+        rows = [d for d in self.dispatch(root, "--basalt", str(root / "basalt"))
+                if d["file"].endswith("qwen/dialect.rs")]
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["kind"], "family-module")
         self.assertEqual(rows[0]["line"], 1)

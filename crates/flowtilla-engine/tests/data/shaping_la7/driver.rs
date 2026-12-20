@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 mod dialect;
 #[path = "mapping.rs"]
 mod mapping;
-use dialect::{marks, qwen_dialect};
+use dialect::{marks, qwen_shape_dialect};
 use mapping::{mapping, Mapping};
 
 /// What the Shaper produced on one session, moved into `replay` for run 8e:
@@ -253,7 +253,7 @@ pub fn replay(line: usize, session: &Map<String, Value>, tok: ByteTokenizer) -> 
         .and_then(|e| as_obj(e, line, "the engine").get("ask_before"))
         .map(|v| usize::try_from(as_i64(v, line, "the ask_before")).expect("an ask_before token index"));
     let parser = OutputParser::new(cfg.thinking, tools.as_ref(), true);
-    let (mut shaper, opening) = Shaper::new(cfg, qwen_dialect(tok), &tok, marks(), parser);
+    let (mut shaper, opening) = Shaper::new(cfg, qwen_shape_dialect(tok), &tok, marks(), parser);
     let mut all: Vec<Event> = opening;
     let mut prev_prompt = as_ids(field(inputs, "prompt", line, "the inputs"), line, "the prompt");
     let mut prev_extra: Option<Vec<u32>> = None;

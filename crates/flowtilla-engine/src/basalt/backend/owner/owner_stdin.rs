@@ -55,7 +55,11 @@ impl WriteSide {
     /// with it the queue's receiving half - drops), leave the sender
     /// disconnected: every later write answers `false`, exactly as a closed
     /// stdin does.
-    pub(crate) fn start(child: &mut Supervised, writer_name: String) -> Self {
+    pub(crate) fn start(
+        child: &mut Supervised,
+        writer_name: String,
+        wire_tap: Option<Arc<super::super::wire_tap::WireTap>>,
+    ) -> Self {
         let (jobs, jobs_rx) = channel::<StdinJob>();
         let pending = Arc::new(AtomicU64::new(0));
         let handle = child
@@ -67,7 +71,7 @@ impl WriteSide {
                 let carried = Arc::clone(&pending);
                 let _ = std::thread::Builder::new()
                     .name(writer_name)
-                    .spawn(move || stdin_writer(clone, &carried, jobs_rx));
+                    .spawn(move || stdin_writer(clone, &carried, jobs_rx, wire_tap.as_ref()));
             }
             None => drop(jobs_rx),
         }
@@ -105,14 +109,31 @@ impl WriteSide {
 /// here, and the parked write ends with the child (`EPIPE`) exactly as
 /// Python's blocked writer thread ends when another thread's kill lands
 /// (P2178).
-fn stdin_writer(stdin: File, pending: &AtomicU64, jobs: Receiver<StdinJob>) {
+fn stdin_writer(
+    stdin: File,
+    pending: &AtomicU64,
+    jobs: Receiver<StdinJob>,
+    wire_tap: Option<&Arc<super::super::wire_tap::WireTap>>,
+) {
     let mut stdin = Some(stdin);
     for job in jobs {
         match job {
             StdinJob::Write { bytes, reply } => {
+                // Record before the write, so the record always
+                // precedes the engine's reply; `write_record` holds
+                // the tap lock only for its own write, never across
+                // the pipe write below.
+                if let Some(tap) = wire_tap {
+                    tap.stdin(&bytes);
+                }
                 let written = stdin
                     .as_mut()
                     .is_some_and(|stdin| stdin.write_all(&bytes).and_then(|()| stdin.flush()).is_ok());
+                if !written {
+                    if let Some(tap) = wire_tap {
+                        tap.stdin_write_failed();
+                    }
+                }
                 pending.fetch_sub(1, Ordering::AcqRel);
                 let _ = reply.send(written);
             }

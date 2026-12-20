@@ -722,6 +722,80 @@ fn engine_bin_on_a_non_basalt_entry_is_refused() {
         .expect("an engine-section engine-bin is not refused for non-Basalt models");
 }
 
+/// EU10: `wire-tap` is a model option (a directory path, resolved against
+/// the config dir like `engine-bin`): accepted on a Basalt entry and under
+/// `"engine"`, refused on a non-Basalt entry, under `"server"`, and blank.
+#[test]
+fn wire_tap_is_a_model_path_option() {
+    let cfg = load(
+        "wire_tap_entry",
+        json!({"models": [{"model": "m.basalt", "wire-tap": "tapdir"}]}),
+    );
+    let words = &cfg.models[0].argv;
+    assert_eq!(
+        schema::flag_value(words, "--wire-tap"),
+        Some(tmp("wire_tap_entry").parent().unwrap().join("tapdir").to_str().unwrap()),
+        "wire-tap resolves against the config dir: {words:?}"
+    );
+    let cfg = load(
+        "wire_tap_engine_section",
+        json!({"engine": {"wire-tap": "shared-tap"}, "models": [{"model": "m.basalt"}]}),
+    );
+    assert_eq!(
+        schema::flag_value(&cfg.models[0].argv, "--wire-tap"),
+        Some(
+            tmp("wire_tap_engine_section")
+                .parent()
+                .unwrap()
+                .join("shared-tap")
+                .to_str()
+                .unwrap()
+        ),
+        "an engine-section wire-tap is shared: {:?}",
+        cfg.models[0].argv
+    );
+    let profile = json!({"name": "child", "argv": ["fake-child"], "env": [],
+        "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+        "stop": "signals",
+        "caps": {"tools": false, "grammar": false, "logprobs": false,
+                 "vision": false, "prompt_cache": false, "multi_card": "one"}});
+    let p = conf(
+        "wire_tap_non_basalt",
+        json!({"profiles": [profile],
+            "models": [{"model": "m.gguf", "backend": "openai_child", "profile": "child",
+                        "wire-tap": "/opt/tap"}]}),
+    );
+    match schema::load_config_file_with_profiles(&p, 0) {
+        Err(e) => {
+            assert!(e.contains("wire-tap"), "the refusal names the key: {e}");
+            assert!(
+                e.contains("Basalt models only"),
+                "the refusal says wire-tap applies to Basalt models only: {e}"
+            );
+        }
+        Ok(_) => panic!("wire-tap on an openai_child entry must be refused"),
+    }
+    let err = err_of(
+        "wire_tap_server",
+        json!({"server": {"wire-tap": "/opt/tap"}, "models": [{"model": "m.basalt"}]}),
+    );
+    assert!(err.contains("wire-tap"), "the server refusal names the key: {err}");
+    assert!(err.contains("server"), "the server refusal names the section: {err}");
+    let err = err_of(
+        "wire_tap_blank_entry",
+        json!({"models": [{"model": "m.basalt", "wire-tap": "  "}]}),
+    );
+    assert!(err.contains("wire-tap"), "the blank refusal names the key: {err}");
+    let err = err_of(
+        "wire_tap_blank_engine",
+        json!({"engine": {"wire-tap": ""}, "models": [{"model": "m.basalt"}]}),
+    );
+    assert!(
+        err.contains("wire-tap"),
+        "the blank engine refusal names the key: {err}"
+    );
+}
+
 /// EU3 fix 1: every occurrence is refused, before path joining - a blank
 /// engine-section value even when an entry overrides it, and a
 /// whitespace-only entry value.

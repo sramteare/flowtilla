@@ -113,6 +113,14 @@ fn test_every_model_option_by_both_paths() {
             json!(true),
             vec!["--allow-unverified-engine"],
         ),
+        // EU10: `wire-tap` is a model option - an absolute path, so the
+        // config file's directory join leaves it as written.
+        (
+            "wire-tap",
+            vec!["--wire-tap", "/tap"],
+            json!("/tap"),
+            vec!["--wire-tap", "/tap"],
+        ),
         // EU3: `engine-bin` is a model option now - an absolute path, so the
         // config file's directory join leaves it as written.
         (

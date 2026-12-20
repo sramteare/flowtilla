@@ -63,6 +63,11 @@ pub struct BasaltBackend {
     /// Bounds a test injected; `None` runs on [`Bounds::production`] of
     /// each launch's own argv.
     pub(super) bounds: Option<Bounds>,
+    /// EU10 step A: the model's `wire-tap` directory, `None` (off) by
+    /// default and set through
+    /// [`with_wire_tap`](Self::with_wire_tap). When set, every engine
+    /// process of the model writes one transcript under it.
+    pub(super) wire_tap: Option<PathBuf>,
     /// EU2 step A: the model's `allow-unverified-engine` switch, off by
     /// default and set through
     /// [`with_allow_unverified_engine`](Self::with_allow_unverified_engine).
@@ -217,6 +222,7 @@ impl BasaltBackend {
                 log_dir,
                 log_name: log_name.into(),
                 bounds: None,
+                wire_tap: None,
                 allow_unverified_engine: false,
                 run,
                 ctl,
@@ -255,6 +261,15 @@ impl BasaltBackend {
     #[must_use]
     pub fn with_bounds(mut self, bounds: Bounds) -> Self {
         self.bounds = Some(bounds);
+        self
+    }
+
+    /// The model's wire-tap directory: when set, every engine process
+    /// of the model writes one transcript under it; `None` (the
+    /// default) taps nothing.
+    #[must_use]
+    pub fn with_wire_tap(mut self, dir: Option<PathBuf>) -> Self {
+        self.wire_tap = dir;
         self
     }
 

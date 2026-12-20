@@ -21,10 +21,10 @@ use serde_json::{Map, Value};
 
 use crate::dialect_base::Caps;
 use crate::dialect_shared::hold_back;
+use crate::effort::EffortInput;
 use crate::parse::{
     py_is_space, py_json_dumps_compact, py_json_dumps_text, py_strip, Event, EventKind, ParserState, ToolCall,
 };
-use crate::qwen4_dialect::EffortInput;
 
 // ---------------------------------------------------------------- class attributes
 

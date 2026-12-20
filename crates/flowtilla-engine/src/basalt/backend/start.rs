@@ -42,6 +42,8 @@ struct Forked {
     pids: Vec<u32>,
     /// The engine's piped stdout, unread.
     stdout: ChildStdout,
+    /// The wire tap of this process, `None` when untapped.
+    wire_tap: Option<Arc<super::wire_tap::WireTap>>,
     /// Owes the child its stop until the hand-over disarms it.
     guard: StopOnDrop,
 }
@@ -93,6 +95,7 @@ impl BasaltBackend {
     /// reaches a fork, as `openai_child`'s (M2)), the argv of ONE replica
     /// (pool cards are R5), the owner thread that forks, `on_spawn` as soon
     /// as the pid exists, the READY handshake, and `STATS` after READY.
+    #[allow(clippy::too_many_lines)] // tools/lint-allows.toml: the one start body, claim through handshake verdict
     pub(super) async fn start_engine(
         &self,
         spec: &LaunchSpec,
@@ -220,6 +223,7 @@ impl BasaltBackend {
             &self.tm9.info,
             &gate,
             &self.not_understood,
+            forked.wire_tap.clone(),
         )
         .await
         {
@@ -230,7 +234,15 @@ impl BasaltBackend {
                 // stand there when `start` returns.
                 owner::startfail::flush_unparsed(&self.log_path(), &ok.unparsed);
                 let result = self
-                    .after_ready(ok, &mut guard, control_tx, pids, generation, bounds)
+                    .after_ready(
+                        ok,
+                        &mut guard,
+                        control_tx,
+                        pids,
+                        generation,
+                        bounds,
+                        forked.wire_tap.clone(),
+                    )
                     .await;
                 // The restart's merge (P748 `self.info = {**info, **self.info}`) runs
                 // at the END of a successful start - after READY and the post-READY
@@ -304,6 +316,8 @@ impl BasaltBackend {
             reply: reply_tx,
             run: self.run.clone(),
             request,
+            wire_tap_dir: self.wire_tap.clone(),
+            wire_tap_alias: self.log_name.clone(),
             generation,
             stop_bounds,
             log_path: self.log_path(),
@@ -324,7 +338,7 @@ impl BasaltBackend {
         // A reply arm that finds no child disarms it; the success hand-back keeps
         // it armed until `after_ready` takes the hand-over.
         let mut guard = StopOnDrop { tx, armed: true };
-        let (_pid, pids, stdout) = match tokio::time::timeout(owner::SPAWN_REPLY, reply_rx).await {
+        let (_pid, pids, stdout, wire_tap) = match tokio::time::timeout(owner::SPAWN_REPLY, reply_rx).await {
             Err(_) => {
                 // No answer inside the bound: no pid is known, so the state
                 // goes Down (no process is nameable). Stop is still sent -
@@ -366,6 +380,7 @@ impl BasaltBackend {
             model_path,
             pids,
             stdout,
+            wire_tap,
             guard,
         })
     }
@@ -378,6 +393,7 @@ impl BasaltBackend {
     /// [`Lines`](super::lines::Lines) hand-off LAST, only once that state
     /// says `Running`, so a poller of the inbox never takes the queues of a
     /// process the wiring would refuse.
+    #[allow(clippy::too_many_arguments)] // tools/lint-allows.toml: the post-READY set-up's eight distinct inputs
     async fn after_ready(
         &self,
         ok: ready::ReadyOk,
@@ -386,6 +402,7 @@ impl BasaltBackend {
         pids: Vec<u32>,
         generation: Generation,
         bounds: Bounds,
+        wire_tap: Option<Arc<super::wire_tap::WireTap>>,
     ) -> EngineResult<Ready> {
         // The engine reports the slots it actually runs (`INFO
         // batch_slots=N`, possibly fewer than asked, process.py:448-452).
@@ -440,6 +457,7 @@ impl BasaltBackend {
                     &pump_counters,
                     &pump_model,
                     &wire_profile,
+                    wire_tap.as_ref(),
                 );
             })
             .is_err()

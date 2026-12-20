@@ -6,13 +6,13 @@
 //! `logs/mutants-a/lists/m3-models.txt`; the ones proven equivalent are in
 //! `logs/mutants-a/equiv-m3.md`.
 
+use flowtilla_families::qwen4::dialect::{
+    tag_of, Qwen4Parser, THINK_CLOSE_MARK, THINK_OPEN_MARK, TOOL_CALL_CLOSE_MARK, TOOL_CALL_OPEN_MARK,
+};
+use flowtilla_families::qwen4::encoding::{self as encoding, EncodeOptions};
 use flowtilla_models::byte_tok::ByteTokenizer;
 use flowtilla_models::jinja::{ChatTemplate, TemplateError};
 use flowtilla_models::parse::{EventKind, ParserState};
-use flowtilla_models::qwen4_dialect::{
-    tag_of, Qwen4Parser, THINK_CLOSE_MARK, THINK_OPEN_MARK, TOOL_CALL_CLOSE_MARK, TOOL_CALL_OPEN_MARK,
-};
-use flowtilla_models::qwen4_encoding::{self, EncodeOptions};
 use serde_json::{json, Map, Value};
 
 // ------------------------------------------------------------- byte_tok.rs
@@ -138,7 +138,7 @@ fn tojson_ensure_ascii_escapes_above_the_tilde() {
     assert_eq!(got, "\"~a\\u00e9\"");
 }
 
-// --------------------------------------------------------- qwen4_dialect.rs
+// --------------------------------------------------------- qwen4/dialect.rs
 
 #[test]
 fn tag_of_reads_the_marks_back() {
@@ -208,14 +208,14 @@ fn set_buf_replaces_the_buffer() {
     assert_eq!(events[0].call.as_ref().map(|c| c.name.as_str()), Some("bash"));
 }
 
-// ------------------------------------------------------- qwen4_encoding.rs
+// ------------------------------------------------------- qwen4/encoding.rs
 
 fn opts() -> EncodeOptions {
     EncodeOptions::default()
 }
 
 fn prompt(messages: &Value, tools: Option<&Value>, opts: &EncodeOptions) -> String {
-    qwen4_encoding::render_spans(messages, tools, opts).unwrap().prompt
+    encoding::render_spans(messages, tools, opts).unwrap().prompt
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn a_non_list_messages_refusal_names_the_python_type() {
     // Python: `for m in msgs` on a str raises
     // `TypeError: 'str' object is not iterable`, and `Display` prints the
     // exception's message.
-    let err = qwen4_encoding::encode(&json!("x"), None, &opts()).unwrap_err();
+    let err = encoding::encode(&json!("x"), None, &opts()).unwrap_err();
     assert_eq!(err.to_string(), "'str' object is not iterable");
 }
 
@@ -232,7 +232,7 @@ fn a_negative_int_is_an_int_in_the_refusal() {
     // Python: `type(-3).__name__` is `int`; the message of the tool-argument
     // refusal names it.
     let msgs = json!([{"role": "assistant", "content": "a", "tool_calls": [-3]}]);
-    let err = qwen4_encoding::encode(&msgs, None, &opts()).unwrap_err();
+    let err = encoding::encode(&msgs, None, &opts()).unwrap_err();
     assert_eq!(err.to_string(), "argument of type 'int' is not iterable");
 }
 
@@ -263,7 +263,7 @@ fn a_truthy_string_tool_calls_is_a_refusal() {
     // Python 304: a truthy str iterates as its characters, and every element
     // fails `tc_fields`: `'str' object has no attribute 'get'`.
     let msgs = json!([{"role": "assistant", "content": "a", "tool_calls": "a"}]);
-    let err = qwen4_encoding::encode(&msgs, None, &opts()).unwrap_err();
+    let err = encoding::encode(&msgs, None, &opts()).unwrap_err();
     assert_eq!(err.to_string(), "'str' object has no attribute 'get'");
 }
 
@@ -302,7 +302,7 @@ fn the_role_refusal_spells_out_the_value_and_the_roles() {
     // Python 163-165: `{role!r}` of the value and `str(tuple)` of the
     // supported-role list, both in the message.
     let msgs = json!([{"role": "bogus", "content": "x"}]);
-    let err = qwen4_encoding::encode(&msgs, None, &opts()).unwrap_err();
+    let err = encoding::encode(&msgs, None, &opts()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "unsupported message role: 'bogus', expected ('system', 'user', 'assistant', 'tool')"
@@ -320,7 +320,7 @@ fn the_conflict_refusal_spells_out_the_bools() {
         preserve_thinking: Some(true),
     };
     let msgs = json!([{"role": "user", "content": "hi"}]);
-    let err = qwen4_encoding::encode(&msgs, None, &opts).unwrap_err();
+    let err = encoding::encode(&msgs, None, &opts).unwrap_err();
     assert_eq!(
         err.to_string(),
         "conflict thinking settings: enable_thinking=False reasoning_effort='high' "
@@ -387,7 +387,7 @@ fn tools_render_with_a_leading_user_turn() {
     let tools = json!([{"type": "function", "function": {"name": "f"}}]);
     let msgs = json!([{"role": "user", "content": "hi"}]);
     assert!(prompt(&msgs, Some(&tools), &opts()).contains("# Tools"));
-    assert!(qwen4_encoding::render_spans(&json!([]), Some(&tools), &opts()).is_ok());
+    assert!(encoding::render_spans(&json!([]), Some(&tools), &opts()).is_ok());
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn the_list_arm_refusal_of_tc_fields() {
     // with `'list' object has no attribute 'get'` (the `"function" in` probe
     // only fires for lists that hold that string).
     let msgs = json!([{"role": "assistant", "content": "a", "tool_calls": [[123]]}]);
-    let err = qwen4_encoding::encode(&msgs, None, &opts()).unwrap_err();
+    let err = encoding::encode(&msgs, None, &opts()).unwrap_err();
     assert_eq!(err.to_string(), "'list' object has no attribute 'get'");
 }
 

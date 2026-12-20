@@ -9,7 +9,7 @@
 //! `crates/flowtilla-models/tests/data/qwen4/encoding_corpus.jsonl` that a
 //! `GenRequest` can carry whole through `render`, and pins `body`/`plain`/
 //! `cuts` to the corpus' `prompt`/`plain_bytes`/`cuts_bytes` (UTF-8 byte
-//! offsets, as `qwen4_encoding::render_spans` returns them). A case is skipped
+//! offsets, as `encoding::render_spans` returns them). A case is skipped
 //! (with the count printed) when it carries a field no `ChatMessage` has, a
 //! non-default `add_generation_prompt` or `preserve_thinking`, a video content
 //! part, or a tool shape the conversion cannot rebuild.
@@ -30,10 +30,10 @@ use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::parse::CALL_START;
 
-#[path = "data/basalt_le4/render_helpers.rs"]
+#[path = "../../flowtilla-engine/tests/data/basalt_le4/render_helpers.rs"]
 mod render_helpers;
 
-#[path = "data/basalt_le4/render_models.rs"]
+#[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
 mod render_models;
 
 #[path = "support/renderers.rs"]

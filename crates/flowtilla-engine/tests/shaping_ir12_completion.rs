@@ -22,7 +22,7 @@ mod shaper_dialect;
 
 #[path = "support/dialects.rs"]
 mod dialects;
-use shaper_dialect::{marks, qwen_dialect};
+use shaper_dialect::{marks, qwen_shape_dialect};
 
 /// The unit tokenizer (the byte tokenizer is stateless and `Copy`).
 fn leaked_tok() -> ByteTokenizer {
@@ -38,7 +38,7 @@ fn model(tok: ByteTokenizer) -> ShapeModel<ByteTokenizer, OutputParser> {
     let tok: &'static ByteTokenizer = Box::leak(Box::new(tok));
     ShapeModel {
         tok,
-        dialect: qwen_dialect(*tok),
+        dialect: qwen_shape_dialect(*tok),
         marks: marks(),
         parser: OutputParser::new,
         caps: ShapeCaps {
