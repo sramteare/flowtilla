@@ -25,4 +25,5 @@
 # flag of the fake changes it. The two flags stand FIRST so the fake's
 # `args.index` (its FIRST occurrence wins, `fake_batch.py` 13-14) reads them even
 # behind the router's own words.
+if [ "$1" = "--list-flags" ]; then printf '%s\n' --list-flags --serve --model --max-context --max-running --ready --grammar --more-samplers --gbnf-grammar --debug --vision --kv-pool --conversation-cache-dir --multi --reuse --slotcache --slot0solo --soloany --continuous --kv --spec --gpu-plan; exit 0; fi
 exec python3 "$(dirname "$0")/../../../../../conformance/fake-engine/fake_batch.py" --max-running 2 --multi 1 "$@"
