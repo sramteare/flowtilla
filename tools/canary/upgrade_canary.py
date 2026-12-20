@@ -18,6 +18,11 @@ CONV_LONG_TEXT = ("The canary checks that repeated conversation prefixes are "
                   "cached by the model server, and that the second and third "
                   "turns report cached prompt tokens. ") * 130
 
+# Schema (crates/flowtilla-config) accepts "off", "dynamic", "cpu" or a GPU
+# number for a model's "vision"; boolean true/false are refused. CLI "on" is
+# therefore written as "dynamic", the only on-ish accepted value.
+MODEL_VISION_CONFIG = {"off": "off", "on": "dynamic", "dynamic": "dynamic"}
+
 class SetupError(Exception):
     pass
 
@@ -223,6 +228,9 @@ class Canary:
         self.setup_error = None
         self.error_traceback = None
 
+    def model_vision(self):
+        return getattr(self.a, "model_vision", "dynamic") or "dynamic"
+
     def emit(self, result, check, note=""):
         print(f"{result} {check}" + (f": {note}" if note else ""), flush=True)
         return result
@@ -410,6 +418,7 @@ class Canary:
         cache.mkdir(parents=True, exist_ok=True)
         cfg = {"version": 2, "server": {"model-cache-mib": 0}, "models": [{"alias": self.a.alias, "model": str(self.a.pack),
                 "gpu": self.a.card, "engine-bin": str(engine), "max-running": 2,
+                "vision": MODEL_VISION_CONFIG.get(self.model_vision(), "dynamic"),
                 "conversation-cache-dir": str(cache), "conversation-cache-min-tokens": 1024}]}
         path = out / f"config-{name}.json"
         path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
@@ -566,6 +575,11 @@ class Canary:
     def probe_image(self, name, result):
         self.step = f"image:{name}"
         self.ensure_reserved()
+        if self.model_vision() == "off":
+            note = "vision off (--model-vision off)"
+            result["probes"]["image"] = {"status": "SKIP", "why": note}
+            self.emit("SKIP", f"image:{name}", note)
+            return
         if not result.get("vision_on"):
             if self.a.vision == "auto" and not isinstance(result.get("props", {}).get("modalities"), dict):
                 note = "cannot tell whether the model reads images"
@@ -711,26 +725,39 @@ class Canary:
         self.compare_probe("conversation", "conversation")
         self.compare_probe("tool", "tool")
         self.compare_probe("image", "image")
-        if self.a.vision == "off":
+        if self.model_vision() == "off":
+            self.record("vision", "-", "-", "SKIP", "vision off (--model-vision off)")
+        elif self.a.vision == "off":
             self.record("vision", "-", "-", "SKIP", "vision off")
         else:
-            missing = []
             mods = {}
             for eng in ("current", "candidate"):
-                m = self.engines.get(eng, {}).get("props", {}).get("modalities")
-                mods[eng] = m
-                if not isinstance(m, dict):
-                    missing.append(eng)
-            if missing:
-                for eng in missing:
-                    self.record(f"vision:{eng}", "-", "-", "FAIL",
-                                "cannot tell whether the model reads images")
-            elif mods["current"] == mods["candidate"]:
-                self.record("vision", json.dumps(mods["current"], sort_keys=True),
-                            json.dumps(mods["candidate"], sort_keys=True), "PASS")
+                mods[eng] = self.engines.get(eng, {}).get("props", {}).get("modalities")
+            if self.model_vision() in ("on", "dynamic"):
+                asked_missing = [eng for eng in ("current", "candidate")
+                                 if not isinstance(mods[eng], dict) or mods[eng].get("vision") is not True]
+                if asked_missing:
+                    for eng in asked_missing:
+                        self.record(f"vision:{eng}", "-", "-", "FAIL",
+                                    f"the model was started with vision {self.model_vision()} but reports no vision")
+                elif mods["current"] == mods["candidate"]:
+                    self.record("vision", json.dumps(mods["current"], sort_keys=True),
+                                json.dumps(mods["candidate"], sort_keys=True), "PASS")
+                else:
+                    self.record("vision", json.dumps(mods["current"], sort_keys=True),
+                                json.dumps(mods["candidate"], sort_keys=True), "FAIL", "vision status fields differ")
             else:
-                self.record("vision", json.dumps(mods["current"], sort_keys=True),
-                            json.dumps(mods["candidate"], sort_keys=True), "FAIL", "vision status fields differ")
+                missing = [eng for eng in ("current", "candidate") if not isinstance(mods[eng], dict)]
+                if missing:
+                    for eng in missing:
+                        self.record(f"vision:{eng}", "-", "-", "FAIL",
+                                    "cannot tell whether the model reads images")
+                elif mods["current"] == mods["candidate"]:
+                    self.record("vision", json.dumps(mods["current"], sort_keys=True),
+                                json.dumps(mods["candidate"], sort_keys=True), "PASS")
+                else:
+                    self.record("vision", json.dumps(mods["current"], sort_keys=True),
+                                json.dumps(mods["candidate"], sort_keys=True), "FAIL", "vision status fields differ")
         self.compare_prompts()
         self.compare_perf()
 
@@ -811,7 +838,7 @@ class Canary:
                     "current_engine": str(self.a.current_engine),
                     "candidate_engine": str(self.a.candidate_engine), "pack": str(self.a.pack),
                     "alias": self.a.alias, "port": self.a.port, "threshold": self.a.threshold,
-                    "runs": self.a.runs, "vision": self.a.vision, "dry_run": self.a.dry_run,
+                    "runs": self.a.runs, "vision": self.a.vision, "model_vision": self.model_vision(), "dry_run": self.a.dry_run,
                     "skip_smoke": self.a.skip_smoke,
                     "request_timeout": getattr(self.a, "request_timeout", 300.0),
                     "clear_timeout": getattr(self.a, "clear_timeout", 300.0),
@@ -868,6 +895,7 @@ def parse_args(argv):
     ap.add_argument("--threshold", type=float, default=10.0)
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--vision", choices=["auto", "on", "off"], default="auto")
+    ap.add_argument("--model-vision", dest="model_vision", choices=["off", "on", "dynamic"], default="dynamic")
     ap.add_argument("--skip-smoke", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--ready-timeout", type=float, default=300.0)

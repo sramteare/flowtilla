@@ -20,6 +20,7 @@ KNOBS_DEFAULT = {"decode_tok_s": 200, "ttft_ms": 200, "decode_scale": 1.0,
 
 def load_knobs(config):
     knobs = dict(KNOBS_DEFAULT)
+    knob_vision_forced_off = False
     try:
         with open(config, encoding="utf-8") as f:
             cfg = json.load(f)
@@ -27,7 +28,22 @@ def load_knobs(config):
         path = model.get("engine-bin")
         if path:
             with open(path, encoding="utf-8") as f:
-                knobs.update(json.load(f))
+                given = json.load(f)
+            if given.get("vision") is False:
+                knob_vision_forced_off = True
+            knobs.update(given)
+        if not knob_vision_forced_off and "vision" in model:
+            v = model.get("vision")
+            if isinstance(v, bool):
+                knobs["vision"] = v
+            elif v is None or (isinstance(v, str) and v.strip().lower() == "off"):
+                knobs["vision"] = False
+            elif isinstance(v, (int, float)) or (isinstance(v, str) and v.strip().lower() in ("dynamic", "cpu")):
+                knobs["vision"] = True
+            elif isinstance(v, str) and v.strip().isdigit():
+                knobs["vision"] = True
+            else:
+                knobs["vision"] = False
     except Exception:
         pass
     return knobs
