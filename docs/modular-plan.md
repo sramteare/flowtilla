@@ -189,7 +189,7 @@ they are claimed; it waits for them to merge.
 
 ## Phase 1: Design and inventory
 
-- [ ] T1.1 Inventory script (`tools/`): lists every dispatch point on the family in production code (a `match` or `if`
+- [x] T1.1 Inventory script (`tools/`): lists every dispatch point on the family in production code (a `match` or `if`
   on `DialectKind` or `RenderTemplate`, a per-family constructor, impl, constant or kit function), and separately the
   shared capabilities each family uses. Its universe is production `src/`; tests, test data and tools are listed
   apart. Its reference is Basalt v0.10.0's `dialect_for`, not only `0db0a4faa` (`pack/dialect.rs` still cites
@@ -287,7 +287,7 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
 
 ### Detect
 
-- [ ] E1 **Release delta** (EU1): re-run every golden generator against the new tag and classify the `serve/` diff.
+- [x] E1 **Release delta** (EU1): re-run every golden generator against the new tag and classify the `serve/` diff.
 - [ ] E2 **Parity tooling** (EU9):
   - one reference-pin file that every fixture script reads, instead of about 25 scripts each naming their own commit;
   - one golden runner (`--ref <tag> [--check] [--family X]`);
@@ -304,11 +304,11 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
 
 ### Read the wire safely
 
-- [ ] E4 **Parse PMATCH once, typed** (EU11): `EngineLine::Pmatch` carries entries `{ matched, held, turn }`;
+- [x] E4 **Parse PMATCH once, typed** (EU11): `EngineLine::Pmatch` carries entries `{ matched, held, turn }`;
   `SlotBoard` takes them. Delete the re-serialising in `batch_meet.rs` (`pmatch_fields`) and the second string parser
   in `board.rs`, the stricter one that broke on `:turn`. The turn flag folds into each slot's match value instead of a
   parallel `turns` list. Small, and it comes before E6.
-- [ ] E5 **Version gate** (EU2, first PR): the adapter reads the engine version at launch and refuses one outside the
+- [x] E5 **Version gate** (EU2, first PR): the adapter reads the engine version at launch and refuses one outside the
   verified range unless that model allows it; the allowance shows per model on `/metrics`. Reply words that aren't
   understood are counted per model.
 - [ ] E6 **Wire profile** (EU2, second PR): a `WireProfile` built at READY from the engine version and the engine's
@@ -318,8 +318,8 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
     lenient skip of unknown words, whose meaning could shift silently.
   - Separate per-protocol code only where one word means different things in two versions, keyed on a protocol id so
     E12's handshake can replace version sniffing.
-- [ ] E7 **Per-model engine binary** (EU3).
-- [ ] E8 **Launch-flag probe** (EU8): wire the ported `--list-flags` probe into launch. Today production passes
+- [x] E7 **Per-model engine binary** (EU3).
+- [x] E8 **Launch-flag probe** (EU8): wire the ported `--list-flags` probe into launch. Today production passes
   `None`, so the live engines run without `--grammar on`, although the 0.7.2 binary supports it (checked 2026-12-20).
   The policy, following the ported probe's two failure results:
   - probe once per distinct binary, with a timeout, and cache the result;
@@ -338,9 +338,9 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
 - [ ] E9 **The 0.10.0 catch-up** (EU6), the pipeline's first run: `context_kv_room` as a 400, union-schema tool
   decoding, the slot hint, the slot-choice log line, and a decision on the media cache. It comes before E10 and E11 for
   that run, because a model can't be promoted onto 0.10.0 before 0.10.0 is ported.
-- [ ] E10 **Canary** (EU4): one model on the candidate engine on a spare card, compared against the current engine,
+- [x] E10 **Canary** (EU4): one model on the candidate engine on a spare card, compared against the current engine,
   plus E3's replay corpus.
-- [ ] E11 **Promotion and rollback** (EU5).
+- [x] E11 **Promotion and rollback** (EU5).
 
 ### Later
 
