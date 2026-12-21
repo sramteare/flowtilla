@@ -6,7 +6,7 @@ use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
 use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
+use flowtilla_engine::shaping::{DialectTexts, ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::literals::control_literals;
@@ -115,7 +115,18 @@ pub fn shape_model(
     Ok(ShapeModel {
         tok,
         // The MuseGlimmer dialect's values from its spec, with these stop ids.
-        dialect: ShapeDialect::of(&super::super::SPEC, stop_ids),
+        // Deliberate rust_differs: a forced call opens its own message, while
+        // Python (`serve/service_think.py::ServiceThink._continuation` and the
+        // `opens` check in `serve/service.py::Service.run`) writes it inside a
+        // reply message. Glimmer replies are a series of messages, so the
+        // opening cannot go inside one; see docs/followups.md's Glimmer entry.
+        dialect: ShapeDialect {
+            texts: DialectTexts {
+                call_closes_message: true,
+                ..DialectTexts::of(&super::super::SPEC)
+            },
+            ..ShapeDialect::of(&super::super::SPEC, stop_ids)
+        },
         // The MuseGlimmer dialect marks nothing: `marked_controls` is the
         // class's empty tuple (serve/models/__init__.py 35), so
         // `Service.marks` (serve/service.py 136-147) is empty.

@@ -2,6 +2,14 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Glimmer forced call after thinking: deliberate Python divergence (2026-12-21, T4.5)
+
+- With thinking on and a forced choice, Python's `serve/service_think.py::ServiceThink._continuation` writes the opening inside the reply message the model opened (for example ` to=user<|message|>`); the call comes back as content and the finish is `stop`.
+- Rust instead uses `DialectTexts::call_closes_message`, for Muse Glimmer only: a forced opening written in content first writes `reasoning_close`, ending that reply message before the call's own message opens.
+- **Report upstream to Basalt**: reproduce with Python's `serve/service.py::Service.run` and `serve/engine/mock.py::MockEngine`, the Glimmer pack's tokenizer, and the `serve/models/museglimmer.py::MuseGlimmer` dialect, thinking on. Use `serve/tool_calls.py::forced_call` to make
+  `force = forced_call({"type": "function", "function": {"name": "get_weather"}}, tools, dialect.forced_opening)[1]`,
+  and script the reply ` to=self<|message|>Need get_weather.<|eom|><|start|>assistant to=user<|message|>Paris is sunny.<|eot|>`; Python's events show the opening as content.
+
 ## Divergences from Python: graceful-stop drain (2026-12-21)
 
 - The graceful-stop drain goes beyond basalt v0.10.0: on the first SIGTERM/SIGINT the server enters a `Settling` phase, stops admitting turn requests and waits up to `--stop-drain-s` seconds (default 300) for admitted ones to finish before the router stop. Python (`serve/server.py::main`) runs `serve/router.py::Router.stop` at once on the first signal, which cuts running replies. The bound is new (no Python option); a second signal during `Settling` skips the wait. While draining, `/health` reports `"draining": true` (with `draining_active`).

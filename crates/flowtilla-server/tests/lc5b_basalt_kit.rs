@@ -437,8 +437,8 @@ fn glimmer_sections() -> BTreeMap<String, Vec<u8>> {
 /// ORDER (`serve/service.py` 156-161), no marks (the base class's empty
 /// `marked_controls`, `serve/models/__init__.py` 35), the parser is
 /// `GlimmerParser::new`, no reasoning ban and no `nothink_lead` (the base
-/// class, `__init__.py` 24 and 26) and the close texts are the Glimmer ones
-/// (`DialectTexts::of`).
+/// class, `serve/models/__init__.py::Dialect`) and the close texts are the
+/// Glimmer ones, with Rust-only `call_closes_message` set for the forced call.
 #[test]
 fn the_museglimmer_kit_carries_the_glimmer_dialect() {
     let m = flowtilla_families::museglimmer::engines::basalt::shape_model(&glimmer_sections(), settings())
@@ -467,10 +467,11 @@ fn the_museglimmer_kit_carries_the_glimmer_dialect() {
         std::ptr::fn_addr_eq(m.parser, want),
         "the parser is GlimmerParser::new (museglimmer.py 237-243)"
     );
+    let mut want_texts = flowtilla_engine::shaping::DialectTexts::of(&flowtilla_families::museglimmer::SPEC);
+    want_texts.call_closes_message = true;
     assert_eq!(
-        m.dialect.texts,
-        flowtilla_engine::shaping::DialectTexts::of(&flowtilla_families::museglimmer::SPEC),
-        "the Glimmer close texts (museglimmer.py 238-243)"
+        m.dialect.texts, want_texts,
+        "the Glimmer close texts (`serve/models/museglimmer.py::MuseGlimmer`), plus the Rust-only message close"
     );
     assert!(m.caps.soft_stops, "soft_stops on");
     assert!(!m.caps.has_grammar, "has_grammar false");
