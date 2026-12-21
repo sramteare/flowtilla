@@ -2,6 +2,10 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Control POST peer gate (2026-12-21, P7.6)
+
+- With no API key, a control POST from a non-loopback socket peer now answers 403 before the route; a loopback peer is served as today, and setting an API key leaves the existing key gate unchanged. This goes beyond Basalt v0.10.0's `serve/handler.py::make_handler` `Handler._authorized`, which lets every peer through with no key. Behind a reverse proxy on the same host every peer is loopback, so set an API key in that setup. Live binds remain `127.0.0.1`, so no live bind changes.
+
 ## Glimmer forced call after thinking: deliberate Python divergence (2026-12-21, T4.5)
 
 - With thinking on and a forced choice, Python's `serve/service_think.py::ServiceThink._continuation` writes the opening inside the reply message the model opened (for example ` to=user<|message|>`); the call comes back as content and the finish is `stop`.
