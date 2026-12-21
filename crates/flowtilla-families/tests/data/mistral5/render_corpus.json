@@ -504,6 +504,20 @@
    "tools": null
   },
   {
+   "error": "reasoning_effort '\\xa0': use one of low, high, max",
+   "kwargs": {
+    "reasoning_effort": " "
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "effort_invalid_nbsp",
+   "tools": null
+  },
+  {
    "cuts": [
     3,
     19,
@@ -679,6 +693,38 @@
     ]
    ],
    "prompt": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"properties\": {\"answer\": {\"type\": \"string\"}}, \"required\": [\"answer\"], \"type\": \"object\"}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72
+   ],
+   "kwargs": {
+    "json_schema": null
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "json_schema_null",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
    "tools": null
   },
   {
@@ -2286,6 +2332,61 @@
     47,
     64,
     70,
+    78,
+    85,
+    97,
+    108,
+    114,
+    122
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Weather?",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"a\": -0}",
+        "name": "get_weather"
+       }
+      }
+     ]
+    }
+   ],
+   "name": "tool_call_neg_zero_arguments",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     78
+    ],
+    [
+     97,
+     108
+    ],
+    [
+     114,
+     122
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]{\"a\": 0}</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
     72,
     79,
     91,
@@ -2623,6 +2724,30 @@
     }
    ],
    "name": "numeric_role",
+   "tools": null
+  },
+  {
+   "error": "unknown role '\\xa0'",
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "x",
+     "role": " "
+    }
+   ],
+   "name": "unknown_role_nbsp",
+   "tools": null
+  },
+  {
+   "error": "unknown role 'é'",
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "x",
+     "role": "é"
+    }
+   ],
+   "name": "unknown_role_e_acute",
    "tools": null
   },
   {
