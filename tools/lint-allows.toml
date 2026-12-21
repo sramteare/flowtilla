@@ -287,7 +287,7 @@ reason = "the shared proc_guard support module is included whole; this binary us
 [[allow]]
 path = "crates/flowtilla-server/src/routes/mod.rs"
 lints = ["clippy::struct_excessive_bools"]
-reason = "ServerConfig: card_share, co_resident, gbnf_grammar and monitor are four separate switches; they do not form states"
+reason = "ServerConfig: card_share, co_resident, gbnf_grammar, monitor and placed_holds are separate switches; they do not form states"
 
 [[allow]]
 path = "crates/flowtilla-server/src/routes/live.rs"

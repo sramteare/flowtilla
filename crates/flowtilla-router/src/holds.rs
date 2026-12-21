@@ -9,6 +9,7 @@
 
 mod booking;
 pub(crate) mod drain;
+mod place;
 mod reap;
 mod release;
 mod reply;
@@ -24,7 +25,7 @@ use std::time::Instant;
 use flowtilla_hw::hardware::PidIdentity;
 
 use crate::core::state::Core;
-use crate::core::types::{Effect, Generation, Release, Reserve};
+use crate::core::types::{Effect, Generation, Place, Release, Reserve};
 
 pub use state::{hold_to, IllegalHoldMove};
 
@@ -39,6 +40,18 @@ pub fn on_reserve(core: &mut Core, reserve: &Reserve, now: Instant) -> Vec<Effec
     // one through `choice::end_choice` (`serve/router.py` L1012-1014). A pick
     // on a held card therefore cannot outlive the reserve that took it.
     booking::reserve(core, reserve, now)
+}
+
+/// A placed reserve (P6.10 slice 1): the router chooses the cards, or the
+/// place waits FIFO for eligible ones.
+pub fn on_place(core: &mut Core, place: &Place, now: Instant) -> Vec<Effect> {
+    place::on_place(core, place, now)
+}
+
+/// Try the front of the placed-reserve queue (P6.10 slice 1), after every
+/// deciding event and on the tick.
+pub(crate) fn place_step(core: &mut Core, now: Instant) -> Vec<Effect> {
+    place::place_step(core, now)
 }
 
 /// Cards given back (rule R2.6): the reap first (task 9d: at Core level it
@@ -57,7 +70,10 @@ pub fn on_release(core: &mut Core, release: &Release, now: Instant) -> Vec<Effec
 ///
 /// Owned by task 9d (`docs/plan.md` §6).
 pub fn on_holder_exited(core: &mut Core, identity: PidIdentity, _now: Instant) -> Vec<Effect> {
-    reap::reap_identity(core, identity)
+    let mut effects = reap::reap_identity(core, identity);
+    effects.extend(place::drop_pending_for_pid(core, identity));
+    place::record_placed_turns(core, &effects);
+    effects
 }
 
 /// A holder's pid liveness was read (rule R2.2 step 6, 9d pid reuse): a reserve
@@ -66,7 +82,12 @@ pub fn on_holder_exited(core: &mut Core, identity: PidIdentity, _now: Instant) -
 /// Owned by task 9a for the reserve check (rule R2.2 step 6) and task 9d for
 /// the reap (`docs/plan.md` §6).
 pub fn on_pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, now: Instant) -> Vec<Effect> {
-    booking::pid_liveness(core, identity, alive, now)
+    let mut effects = booking::pid_liveness(core, identity, alive, now);
+    if !alive {
+        effects.extend(place::drop_pending_for_pid(core, identity));
+    }
+    place::record_placed_turns(core, &effects);
+    effects
 }
 
 /// A process was observed gone - the report of an ENGINE the router started,
@@ -90,5 +111,8 @@ pub fn on_process_exited(_core: &mut Core, _pid: u32, _generation: Generation, _
 ///
 /// Owned by tasks 9a and 9b for the awaited answers (rule R2.5).
 pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
-    reply::on_tick(core, now)
+    let mut effects = reply::on_tick(core, now);
+    effects.extend(place::expire_max_holds(core, now));
+    effects.extend(place::place_step(core, now));
+    effects
 }

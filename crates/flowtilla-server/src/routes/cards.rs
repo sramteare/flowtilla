@@ -36,6 +36,51 @@ pub(crate) async fn cards_get(State(shared): State<Shared>, req: Request) -> Res
     cards_state(&shared).await
 }
 
+async fn placed_cards_state(shared: &Shared, rows: &[String]) -> Response {
+    let reply = match shared.handle.views(Views::Telemetry) {
+        Ok(waiter) => match await_reply(shared, waiter).await {
+            Ok(reply) => reply,
+            Err(answer) => return answer,
+        },
+        Err(err) => return router_error_response(err),
+    };
+    let Reply::Telemetry(telemetry) = reply else {
+        return confused_reply("telemetry view", &reply);
+    };
+    let places = telemetry
+        .places
+        .iter()
+        .map(|place| {
+            format!(
+                "{{\"holder\": {}, \"cards\": {}, \"waited_s\": {}, \"wait_left_s\": {}}}",
+                super::body::q(&place.holder),
+                place.cards,
+                place.waited_s,
+                place.wait_left_s
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let place_errors = format!(
+        "{{{}}}",
+        telemetry
+            .place_errors
+            .iter()
+            .map(|(holder, reason)| format!("{}: {}", super::body::q(holder), super::body::q(reason)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    json_response(
+        StatusCode::OK,
+        &format!(
+            "{{\"cards\": [{}], \"places\": [{}], \"place_errors\": {}}}",
+            rows.join(", "),
+            places,
+            place_errors
+        ),
+    )
+}
+
 /// The `card_state()` answer: `{"cards": [...]}` with each R2.9 row, in the
 /// rule's key order.
 async fn cards_state(shared: &Shared) -> Response {
@@ -79,6 +124,9 @@ async fn cards_state(shared: &Shared) -> Response {
                     )
                 })
                 .collect();
+            if shared.cfg.placed_holds {
+                return placed_cards_state(shared, &rows).await;
+            }
             json_response(StatusCode::OK, &format!("{{\"cards\": [{}]}}", rows.join(", ")))
         }
         Reply::Granted { .. }
@@ -119,12 +167,23 @@ pub(crate) async fn cards_post(State(shared): State<Shared>, req: Request) -> Re
     // (`serve/router.py` 959-961): `{"reserve": null, "release": [1]}` is a
     // release, not "both".
     let reserve = fields.get("reserve").filter(|value| !value.is_null());
+    let place = fields.get("place").filter(|value| !value.is_null());
     let release = fields.get("release").filter(|value| !value.is_null());
-    if reserve.is_some() == release.is_some() {
+    if reserve.is_some() && place.is_some() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &err_body("invalid_request_error", "give reserve or place, not both"),
+        );
+    }
+    let reserves = reserve.is_some() || place.is_some();
+    if reserves == release.is_some() {
         return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", ONE_OF));
     }
     if let Some(value) = reserve {
         return reserve_cards(&shared, value, &fields).await;
+    }
+    if let Some(value) = place {
+        return place_cards(&shared, value, &fields).await;
     }
     // The release: `serve/router.py` 1036-1050 reads an optional `holder` -
     // a named release frees only that holder's holds, and a named card held
@@ -182,6 +241,47 @@ pub(crate) async fn cards_post(State(shared): State<Shared>, req: Request) -> Re
     }
 }
 
+fn reservation_holder_pid(
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(String, Option<u32>), Response> {
+    let holder = match fields.get("holder") {
+        Some(serde_json::Value::String(name)) if !name.trim().is_empty() => name.trim().to_string(),
+        _ => {
+            return Err(json_response(
+                StatusCode::BAD_REQUEST,
+                &err_body("invalid_request_error", BAD_HOLDER),
+            ));
+        }
+    };
+    let pid = match fields.get("pid") {
+        None => None,
+        Some(serde_json::Value::Number(n)) => match n.as_i64() {
+            Some(v) if v > 0 => match u32::try_from(v) {
+                Ok(pid) => Some(pid),
+                Err(_) => {
+                    return Err(json_response(
+                        StatusCode::BAD_REQUEST,
+                        &err_body("invalid_request_error", BAD_PID),
+                    ));
+                }
+            },
+            _ => {
+                return Err(json_response(
+                    StatusCode::BAD_REQUEST,
+                    &err_body("invalid_request_error", BAD_PID),
+                ));
+            }
+        },
+        Some(_) => {
+            return Err(json_response(
+                StatusCode::BAD_REQUEST,
+                &err_body("invalid_request_error", BAD_PID),
+            ));
+        }
+    };
+    Ok((holder, pid))
+}
+
 /// The reserve half of `POST /v1/cards`: the R2.2 steps 1-4 that are the
 /// HTTP's, then the core's booking and the R2.5 HTTP table.
 async fn reserve_cards(
@@ -189,22 +289,11 @@ async fn reserve_cards(
     value: &serde_json::Value,
     fields: &serde_json::Map<String, serde_json::Value>,
 ) -> Response {
-    let holder = match fields.get("holder") {
-        Some(serde_json::Value::String(name)) if !name.trim().is_empty() => name.trim().to_string(),
-        _ => return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", BAD_HOLDER)),
-    };
     // R2.2 step 3: `"pid": null` is a 400 too - the key being there is
     // the ask (`serve/router.py` 868-873).
-    let pid = match fields.get("pid") {
-        None => None,
-        Some(serde_json::Value::Number(n)) => match n.as_i64() {
-            Some(v) if v > 0 => match u32::try_from(v) {
-                Ok(pid) => Some(pid),
-                Err(_) => return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", BAD_PID)),
-            },
-            _ => return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", BAD_PID)),
-        },
-        Some(_) => return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", BAD_PID)),
+    let (holder, pid) = match reservation_holder_pid(fields) {
+        Ok(value) => value,
+        Err(deny) => return deny,
     };
     let cards = match card_numbers("reserve", value, shared.cfg.card_count) {
         Ok(cards) => cards,
@@ -219,6 +308,110 @@ async fn reserve_cards(
         Ok(reply) => reply,
         Err(answer) => return answer,
     };
+    reserved_answer(shared, reply).await
+}
+
+const PLACE_BOUND_MAX_S: f64 = 604_800.0;
+
+fn place_duration(value: &serde_json::Value, key: &str) -> Result<Option<std::time::Duration>, Response> {
+    let invalid = || {
+        json_response(
+            StatusCode::BAD_REQUEST,
+            &err_body(
+                "invalid_request_error",
+                &format!("\"place.{key}\": seconds, a positive number"),
+            ),
+        )
+    };
+    let too_large = || {
+        json_response(
+            StatusCode::BAD_REQUEST,
+            &err_body(
+                "invalid_request_error",
+                &format!("\"place.{key}\": seconds, a positive number up to 604800"),
+            ),
+        )
+    };
+    let Some(value) = value.get(key) else {
+        return Ok(None);
+    };
+    let Some(seconds) = value.as_f64() else {
+        return Err(invalid());
+    };
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Err(invalid());
+    }
+    if seconds > PLACE_BOUND_MAX_S {
+        return Err(too_large());
+    }
+    Ok(Some(std::time::Duration::from_secs_f64(seconds)))
+}
+
+async fn place_cards(
+    shared: &Shared,
+    value: &serde_json::Value,
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Response {
+    let (holder, pid) = match reservation_holder_pid(fields) {
+        Ok(value) => value,
+        Err(deny) => return deny,
+    };
+    let invalid_cards = || {
+        json_response(
+            StatusCode::BAD_REQUEST,
+            &err_body(
+                "invalid_request_error",
+                "\"place.cards\": how many cards, a positive whole number",
+            ),
+        )
+    };
+    let invalid_count = || {
+        json_response(
+            StatusCode::BAD_REQUEST,
+            &err_body(
+                "invalid_request_error",
+                &format!(
+                    "\"place.cards\": 1 or all {} cards on this server",
+                    shared.cfg.card_count
+                ),
+            ),
+        )
+    };
+    let count = match value.get("cards") {
+        None => 1,
+        Some(serde_json::Value::Number(n)) => match n.as_u64() {
+            Some(count) if count > 0 => match u32::try_from(count) {
+                Ok(count) => count,
+                Err(_) => return invalid_cards(),
+            },
+            _ => return invalid_cards(),
+        },
+        Some(_) => return invalid_cards(),
+    };
+    if count != 1 && count != shared.cfg.card_count {
+        return invalid_count();
+    }
+    let wait = match place_duration(value, "wait-s") {
+        Ok(value) => value,
+        Err(deny) => return deny,
+    };
+    let max = match place_duration(value, "max-s") {
+        Ok(value) => value,
+        Err(deny) => return deny,
+    };
+    let turn = shared.handle.ids().next_turn();
+    let waiter = match shared.handle.place(turn, count, holder, pid, wait, max) {
+        Ok(waiter) => waiter,
+        Err(err) => return router_error_response(err),
+    };
+    let reply = match await_reply(shared, waiter).await {
+        Ok(reply) => reply,
+        Err(answer) => return answer,
+    };
+    reserved_answer(shared, reply).await
+}
+
+async fn reserved_answer(shared: &Shared, reply: Reply) -> Response {
     match reply {
         Reply::Reserved { answer, .. } => match answer {
             ReserveAnswer::Ok => with_cards(shared, StatusCode::OK, &serde_json::json!({"status": "ok"})).await,

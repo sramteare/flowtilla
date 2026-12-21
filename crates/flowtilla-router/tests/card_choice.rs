@@ -844,6 +844,7 @@ fn booked_hold(driver: &mut Driver, card: u32) -> HoldId {
             reason: None,
             turn,
             drain: None,
+            until: None,
         },
     );
     hold

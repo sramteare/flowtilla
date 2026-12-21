@@ -621,6 +621,7 @@ fn nothing_sleeps_while_a_turn_runs_or_is_queued_or_a_control_holds() {
             reason: None,
             turn: hold_turn,
             drain: None,
+            until: None,
         },
     );
     d.core_mut().next_deadline = Some(d.now() + Duration::from_millis(50));

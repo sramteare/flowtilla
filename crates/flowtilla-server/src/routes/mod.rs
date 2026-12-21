@@ -54,7 +54,7 @@ pub mod web;
 /// What the routes need beyond the router handle: the configured models and
 /// their never-reused ids (assigned with the `Core` by the start-up wiring),
 /// the key, the origin policy and the body bound of every router answer.
-#[allow(clippy::struct_excessive_bools)] // tools/lint-allows.toml: four separate switches (card_share, co_resident, gbnf_grammar, monitor)
+#[allow(clippy::struct_excessive_bools)] // tools/lint-allows.toml: separate switches (card_share, co_resident, gbnf_grammar, monitor, placed_holds)
 #[derive(Clone)]
 pub struct ServerConfig {
     /// The configured models: each alias with the `ModelId` the `Core` gave it.
@@ -67,6 +67,8 @@ pub struct ServerConfig {
     pub events_dir: Option<std::path::PathBuf>,
     /// The `--card-share` option (docs/card-share-design.md).
     pub card_share: bool,
+    /// The `--placed-holds` option (P6.10 slice 1)
+    pub placed_holds: bool,
     /// The `--co-resident` option (rule R5.2, R2.2 step 5).
     pub co_resident: bool,
     /// How many cards the server has, as nvidia-smi numbers them (rule R2.2
@@ -241,6 +243,7 @@ impl Default for ServerConfig {
             api_key: String::new(),
             events_dir: None,
             card_share: false,
+            placed_holds: false,
             co_resident: false,
             card_count: 1,
             trusted_origins: Vec::new(),
