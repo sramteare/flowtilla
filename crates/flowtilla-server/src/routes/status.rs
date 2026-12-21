@@ -23,7 +23,7 @@ use serde_json::{json, Map, Value};
 use crate::telemetry::assemble::{
     assemble_metrics, render_metrics_prometheus, rollback_signals, MetricsError, MetricsInput, MetricsQuery,
 };
-use crate::telemetry::live_input::{live_snapshot, metrics_input_json, LiveHandles, TotalsRegistry};
+use crate::telemetry::live_input::{live_snapshot_with_max_loaded, metrics_input_json, LiveHandles, TotalsRegistry};
 use crate::telemetry::prom::{wants_prometheus, CONTENT_TYPE};
 
 use super::body::{
@@ -459,6 +459,7 @@ pub(crate) async fn ui_state_frame(shared: &Shared) -> Result<String, String> {
             MetricsQuery {
                 include_slots: true,
                 model_queue: false,
+                combined: true,
             },
         )
         .map_err(|e| format!("{e:?}"))?;
@@ -634,6 +635,9 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
             ),
         };
     }
+    // Combined only when no `?model=` was given (basalt v0.10.0
+    // `serve/handler.py` /metrics: `combined=name is None`).
+    let combined = wanted.is_none();
     let target = match wanted {
         Some(name) => name,
         None => match shown_or_answer(&shared) {
@@ -641,7 +645,15 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
             Err(answer) => return answer,
         },
     };
-    match assemble_metrics(&input, &target, MetricsQuery::default()) {
+    match assemble_metrics(
+        &input,
+        &target,
+        MetricsQuery {
+            include_slots: false,
+            model_queue: false,
+            combined,
+        },
+    ) {
         Ok(json) => json_response(StatusCode::OK, &json.to_text()),
         Err(MetricsError::UnknownModel(_)) => model_not_found(),
         Err(MetricsError::Prom(e)) => json_response(
@@ -690,7 +702,15 @@ async fn live_metrics_input(shared: &Shared) -> Result<MetricsInput, String> {
         totals,
         telemetry: shared.cfg.live.telemetry.as_ref(),
     };
-    let (value, floats) = metrics_input_json(&live_snapshot(&handles).await);
+    // Flowtilla has no `--max-loaded-models`; `--co-resident` / `--card-share`
+    // are what let two models stay loaded, so either switch on is `max_loaded`
+    // 2 and both off is 1.
+    let max_loaded = if shared.cfg.co_resident || shared.cfg.card_share {
+        2
+    } else {
+        1
+    };
+    let (value, floats) = metrics_input_json(&live_snapshot_with_max_loaded(&handles, max_loaded).await);
     let floats: Vec<(&str, f64)> = floats.iter().map(|(pointer, f)| (pointer.as_str(), *f)).collect();
     MetricsInput::from_json(&value, &floats)
 }

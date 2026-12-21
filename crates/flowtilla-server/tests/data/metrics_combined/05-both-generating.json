@@ -1,0 +1,138 @@
+{
+ "name": "05-both-generating",
+ "input": {
+  "now": 1765411200.0,
+  "max_loaded": 2,
+  "shown": "model-a",
+  "services": [
+   {
+    "model": "model-a",
+    "loaded": true,
+    "loading": false,
+    "asleep": false,
+    "status": {
+     "busy": true,
+     "started": 1765411192.0,
+     "prompt_tokens": 640,
+     "generated": 192,
+     "first_token": 1765411193.0,
+     "phase": "answering"
+    },
+    "live_reqs": [
+     {
+      "busy": true,
+      "started": 1765411192.0,
+      "prompt_tokens": 640,
+      "generated": 192,
+      "first_token": 1765411193.0,
+      "phase": "answering"
+     }
+    ],
+    "history": [
+     {
+      "time": 1765411160.0,
+      "prompt_tokens": 512,
+      "output_tokens": 64
+     }
+    ],
+    "rate": 20.0,
+    "base_live": {
+     "state": "generating",
+     "tok_s": 20.0,
+     "queued": 0,
+     "queue": []
+    },
+    "base_requests": []
+   },
+   {
+    "model": "model-b",
+    "loaded": true,
+    "loading": false,
+    "asleep": false,
+    "status": {
+     "busy": true,
+     "started": 1765411194.0,
+     "prompt_tokens": 512,
+     "generated": 128,
+     "first_token": 1765411195.0,
+     "phase": "answering"
+    },
+    "live_reqs": [
+     {
+      "busy": true,
+      "started": 1765411194.0,
+      "prompt_tokens": 512,
+      "generated": 128,
+      "first_token": 1765411195.0,
+      "phase": "answering"
+     }
+    ],
+    "history": [
+     {
+      "time": 1765411180.0,
+      "prompt_tokens": 512,
+      "output_tokens": 96
+     }
+    ],
+    "rate": 12.5,
+    "base_live": {
+     "state": "generating",
+     "tok_s": 12.5,
+     "queued": 0,
+     "queue": []
+    },
+    "base_requests": []
+   }
+  ],
+  "active": [
+   "model-a",
+   "model-b"
+  ]
+ },
+ "expected": {
+  "live": {
+   "state": "generating",
+   "tok_s": 32.5,
+   "queued": 0,
+   "queue": [],
+   "models": [
+    {
+     "model": "model-a",
+     "state": "generating",
+     "prompt_tokens": 640,
+     "generated": 192,
+     "elapsed_s": 8.0,
+     "tok_s": 20.0,
+     "phase": "answering",
+     "prefill_tok_s_mean": null
+    },
+    {
+     "model": "model-b",
+     "state": "generating",
+     "prompt_tokens": 512,
+     "generated": 128,
+     "elapsed_s": 6.0,
+     "tok_s": 12.5,
+     "phase": "answering",
+     "prefill_tok_s_mean": null
+    }
+   ]
+  },
+  "requests": [],
+  "slots": [],
+  "loaded_requests": [
+   {
+    "time": 1765411180.0,
+    "prompt_tokens": 512,
+    "output_tokens": 96,
+    "model": "model-b"
+   },
+   {
+    "time": 1765411160.0,
+    "prompt_tokens": 512,
+    "output_tokens": 64,
+    "model": "model-a"
+   }
+  ]
+ }
+}
