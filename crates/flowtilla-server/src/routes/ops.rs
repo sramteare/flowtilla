@@ -373,7 +373,7 @@ fn first_backend_in_view(
 
 /// The router's telemetry view, or the router's own answer when it cannot
 /// be read - never folded into "no backend".
-async fn telemetry_view(shared: &Shared, route: &str) -> Result<TelemetryView, Response> {
+pub(crate) async fn telemetry_view(shared: &Shared, route: &str) -> Result<TelemetryView, Response> {
     let waiter = match shared.handle.views(Views::Telemetry) {
         Ok(waiter) => waiter,
         Err(err) => return Err(router_error_response(err)),
