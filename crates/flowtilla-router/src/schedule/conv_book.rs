@@ -1,21 +1,21 @@
-//! The cached-conversation-token book (P6.5, step B): data only, nothing
-//! reads it yet.
+//! The cached-conversation-token book (P6.5, step B): [`record`] books the
+//! figures; [`Core::cached_tokens`] (P6.5, step C) sums them for the
+//! `fewest-tokens` swap policy.
 //!
 //! A Basalt engine keeps, per slot, the KV cache of the last conversation
 //! that ran on that slot. This module keeps the figure a later step needs to
 //! choose a swap victim by "fewest cached conversation tokens lost":
 //! [`record`] books, per replica, the tokens (`prompt_tokens +
 //! output_tokens`) of the last request that ended on each slot, tagged with
-//! the engine generation they belong to, and [`cached_tokens`] sums the
-//! figures that still belong to the replica's current generation.
+//! the engine generation they belong to, and [`Core::cached_tokens`] sums
+//! the figures that still belong to the replica's current generation.
 //!
 //! The figure is an estimate: it counts only the last request per slot,
 //! from the summaries the router heard, and the engine's on-disk
 //! conversation cache is not counted.
 
 use crate::core::state::{ConvBook, Core};
-use crate::core::transitions::replica_generation;
-use crate::core::types::{Generation, ModelId, ReplicaId};
+use crate::core::types::{Generation, ReplicaId};
 use crate::records::RequestSummary;
 
 /// Book the finished request's slot on `replica` at `generation` (P6.5,
@@ -55,39 +55,6 @@ pub(crate) fn record(core: &mut Core, replica: ReplicaId, generation: Generation
     }
 }
 
-#[allow(dead_code)]
-/// The model's cached conversation tokens (P6.5, step B): the sum, over
-/// the model's replicas, of the slot values of each replica whose book's
-/// generation equals the replica's current generation.
-///
-/// A replica with no current generation (cold, down) or a book of an older
-/// generation counts 0. Unknown model counts 0. Adds saturate.
-pub(crate) fn cached_tokens(core: &Core, model: ModelId) -> u64 {
-    let Some(entry) = core.models.get(&model) else {
-        return 0;
-    };
-    let mut total = 0_u64;
-    for replica in &entry.replicas {
-        let Some(current) = core
-            .replicas
-            .get(replica)
-            .and_then(|entry| replica_generation(&entry.state))
-        else {
-            continue;
-        };
-        let Some(book) = core.conv_tokens.get(replica) else {
-            continue;
-        };
-        if book.generation != current {
-            continue;
-        }
-        for value in book.slots.values() {
-            total = total.saturating_add(*value);
-        }
-    }
-    total
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -95,7 +62,7 @@ mod tests {
     use crate::core::state::{Config, ConvBook, Core, Model, Replica};
     use crate::core::types::{Generation, ModelId, Need, ReplicaId, ReplicaState};
     use crate::records::RequestSummary;
-    use crate::schedule::conv_book::{cached_tokens, record};
+    use crate::schedule::conv_book::record;
 
     fn summary(slot: Option<u32>, prompt_tokens: u32, output_tokens: u32) -> RequestSummary {
         RequestSummary {
@@ -141,7 +108,7 @@ mod tests {
         let mut core = core_with(model, replica, generation);
         record(&mut core, replica, generation, Some(&summary(Some(1), 100, 20)));
         record(&mut core, replica, generation, Some(&summary(Some(2), 10, 5)));
-        assert_eq!(cached_tokens(&core, model), 135);
+        assert_eq!(core.cached_tokens(model), 135);
         // A book of an older generation counts 0.
         core.conv_tokens.insert(
             replica,
@@ -150,7 +117,7 @@ mod tests {
                 slots: BTreeMap::from([(1, 999)]),
             },
         );
-        assert_eq!(cached_tokens(&core, model), 0);
+        assert_eq!(core.cached_tokens(model), 0);
     }
 
     #[test]
@@ -160,17 +127,17 @@ mod tests {
         let generation = Generation(7);
         let mut core = core_with(model, replica, generation);
         record(&mut core, replica, generation, Some(&summary(Some(1), 100, 20)));
-        assert_eq!(cached_tokens(&core, model), 120);
+        assert_eq!(core.cached_tokens(model), 120);
         if let Some(entry) = core.replicas.get_mut(&replica) {
             entry.state = ReplicaState::Cold;
         }
-        assert_eq!(cached_tokens(&core, model), 0);
+        assert_eq!(core.cached_tokens(model), 0);
     }
 
     #[test]
     fn cached_tokens_unknown_model_is_zero() {
         let core = Core::new(Config::default());
-        assert_eq!(cached_tokens(&core, ModelId(99)), 0);
+        assert_eq!(core.cached_tokens(ModelId(99)), 0);
     }
 
     #[test]
@@ -185,8 +152,8 @@ mod tests {
         resident(&mut core, b, b_replica, Generation(1));
         record(&mut core, a_replica, Generation(1), Some(&summary(Some(0), 100, 20)));
         record(&mut core, b_replica, Generation(1), Some(&summary(Some(0), 10, 5)));
-        assert_eq!(cached_tokens(&core, a), 120);
-        assert_eq!(cached_tokens(&core, b), 15);
+        assert_eq!(core.cached_tokens(a), 120);
+        assert_eq!(core.cached_tokens(b), 15);
     }
 
     #[test]

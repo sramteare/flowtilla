@@ -3,10 +3,9 @@
 //! data only - nothing decides on the book yet.
 //!
 //! The tests drive a real load through `Driver`, the way `tests/swap.rs`
-//! does, and read `Core::conv_tokens`. `cached_tokens` itself is
-//! `pub(crate)`, so its generation filtering is unit-tested in
-//! `src/schedule/conv_book.rs`; these tests pin what `record` books through
-//! events.
+//! does, and read `Core::conv_tokens`. `Core::cached_tokens`' generation
+//! filtering is unit-tested in `src/schedule/conv_book.rs`; these tests pin
+//! what `record` books through events.
 
 #![allow(
     clippy::doc_markdown,

@@ -412,9 +412,8 @@ pub struct Staged {
 
 /// One replica's cached-conversation figures (P6.5, step B): the tokens the
 /// last conversation that ran on each of its slots left in the engine's KV
-/// cache, for the engine generation they belong to. Nothing decides on it yet;
-/// a later step chooses a swap victim by fewest cached conversation tokens
-/// lost, and [`crate::schedule::conv_book::cached_tokens`] reads it.
+/// cache, for the engine generation they belong to. [`Core::cached_tokens`]
+/// reads it for the `fewest-tokens` swap policy (P6.5, step C).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConvBook {
     /// The engine generation the figures in `slots` belong to.
@@ -620,10 +619,37 @@ pub struct Core {
     /// The cached-conversation figures per replica (P6.5, step B): the
     /// [`ConvBook`] of each replica that has ended a request with a slot.
     /// Written by [`crate::schedule::conv_book::record`] on a finished
-    /// request; nothing reads it yet.
+    /// request; [`Core::cached_tokens`] reads it for the `fewest-tokens`
+    /// swap policy (P6.5, step C).
     pub conv_tokens: BTreeMap<ReplicaId, ConvBook>,
+    /// P6.5 `fewest-tokens` (rule R1.5 step 2): swaps in a row each model
+    /// was a victim of. Written only under `fewest-tokens` (in
+    /// `schedule::swap::start_swap`); empty under the ported rule.
+    pub victim_streak: BTreeMap<ModelId, u32>,
     /// The never-reused ids, shared with the actor (`docs/design.md` §3.2).
     ids: IdSource,
+}
+
+/// The generation a replica's state is at, as
+/// [`crate::core::transitions::replica_generation`] reads it. Duplicated
+/// here, not imported, so `core::state` does not reach `core::transitions`
+/// (which reaches back into `state` for `Core`): the cycles gate forbids
+/// the edge. The match is exhaustive, so a new state forces both to move.
+fn current_generation(state: &ReplicaState) -> Option<Generation> {
+    match state {
+        ReplicaState::Cold => None,
+        ReplicaState::Loading { generation, .. }
+        | ReplicaState::Resident { generation, .. }
+        | ReplicaState::Parked { generation, .. }
+        | ReplicaState::Asleep { generation, .. }
+        | ReplicaState::Waking { generation, .. }
+        | ReplicaState::Parking { generation, .. }
+        | ReplicaState::Sleeping { generation, .. }
+        | ReplicaState::Unloading { generation, .. }
+        | ReplicaState::Exiting { generation, .. }
+        | ReplicaState::Killing { generation, .. }
+        | ReplicaState::Stuck { generation, .. } => Some(*generation),
+    }
 }
 
 impl Core {
@@ -699,6 +725,7 @@ impl Core {
             vram_wait: BTreeMap::new(),
             boot_error: BTreeMap::new(),
             conv_tokens: BTreeMap::new(),
+            victim_streak: BTreeMap::new(),
             ids,
         }
     }
@@ -751,6 +778,39 @@ impl Core {
     #[must_use]
     pub fn next_generation(&self) -> Generation {
         self.ids.next_generation()
+    }
+
+    /// The model's cached conversation tokens (P6.5, step B): the sum, over
+    /// the model's replicas, of the slot values of each replica whose book's
+    /// generation equals the replica's current generation.
+    ///
+    /// A replica with no current generation (cold, down) or a book of an older
+    /// generation counts 0. Unknown model counts 0. Adds saturate.
+    #[must_use]
+    pub fn cached_tokens(&self, model: ModelId) -> u64 {
+        let Some(entry) = self.models.get(&model) else {
+            return 0;
+        };
+        let mut total = 0_u64;
+        for replica in &entry.replicas {
+            let Some(current) = self
+                .replicas
+                .get(replica)
+                .and_then(|entry| current_generation(&entry.state))
+            else {
+                continue;
+            };
+            let Some(book) = self.conv_tokens.get(replica) else {
+                continue;
+            };
+            if book.generation != current {
+                continue;
+            }
+            for value in book.slots.values() {
+                total = total.saturating_add(*value);
+            }
+        }
+        total
     }
 
     /// The parked half of S1's exception path (rule R3.3, `serve/router.py`
