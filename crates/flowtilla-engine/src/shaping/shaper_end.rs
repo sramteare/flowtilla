@@ -123,7 +123,30 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
             self.reply.force = None;
         }
         let (extra, close_n) = match outcome {
-            CloseOutcome::Write { extra, close_n, .. } => (extra, close_n),
+            CloseOutcome::Write { extra, close_n, .. } => {
+                match &end {
+                    PassEnd::EndedThinking => {
+                        tracing::info!("the model ended while thinking, closing it for an answer");
+                    }
+                    PassEnd::Wrap { looped, asked } => {
+                        if *asked {
+                            tracing::info!(
+                                thinking_n = self.thinking_n,
+                                "answer now: closing the thinking after {} tokens",
+                                self.thinking_n
+                            );
+                        } else if !*looped {
+                            tracing::info!(
+                                thought = self.thought,
+                                "thinking budget reached ({} tokens), wrapping up",
+                                self.thought
+                            );
+                        }
+                    }
+                    PassEnd::Resumed | PassEnd::Quoted { .. } | PassEnd::CallOpen { .. } => {}
+                }
+                (extra, close_n)
+            }
             // S2172-2174 / S2206-2208: no room to answer - "stop".
             CloseOutcome::Stop => return (Vec::new(), self.done_after_pass(cancelled, true)),
             // S2191-2192 / S2221-2222: no room to answer - "length" stays.

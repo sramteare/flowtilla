@@ -277,6 +277,27 @@ impl LiveRegistry {
         }
     }
 
+    /// The granted requests generating now: `Prompt`, `Thinking` and
+    /// `Answering`, but not `Queued` or `Finished`.
+    ///
+    /// Python's `serve/service_finish.py::_start_request` adds a request when
+    /// it is granted and `serve/monitor.py::Monitor.snapshot` reports
+    /// `len(svc.live_reqs)`; Flowtilla's Basalt engines always run batched, so
+    /// every granted request is counted (a non-batched Python service would
+    /// report 0).
+    #[must_use]
+    pub fn running(&self) -> usize {
+        let inner = self.lock();
+        inner
+            .live
+            .values()
+            .map(|entry| match entry.state {
+                LiveState::Queued | LiveState::Finished => 0,
+                LiveState::Prompt | LiveState::Thinking | LiveState::Answering => 1,
+            })
+            .sum()
+    }
+
     /// The answer-now call (Python `LiveRequests.answer_now`,
     /// `serve/live.py` 83-96): name the request by its id or its session,
     /// and it takes the soft stop if it can. The flag is set exactly when
@@ -702,6 +723,22 @@ mod tests {
             registry.answer_now(Some("cmpl-1"), None).expect("raw").state,
             LiveState::Prompt
         );
+    }
+
+    #[test]
+    fn running_counts_only_requests_that_left_the_queue() {
+        let registry = LiveRegistry::new();
+        let first = open(&registry, "chatcmpl-1", None, None, Some(true));
+        let _second = open(&registry, "chatcmpl-2", None, None, Some(true));
+        assert_eq!(registry.running(), 0);
+        registry.prompt(first);
+        assert_eq!(registry.running(), 1);
+        registry.note_delta(first, true);
+        assert_eq!(registry.running(), 1);
+        registry.note_delta(first, false);
+        assert_eq!(registry.running(), 1);
+        registry.close(first);
+        assert_eq!(registry.running(), 0);
     }
 
     #[test]

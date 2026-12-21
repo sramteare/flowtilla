@@ -25,6 +25,7 @@ struct View {
     reasoning: String,
     calls: Vec<Call>,
     finish: String,
+    reason: FinishReason,
     continuation: Option<String>,
 }
 
@@ -116,6 +117,7 @@ fn make_view(deltas: &[Delta], finish: FinishReason, continuation: Option<String
         reasoning,
         calls,
         finish: finish.as_str().to_string(),
+        reason: finish,
         continuation,
     }
 }
@@ -187,10 +189,6 @@ fn run_case(golden: &Value, case: &Value) -> View {
     make_view(&deltas, end.finish, continuation)
 }
 
-fn after_reasoning_end(text: &str) -> &str {
-    text.split_once("<|eom|>").map_or(text, |(_, tail)| tail)
-}
-
 fn check_case(name: &str) {
     let golden = golden();
     let case = golden["cases"]
@@ -217,13 +215,21 @@ fn check_case(name: &str) {
             "Rust content: {:?}",
             view.content
         );
+        assert!(view.content.is_empty(), "Rust content after a forced call");
+        assert_eq!(view.reason, FinishReason::ToolCalls, "the sink ends on the forced call");
         assert_eq!(view.reasoning, golden_text(case, "reasoning"));
         let continuation = view
             .continuation
             .as_deref()
             .unwrap_or_else(|| panic!("Rust asks for a continuation"));
-        let suffix = format!("<|eom|><|start|>assistant{force}");
-        assert!(continuation.ends_with(&suffix), "Rust continuation: {continuation:?}");
+        let golden_continuation = case["continuation"]
+            .as_str()
+            .unwrap_or_else(|| panic!("golden continuation is present: {case}"));
+        let (before_force, after_force) = golden_continuation
+            .rsplit_once(force)
+            .unwrap_or_else(|| panic!("golden continuation contains the forced call"));
+        let expected = format!("{before_force}<|eom|><|start|>assistant{force}{after_force}");
+        assert_eq!(continuation, expected.as_str(), "Rust continuation: {continuation:?}");
     } else {
         assert_eq!(view.reasoning, golden_text(case, "reasoning"));
         assert_eq!(view.content, golden_text(case, "content"));
@@ -234,11 +240,9 @@ fn check_case(name: &str) {
                 .continuation
                 .as_deref()
                 .unwrap_or_else(|| panic!("Rust asks for a continuation"));
-            assert_eq!(
-                after_reasoning_end(rust_continuation),
-                after_reasoning_end(golden_continuation),
-                "continuation after the reasoning close"
-            );
+            assert_eq!(rust_continuation, golden_continuation, "continuation");
+        } else {
+            assert_eq!(view.continuation, None, "Rust does not ask for a continuation");
         }
     }
 }

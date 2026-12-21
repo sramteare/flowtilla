@@ -58,10 +58,14 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
     assert!(!text.to_lowercase().contains("basalt"));
     assert!(text.contains("web/app.js"));
     assert!(text.contains("web/logs.js"));
+    assert!(text.contains("web/overview.js"));
+    assert!(text.contains("web/timeline.js"));
 
     for (path, ctype, body_file) in [
         ("/web/app.js", "text/javascript; charset=utf-8", "app.js"),
         ("/web/logs.js", "text/javascript; charset=utf-8", "logs.js"),
+        ("/web/overview.js", "text/javascript; charset=utf-8", "overview.js"),
+        ("/web/timeline.js", "text/javascript; charset=utf-8", "timeline.js"),
         ("/web/app.css", "text/css; charset=utf-8", "app.css"),
     ] {
         let (status, headers, body) = web_get(path).await;
@@ -80,6 +84,16 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
         Some("text/html; charset=utf-8")
     );
     assert_eq!(monitor_body, disk, "/api-monitor answers index.html's bytes");
+
+    let (status, headers, timeline_body) = web_get("/timeline").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "content-type").as_deref(),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(timeline_body, disk, "/timeline answers index.html's bytes");
+    let (status, _, _) = web_get("/timeline/").await;
+    assert_eq!(status, StatusCode::OK);
 
     let (status, _, _) = web_get("/web/index.html").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the page is only at /");
@@ -300,4 +314,48 @@ async fn state_stream_heartbeats_when_idle() {
     let _ = frame_json(&frames.next().await);
     let heartbeat = frames.next().await;
     assert_eq!(heartbeat, ": heartbeat\n\n");
+}
+
+#[tokio::test]
+async fn state_stream_frame_total_sums_the_loaded_models() {
+    let server = TestServer::start(&["A", "B"], vec![fake_backend("A"), fake_backend("B")])
+        .await
+        .expect("server");
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{}/api/state/stream", server.url()))
+        .header("host", "127.0.0.1")
+        .body(Body::empty())
+        .expect("request");
+    let response = tokio::time::timeout(Duration::from_secs(5), server.response(request))
+        .await
+        .expect("answer");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut frames = Frames::new(response);
+    let data = frame_json(&frames.next().await);
+    assert!(data["total"].is_object());
+    let slots = data["slots"].as_array().expect("slots");
+    assert_eq!(
+        data["total"]["slots"].as_u64(),
+        Some(u64::try_from(slots.len()).expect("slot count"))
+    );
+    let busy = slots
+        .iter()
+        .filter(|slot| slot["is_processing"].as_bool() == Some(true))
+        .count();
+    assert_eq!(
+        data["total"]["busy"].as_u64(),
+        Some(u64::try_from(busy).expect("busy count"))
+    );
+    if let Some(models) = data["live"]["models"].as_array() {
+        let expected = models
+            .iter()
+            .map(|model| model["tok_s"].as_f64().unwrap_or(0.0))
+            .sum::<f64>();
+        let actual = data["total"]["decode_tok_s"].as_f64().expect("decode_tok_s");
+        assert!(
+            (actual - expected).abs() <= 0.05,
+            "total decode rate {actual} != {expected}"
+        );
+    }
 }
