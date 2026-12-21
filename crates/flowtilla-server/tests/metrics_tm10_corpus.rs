@@ -508,6 +508,7 @@ fn metrics_json_matches_every_case() {
         MetricsQuery {
             include_slots: false,
             model_queue: false,
+            combined: false,
         },
     );
 }
@@ -520,6 +521,7 @@ fn metrics_slots_json_matches_every_case() {
         MetricsQuery {
             include_slots: true,
             model_queue: false,
+            combined: false,
         },
     );
 }
@@ -532,6 +534,7 @@ fn metrics_queue_json_matches_every_case() {
         MetricsQuery {
             include_slots: false,
             model_queue: true,
+            combined: false,
         },
     );
 }
@@ -644,6 +647,7 @@ fn an_unknown_model_is_an_error() {
                     MetricsQuery {
                         include_slots: true,
                         model_queue: false,
+                        combined: false,
                     },
                 ),
                 (
@@ -651,6 +655,7 @@ fn an_unknown_model_is_an_error() {
                     MetricsQuery {
                         include_slots: false,
                         model_queue: true,
+                        combined: false,
                     },
                 ),
             ] {

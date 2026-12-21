@@ -29,6 +29,7 @@ use std::fmt::Write as _;
 use flowtilla_api::errors::py_string;
 use serde_json::{Map, Value};
 
+use crate::telemetry::combined::{self, CombinedModel, RunStateIn};
 use crate::telemetry::{prom, totals};
 
 /// `REQUESTS_SHOWN`: the finished requests `/metrics` lists
@@ -195,6 +196,9 @@ struct RouterIn {
     /// if self.done else "starting"`); the input's `registry_done` bool,
     /// `false` when absent.
     registry_done: bool,
+    /// `--max-loaded-models` (`serve/router_status.py::RouterStatus.metrics`
+    /// combined branch): the input's `max_loaded` integer, `1` when absent.
+    max_loaded: i64,
     /// `Router.created` - the router's start time (basalt @ 0db0a4faa
     /// `serve/router.py` 348, passed to the placeholder at 760); the input's
     /// `created` number, `None` when absent.
@@ -248,6 +252,11 @@ pub struct MetricsQuery {
     pub include_slots: bool,
     /// `model_queue`: only this model's held router-queue turns.
     pub model_queue: bool,
+    /// `combined`: pool the shown model's `live` figure with the other loaded
+    /// models' rates and list every loaded model's recent requests together
+    /// (basalt v0.10.0 `serve/router_status.py::RouterStatus.metrics` combined
+    /// branch, via `telemetry::combined::apply_combined`).
+    pub combined: bool,
 }
 
 /// Why an assembly failed: the model is no service's name, or the Prometheus
@@ -342,6 +351,7 @@ pub fn render_metrics_prometheus(input: &MetricsInput, models: Option<&[&str]>) 
             MetricsQuery {
                 include_slots: false,
                 model_queue: true,
+                combined: false,
             },
         )?;
         let metrics = prom_value(&json);
@@ -1232,6 +1242,12 @@ fn parse_router(v: &Value, floats: &HashMap<String, f64>) -> Result<RouterIn, St
             .as_bool()
             .ok_or_else(|| "/router/registry_done: expected a bool".to_string())?,
     };
+    let max_loaded = match r.get("max_loaded") {
+        None | Some(Value::Null) => 1,
+        Some(v) => val_int(v)
+            .filter(|_| !v.is_boolean())
+            .ok_or_else(|| "/router/max_loaded: expected an integer".to_string())?,
+    };
     let created = match r.get("created") {
         None | Some(Value::Null) => None,
         Some(v) => Some(
@@ -1248,6 +1264,7 @@ fn parse_router(v: &Value, floats: &HashMap<String, f64>) -> Result<RouterIn, St
         errors,
         cache,
         registry_done,
+        max_loaded,
         created,
     })
 }
@@ -1707,6 +1724,46 @@ fn router_metrics(
     // the pool merge (basalt @ 0db0a4faa serve/router.py 800-809)
     if let Some((_, reps)) = pool_of(input, &svc.model) {
         pool_merge(asm, input, svc, reps, &mut m);
+    }
+    // The combined branch (basalt v0.10.0 `serve/router_status.py::RouterStatus.metrics`):
+    // right after the pool merge and before the router queue's waiting rows.
+    // Loaded services in input order, skipping non-lead pool members (the
+    // replica names in `router.pools` values - they are merged by the pool
+    // merge, not separate loaded models). `ServiceIn.live_reqs` is a
+    // `Vec<Value>` whose entries are JSON objects (validated in
+    // `parse_service`), mapped to `RunStateIn`'s `Vec<Map>` by keeping each
+    // object's map; `prefill_tok_s_mean` is the engine figure
+    // (`EngineIn.prefill_tok_s_mean`).
+    if query.combined {
+        let mut non_lead: Vec<&str> = Vec::new();
+        for (_, reps) in &input.router.pools {
+            for rep in reps {
+                non_lead.push(rep.as_str());
+            }
+        }
+        let active: Vec<CombinedModel> = input
+            .services
+            .iter()
+            .filter(|s| s.loaded && !non_lead.contains(&s.model.as_str()))
+            .map(|s| CombinedModel {
+                model: s.model.clone(),
+                run: RunStateIn {
+                    status: s.status.as_object().cloned().unwrap_or_default(),
+                    live_reqs: s
+                        .live_reqs
+                        .iter()
+                        .filter_map(|req| req.as_object().cloned())
+                        .collect(),
+                    loading: s.loading,
+                    loaded: s.loaded,
+                    asleep: s.asleep,
+                    tok_s: s.tok_s,
+                    prefill_tok_s_mean: s.engine.prefill_tok_s_mean,
+                },
+                history: s.history.clone(),
+            })
+            .collect();
+        combined::apply_combined(&mut m, &svc.model, input.router.max_loaded, &active, input.now);
     }
     let waiting = waiting_rows(input, svc, query);
     merge_waiting(&mut m, waiting);
