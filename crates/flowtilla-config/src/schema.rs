@@ -137,6 +137,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "reasoning-budget-tokens"
         | "reasoning-effort"
         | "repetition-penalty"
+        | "replace-drain-wait-s"
         | "replace-grace"
         | "seed"
         | "session-headers"

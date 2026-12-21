@@ -20,18 +20,18 @@ use std::time::Duration;
 
 use flowtilla_router::core::state::{Config, Model, Placement, ReplaceKind, Replica};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, ModelId, Need, OpId, OpKind, OpResult, PlacementId, ReplicaId, ReplicaState, TurnId,
-    TurnState, Unload,
+    Card, Effect, Event, ModelId, Need, OpId, OpKind, OpResult, PlacementId, ReplicaId, ReplicaState, Turn, TurnId,
+    TurnKind, TurnState, Unload,
 };
 use flowtilla_router::driver::Driver;
 
-/// The drain tests' config: co-resident ON, the grace `grace` and the drain
-/// switch `drain`.
-fn config(grace: Option<Duration>, drain: bool) -> Config {
+/// The drain tests' config with a drain wait bound of `wait`.
+fn config_with_wait(grace: Option<Duration>, drain: bool, wait: Duration) -> Config {
     Config {
         co_resident: true,
         replace_grace: grace,
         replace_drain: drain,
+        replace_drain_wait: wait,
         ..Config::default()
     }
 }
@@ -194,8 +194,8 @@ fn logged_count(driver: &Driver, needle: &str) -> usize {
 /// The setup every test runs on: Q resident on card 1 first, then D - which
 /// lands on `[0]` because `[0, 1]` clashes with Q - then Q unloads, so
 /// `[0, 1]` is free and D stands on the less preferred placement.
-fn setup(drain: bool) -> (Driver, ModelId, Vec<PlacementId>, ModelId) {
-    let mut driver = Driver::new(config(Some(Duration::from_secs(60)), drain));
+fn setup_with_wait(drain: bool, wait: Duration) -> (Driver, ModelId, Vec<PlacementId>, ModelId) {
+    let mut driver = Driver::new(config_with_wait(Some(Duration::from_secs(60)), drain, wait));
     let (q, _) = add(&mut driver, "Q", Some(1), &[], None);
     let (d, d_placements) = add(&mut driver, "D", None, &[&[0, 1], &[0]], Some(&[0, 1]));
     chat(&mut driver, q);
@@ -206,11 +206,18 @@ fn setup(drain: bool) -> (Driver, ModelId, Vec<PlacementId>, ModelId) {
     (driver, d, d_placements, q)
 }
 
+fn setup(drain: bool) -> (Driver, ModelId, Vec<PlacementId>, ModelId) {
+    setup_with_wait(drain, Duration::from_secs(300))
+}
+
 /// D busy with a running turn and two queued turns. The first join starts a
 /// drain when the switch is on, so the next two joins queue behind it; with
 /// the switch off they run as today. Returns D's running and queued turn ids.
-fn busy_setup(drain: bool) -> (Driver, ModelId, Vec<PlacementId>, ModelId, TurnId, TurnId, TurnId) {
-    let (mut driver, d, d_placements, q) = setup(drain);
+fn busy_setup_wait(
+    drain: bool,
+    wait: Duration,
+) -> (Driver, ModelId, Vec<PlacementId>, ModelId, TurnId, TurnId, TurnId) {
+    let (mut driver, d, d_placements, q) = setup_with_wait(drain, wait);
     let running = driver.join(d);
     assert!(
         matches!(state(&driver, running), TurnState::Running { .. }),
@@ -238,6 +245,10 @@ fn busy_setup(drain: bool) -> (Driver, ModelId, Vec<PlacementId>, ModelId, TurnI
         );
     }
     (driver, d, d_placements, q, running, queued1, queued2)
+}
+
+fn busy_setup(drain: bool) -> (Driver, ModelId, Vec<PlacementId>, ModelId, TurnId, TurnId, TurnId) {
+    busy_setup_wait(drain, Duration::from_secs(300))
 }
 
 /// Pins: a busy model is drained at once (no grace), a new arrival queues
@@ -488,5 +499,201 @@ fn a_swap_under_way_cancels_the_drain() {
             || matches!(state(&driver, n_turn), TurnState::Left),
         "the newcomer's turn is granted, not failed"
     );
+    driver.assert_invariants();
+}
+
+/// True where an effect is a log line exactly `line`.
+fn logged_exact(driver: &Driver, line: &str) -> bool {
+    driver
+        .effects()
+        .iter()
+        .any(|effect| matches!(effect, Effect::Log { line: at } if at == line))
+}
+
+/// Pins: a drain whose running turn outlasts `replace_drain_wait` (10 s here)
+/// is cancelled at the bound with the full line, the held turns are granted
+/// beside the running one, none is failed, the model keeps its placement,
+/// and no second drain starts while it stays busy.
+#[test]
+fn a_drain_outlasting_its_wait_is_cancelled_and_restores_admission() {
+    let (mut driver, d, d_placements, _q, running, queued1, queued2) = busy_setup_wait(true, Duration::from_secs(10));
+    assert_eq!(driver.core().replacing.get(&d), Some(&ReplaceKind::Drain));
+    assert!(
+        driver.core().drain_since.contains_key(&d),
+        "the drain start is recorded"
+    );
+    driver.advance(Duration::from_secs(9));
+    assert_eq!(
+        driver.core().replacing.get(&d),
+        Some(&ReplaceKind::Drain),
+        "no cancel before the bound"
+    );
+    assert!(matches!(state(&driver, queued1), TurnState::Queued { .. }));
+    assert!(!logged(&driver, "drain cancelled:"), "no cancel before the bound");
+    driver.advance(Duration::from_secs(1));
+    assert!(
+        logged_exact(
+            &driver,
+            "[server] D: drain cancelled: 1 turn(s) still running after 10 s"
+        ),
+        "the timeout cancel names the running turns and the drain's length"
+    );
+    assert!(driver.core().replacing.is_empty(), "the drain is cancelled");
+    assert!(driver.core().drain_since.is_empty(), "the drain start is dropped");
+    assert!(
+        driver.core().drain_gave_up.contains(&d),
+        "the timed-out drain backs off"
+    );
+    assert!(
+        matches!(state(&driver, queued1), TurnState::Running { .. }),
+        "held turn granted"
+    );
+    assert!(
+        matches!(state(&driver, queued2), TurnState::Running { .. }),
+        "held turn granted"
+    );
+    assert!(
+        matches!(state(&driver, running), TurnState::Running { .. }),
+        "running turn continues"
+    );
+    assert_eq!(active(&driver, d), Some(d_placements[1]), "D keeps [0]");
+    assert!(!unload_started(&driver, d), "D's engine was never ended");
+    driver.advance(Duration::from_secs(20));
+    assert_eq!(
+        logged_count(&driver, "draining to re-place"),
+        1,
+        "no second drain while busy"
+    );
+    assert!(driver.core().replacing.is_empty(), "still no drain under way");
+    assert!(driver.core().drain_gave_up.contains(&d), "back-off holds while busy");
+    driver.assert_invariants();
+}
+
+/// Pins: after a timed-out drain, once the model goes idle the back-off
+/// clears and the existing idle grow re-places it after the grace.
+#[test]
+fn after_a_timed_out_drain_the_model_goes_idle_then_grows_after_the_grace() {
+    let (mut driver, d, d_placements, _q, running, queued1, queued2) = busy_setup_wait(true, Duration::from_secs(10));
+    driver.advance(Duration::from_secs(10));
+    assert!(
+        logged_exact(
+            &driver,
+            "[server] D: drain cancelled: 1 turn(s) still running after 10 s"
+        ),
+        "the timeout cancel fires"
+    );
+    assert!(driver.core().drain_gave_up.contains(&d));
+    request_ended(&mut driver, running);
+    request_ended(&mut driver, queued1);
+    request_ended(&mut driver, queued2);
+    assert!(!driver.core().drain_gave_up.contains(&d), "idle clears the back-off");
+    driver.advance(Duration::from_secs(61));
+    assert!(unload_started(&driver, d), "the idle grow opens after the grace");
+    assert_eq!(driver.core().replacing.get(&d), Some(&ReplaceKind::Grow));
+    answer_open(&mut driver);
+    assert!(driver.core().residents.contains(&d), "D is resident again");
+    assert_eq!(active(&driver, d), Some(d_placements[0]), "the grow lands D on [0, 1]");
+    assert!(driver.core().replacing.is_empty());
+    assert!(driver.core().queue.is_empty());
+    driver.assert_invariants();
+}
+
+/// Pins: a resident D busy only with two queued turns (none running) starts
+/// a drain and, in the same event, the grow ending opens; the unload's
+/// answer loads both queued turns on the preferred placement, none failed.
+#[test]
+fn a_queued_only_drain_opens_the_grow_ending_in_the_same_event() {
+    let (mut driver, d, d_placements, _q) = setup(true);
+    let mut turns = Vec::new();
+    for _ in 0..2 {
+        let turn = driver.core_mut().next_turn();
+        let mut entry = Turn::queued_bare(d, TurnKind::Request, driver.now());
+        entry.holds = true;
+        driver.core_mut().turns.insert(turn, entry);
+        driver.core_mut().queue.push_back(turn);
+        turns.push(turn);
+    }
+    assert_eq!(
+        driver.core().running_by.get(&d).copied().unwrap_or(0),
+        0,
+        "no running turn"
+    );
+    assert_eq!(driver.core().queue.len(), 2, "two queued turns");
+    driver.step(Event::Tick);
+    assert!(
+        logged(&driver, "draining to re-place from placement 2 to 1 of 2"),
+        "the drain starts in this event"
+    );
+    assert_eq!(
+        driver.core().replacing.get(&d),
+        Some(&ReplaceKind::Grow),
+        "the same-pass check opens the grow ending, not a standing drain"
+    );
+    assert!(unload_started(&driver, d), "one Unload for D");
+    assert_eq!(
+        started_ops(&driver)
+            .iter()
+            .filter(|(_, kind)| *kind == OpKind::Unload)
+            .count(),
+        1
+    );
+    assert!(
+        driver.core().drain_since.is_empty(),
+        "the drain start is dropped with the drain"
+    );
+    answer_open(&mut driver);
+    assert!(driver.core().residents.contains(&d), "D is resident again");
+    assert_eq!(
+        active(&driver, d),
+        Some(d_placements[0]),
+        "queued turns load D on [0, 1]"
+    );
+    assert!(driver.core().replacing.is_empty());
+    for turn in turns {
+        assert!(
+            matches!(state(&driver, turn), TurnState::Running { .. }),
+            "turn {turn:?} granted"
+        );
+        request_ended(&mut driver, turn);
+        assert!(
+            matches!(state(&driver, turn), TurnState::Left),
+            "turn {turn:?} ends left"
+        );
+    }
+    assert!(driver.core().queue.is_empty());
+    driver.assert_invariants();
+}
+
+/// Pins: the armed wake alone cancels a drain whose running turn outlasts
+/// the bound: the deadline is armed at `since + replace_drain_wait`, and one
+/// `advance_to_next_deadline` (only the core's own Tick) cancels it.
+#[test]
+fn a_drain_is_cancelled_by_the_armed_wake_alone() {
+    // Only a running turn: the queue is empty, so no 50 ms beat masks the
+    // drain's own arm - the next deadline is the drain's wake itself.
+    let (mut driver, d, _d_placements, _q) = setup_with_wait(true, Duration::from_secs(10));
+    // Move past the 50 ms beat the setup left armed, so the drain's arm is
+    // the next deadline rather than being masked by a past one.
+    driver.advance(Duration::from_millis(100));
+    let running = driver.join(d);
+    assert!(matches!(state(&driver, running), TurnState::Running { .. }));
+    assert_eq!(driver.core().replacing.get(&d), Some(&ReplaceKind::Drain));
+    assert!(driver.core().queue.is_empty(), "the running turn alone drains");
+    assert_eq!(
+        driver.core().next_deadline,
+        Some(driver.now() + Duration::from_secs(10)),
+        "the drain arms the wake at since + replace_drain_wait"
+    );
+    driver.advance_to_next_deadline();
+    assert!(
+        logged_exact(
+            &driver,
+            "[server] D: drain cancelled: 1 turn(s) still running after 10 s"
+        ),
+        "the armed wake cancels the drain"
+    );
+    assert!(driver.core().replacing.is_empty());
+    assert!(driver.core().drain_gave_up.contains(&d));
+    assert!(matches!(state(&driver, running), TurnState::Running { .. }));
     driver.assert_invariants();
 }

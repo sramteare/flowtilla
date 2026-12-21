@@ -58,7 +58,11 @@ pub fn after_event(core: &mut Core, now: Instant) -> Vec<Effect> {
     reload(core, now, &mut effects);
     drain_check(core, now, &mut effects);
     if core.config.replace_drain && core.config.co_resident {
-        drain_start(core, &mut effects);
+        drain_start(core, now, &mut effects);
+        // A drain just booked on queued turns only (`running_by == 0`) must
+        // not wait for a later event to open its grow ending: re-check it in
+        // this same pass, as the drain_check above ran before it existed.
+        drain_check(core, now, &mut effects);
     }
     grow(core, now, grace, &mut effects);
     effects
@@ -392,16 +396,53 @@ fn better_pick(core: &Core, model: ModelId, standing: PlacementId) -> Option<Pla
         .then_some(target)
 }
 
+/// The model's name, the 1-based positions of its `from` and `to` placements
+/// and its placement count, as the drain and grow log lines read them.
+#[must_use]
+fn placement_positions(
+    core: &Core,
+    model: ModelId,
+    from: PlacementId,
+    to: PlacementId,
+) -> (String, usize, usize, usize) {
+    let name = name_of(core, model);
+    let placements: Vec<_> = core
+        .models
+        .get(&model)
+        .map_or_else(Vec::new, |entry| entry.placements.clone());
+    let from = placements.iter().position(|id| *id == from).map_or(1, |pos| pos + 1);
+    let to = placements.iter().position(|id| *id == to).map_or(1, |pos| pos + 1);
+    (name, from, to, placements.len())
+}
+
 /// Start a drain for a busy model: every [`candidate`] condition except
 /// nothing running or queued (a running turn also blocks
 /// [`may_end_model`], so that check goes with them), plus a better pick.
 /// No grace wait. Only one re-place at a time, as for the grow.
-fn drain_start(core: &mut Core, effects: &mut Vec<Effect>) {
+fn drain_start(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
+    // A model whose drain gave up at its wait bound stays out of a new drain
+    // while it is busy and resident; once it goes idle or stops being
+    // resident it leaves the back-off set (the idle grow then applies).
+    let idle_or_gone: Vec<ModelId> = core
+        .drain_gave_up
+        .iter()
+        .copied()
+        .filter(|model| {
+            !core.residents.contains(model)
+                || (core.running_by.get(model).copied().unwrap_or(0) == 0 && !queued(core, *model))
+        })
+        .collect();
+    for model in idle_or_gone {
+        core.drain_gave_up.remove(&model);
+    }
     if grow_blocked(core) {
         return;
     }
     let models: Vec<ModelId> = core.models.keys().copied().collect();
     for model in models {
+        if core.drain_gave_up.contains(&model) {
+            continue;
+        }
         if !base_candidate(core, model) {
             continue;
         }
@@ -415,17 +456,9 @@ fn drain_start(core: &mut Core, effects: &mut Vec<Effect>) {
             continue;
         };
         core.replacing.insert(model, ReplaceKind::Drain);
-        let name = name_of(core, model);
-        let placements: Vec<_> = core
-            .models
-            .get(&model)
-            .map_or_else(Vec::new, |entry| entry.placements.clone());
-        let from = placements
-            .iter()
-            .position(|id| *id == standing)
-            .map_or(1, |pos| pos + 1);
-        let to = placements.iter().position(|id| *id == target).map_or(1, |pos| pos + 1);
-        let count = placements.len();
+        core.drain_since.insert(model, now);
+        arm(core, now + core.config.replace_drain_wait, now);
+        let (name, from, to, count) = placement_positions(core, model, standing, target);
         effects.push(Effect::Log {
             line: format!("[server] {name}: draining to re-place from placement {from} to {to} of {count}"),
         });
@@ -472,10 +505,21 @@ fn drain_check(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
             cancel_drain(core, model, "the preferred placement is no longer free", effects);
             continue;
         };
-        if core.running_by.get(&model).copied().unwrap_or(0) == 0 && may_end_model(core, model) {
+        let running = core.running_by.get(&model).copied().unwrap_or(0);
+        if running > 0 {
+            if let Some(since) = core.drain_since.get(&model).copied() {
+                if now.duration_since(since) >= core.config.replace_drain_wait {
+                    cancel_drain_timed_out(core, model, since, now, running, effects);
+                    continue;
+                }
+            }
+        }
+        if running == 0 && may_end_model(core, model) {
             // The drain is over: the grow ending, shared with the idle grow.
             // Nothing opened keeps the drain, to retry once the op is gone.
-            if !begin_grow(core, model, standing, target, now, effects) {
+            if begin_grow(core, model, standing, target, now, effects) {
+                core.drain_since.remove(&model);
+            } else {
                 core.replacing.insert(model, ReplaceKind::Drain);
             }
         }
@@ -486,9 +530,34 @@ fn drain_check(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
 /// through [`crate::schedule::coresident::may_grant`]; nothing else changes.
 fn cancel_drain(core: &mut Core, model: ModelId, why: &str, effects: &mut Vec<Effect>) {
     core.replacing.remove(&model);
+    core.drain_since.remove(&model);
     let name = name_of(core, model);
     effects.push(Effect::Log {
         line: format!("[server] {name}: drain cancelled: {why}"),
+    });
+}
+
+/// Cancel a drain at its wait bound: drop the entry, remember the model in
+/// the back-off set so the drain does not restart while it stays busy, and
+/// log it. Admission restores at once through
+/// [`crate::schedule::coresident::may_grant`].
+fn cancel_drain_timed_out(
+    core: &mut Core,
+    model: ModelId,
+    since: Instant,
+    now: Instant,
+    running: u64,
+    effects: &mut Vec<Effect>,
+) {
+    core.replacing.remove(&model);
+    core.drain_since.remove(&model);
+    core.drain_gave_up.insert(model);
+    let name = name_of(core, model);
+    effects.push(Effect::Log {
+        line: format!(
+            "[server] {name}: drain cancelled: {running} turn(s) still running after {} s",
+            now.duration_since(since).as_secs()
+        ),
     });
 }
 
@@ -547,17 +616,7 @@ fn begin_grow(
         }
         return false;
     }
-    let name = name_of(core, model);
-    let placements: Vec<_> = core
-        .models
-        .get(&model)
-        .map_or_else(Vec::new, |entry| entry.placements.clone());
-    let from = placements
-        .iter()
-        .position(|id| *id == standing)
-        .map_or(1, |pos| pos + 1);
-    let to = placements.iter().position(|id| *id == target).map_or(1, |pos| pos + 1);
-    let count = placements.len();
+    let (name, from, to, count) = placement_positions(core, model, standing, target);
     effects.push(Effect::Log {
         line: format!("[server] {name}: re-placing from placement {from} to {to} of {count} (grow)"),
     });
