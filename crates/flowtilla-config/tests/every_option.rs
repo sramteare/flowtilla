@@ -200,6 +200,12 @@ fn test_every_model_option_by_both_paths() {
         ("grammar", vec!["--grammar"], json!(true), vec!["--grammar"]),
         ("grow-evict", vec!["--grow-evict"], json!(true), vec!["--grow-evict"]),
         (
+            "kind",
+            vec!["--kind", "embeddings"],
+            json!("embeddings"),
+            vec!["--kind", "embeddings"],
+        ),
+        (
             "reasoning-effort",
             vec!["--reasoning-effort", "max"],
             json!("max"),

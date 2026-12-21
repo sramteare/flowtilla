@@ -147,6 +147,7 @@ pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config 
         replace_grace: replace_grace_of(settings.args.replace_grace),
         replace_drain: settings.args.replace_drain,
         placed_holds: settings.args.placed_holds,
+        services: settings.args.services,
         replace_drain_wait: replace_drain_wait_of(settings.args.replace_drain_wait_s),
         grow_evict_idle: settings.args.grow_evict_idle,
         grow_evict_idle_for: grow_evict_idle_for_of(settings.args.grow_evict_idle_s),
@@ -2010,6 +2011,12 @@ mod tests {
         });
         let (_cli, settings) = file_settings(&[], &given, "placed-holds-server-section.json");
         assert!(router_config(&settings).placed_holds, "the file key reaches the router");
+    }
+
+    #[test]
+    fn services_reaches_router_config() {
+        assert!(router_from_words(&["--services"]).services);
+        assert!(!router_from_words(&[]).services);
     }
 
     #[test]
