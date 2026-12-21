@@ -328,11 +328,13 @@ pub struct SideCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SideKind {
     Cache,
+    Trace,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SideOutcome {
     Cache(String),
+    Trace(String),
     Dead(String),
 }
 

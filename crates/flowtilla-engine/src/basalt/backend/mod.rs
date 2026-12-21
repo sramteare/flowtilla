@@ -35,6 +35,8 @@ mod session_run_teardown;
 mod session_run_watch;
 pub mod session_task;
 mod session_wiring;
+#[cfg(test)]
+mod side_test;
 pub mod sleep;
 mod sleep_book;
 mod sleep_claim;
@@ -43,4 +45,5 @@ mod sleep_park;
 pub mod start;
 mod start_fail;
 pub mod state;
+mod trace_dump;
 pub(crate) mod wire_tap;
