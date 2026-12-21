@@ -213,8 +213,8 @@ muse-glimmer-1.5      (unloaded)
 | engine name and version | `/v1/status` `engine`; per model from `/metrics?model=` `engine` |
 | `not_understood` counters | `/metrics?model=` `engine.not_understood` (EU2 step B) |
 | rollback signals | `/v1/rollback_signals` (also in the state stream) |
-| wire profile, binary path | `/metrics?model=` `engine.wire_profile` and `engine.engine_bin` |
-| last canary result | **missing**: no route has it. New field or route, settled with the EU track |
+| wire profile, binary path | `/metrics?model=` `engine.wire_profile` (`protocol`, `version`, `fallback`, `unverified`, `pmatch_turn`, `media_cache`) and `engine.engine_bin`; `engine.flags_checked: false` marks an unchecked start (shipped in P7.5) |
+| last canary result | **missing**: no route has it; the column shows "-" until the EU track adds one |
 
 ### 2.5 Requests `/api-monitor` (kept)
 
