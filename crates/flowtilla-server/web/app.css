@@ -74,8 +74,8 @@
   color-scheme: light;
 }
 
-/* the lock screen keeps the dark look in both themes: its contour terrain (share.js) is drawn dark */
-:root[data-theme="light"] body.locked {
+/* the lock screen and the Share card keep the dark look in both themes: they draw on dark canvases (share.js) */
+:root[data-theme="light"] body.locked, :root[data-theme="light"] .shr {
   --bg: #090B0D; --surface: #0C0F12; --raised: #1E252B; --line: #1A2026; --line-soft: #14191E;
   --fg: #E9ECEE; --fg-2: #A7B0B8; --fg-3: #7E8993;
   --accent: #FF7A3D; --accent-line: rgba(255, 122, 61, .45); --err: #E4506F; --err-line: rgba(217, 58, 91, .6);
