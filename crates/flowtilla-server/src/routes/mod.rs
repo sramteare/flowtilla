@@ -53,6 +53,7 @@ pub mod web;
 /// What the routes need beyond the router handle: the configured models and
 /// their never-reused ids (assigned with the `Core` by the start-up wiring),
 /// the key, the origin policy and the body bound of every router answer.
+#[allow(clippy::struct_excessive_bools)] // tools/lint-allows.toml: four separate switches (card_share, co_resident, gbnf_grammar, monitor)
 #[derive(Clone)]
 pub struct ServerConfig {
     /// The configured models: each alias with the `ModelId` the `Core` gave it.
@@ -195,6 +196,11 @@ pub struct ServerConfig {
     /// request's [`flowtilla_engine::generate::AnswerNow`] flag. One per
     /// server, shared by every route through the `Arc`.
     pub live_requests: Arc<live::LiveRegistry>,
+    /// The request monitor switch (`--no-monitor`, config file `monitor`,
+    /// default true): the monitor rings are created with
+    /// `MonitorConfig { enabled }`. Off, the rings record nothing and stay
+    /// empty. Python has no such switch (USER, 2026-12-10: on by default).
+    pub monitor: bool,
 }
 
 /// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 added `totals`;
@@ -256,6 +262,7 @@ impl Default for ServerConfig {
             stop_drain: Duration::from_secs(300),
             drain: Arc::new(drain::DrainState::default()),
             live_requests: Arc::new(live::LiveRegistry::new()),
+            monitor: true,
         }
     }
 }

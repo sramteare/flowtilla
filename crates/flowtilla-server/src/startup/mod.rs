@@ -79,6 +79,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
         co_resident: settings.args.co_resident,
         card_share: settings.args.card_share,
         stop_drain: std::time::Duration::from_secs(settings.args.stop_drain_s),
+        monitor: !settings.args.no_monitor,
         ..ServerConfig::default()
     })
 }
@@ -1352,6 +1353,37 @@ mod tests {
             "models": [{"model": "m.basalt"}],
             "server": {"co-resident": true, "outside-mib": 1234}
         })
+    }
+
+    // The request monitor is on by default; `--no-monitor` and the config
+    // file's `"server": {"monitor": false}` both turn it off, and
+    // `--no-monitor` wins over a file that leaves it on.
+    #[test]
+    fn monitor_is_on_by_default_and_no_monitor_turns_it_off() {
+        assert!(
+            start(&[]).expect("no word parses").monitor,
+            "the monitor is on by default"
+        );
+        assert!(
+            !start(&["--no-monitor"]).expect("the flag parses").monitor,
+            "--no-monitor turns the monitor off"
+        );
+        let off = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"monitor": false}
+        });
+        let (cli, settings) = file_settings(&[], &off, "lc5-monitor_file_false.json");
+        let cfg = server_config(&cli, &settings).expect("the file makes a server config");
+        assert!(!cfg.monitor, "\"server\": {{\"monitor\": false}} turns the monitor off");
+        let on = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"monitor": true}
+        });
+        let (cli, settings) = file_settings(&["--no-monitor"], &on, "lc5-monitor_cli_wins.json");
+        let cfg = server_config(&cli, &settings).expect("the merged settings make a server config");
+        assert!(!cfg.monitor, "--no-monitor wins over \"server\": {{\"monitor\": true}}");
     }
 
     // Python `serve/server.py:606 @ basalt 0db0a4faa`: the server's settings

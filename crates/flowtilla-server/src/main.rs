@@ -875,7 +875,7 @@ fn drain_gate(
 fn monitor_rings(cfg: &ServerConfig) -> Vec<MonitorRing> {
     cfg.models
         .iter()
-        .map(|(_, name)| MonitorRing::new(serde_json::json!(name), MonitorConfig::default()))
+        .map(|(_, name)| MonitorRing::new(serde_json::json!(name), MonitorConfig { enabled: cfg.monitor }))
         .collect()
 }
 

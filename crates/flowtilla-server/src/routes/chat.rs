@@ -49,7 +49,8 @@ use super::body::{err_body, json_response, q};
 use super::error_map;
 use super::gates::api_gates;
 use super::turn::{
-    collect_response, generate, header_pairs, json_chat_body, py_str, sse_response, Ask, Cause, Format, Meta,
+    collect_response, generate, header_pairs, json_chat_body, monitor_begin, monitor_error_response, py_str,
+    sse_response, Ask, Cause, Format, Meta, TrackedAsk,
 };
 use super::{await_generation_name, shown_model, Shared};
 
@@ -138,16 +139,22 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
         // (`serve/handler.py` 1006-1019).
         None | Some(Value::Null) => return Err(json_response(StatusCode::NOT_FOUND, &unknown_model_body(None))),
     };
+    // The monitor begins right after the model resolves, before body
+    // validation (`serve/handler.py` `make_handler`'s `monitor.begin`
+    // before the route handler), so a validation 400 is recorded.
+    let monitor_req = Arc::new(Value::Object(fields.clone()));
+    let mut monitor = monitor_begin(shared, model, "/v1/chat/completions", Some(&monitor_req));
     let messages = match messages_of(&fields) {
         Ok(messages) => messages,
         // Python raises in `openai_to_messages` (its call is `serve/handler.py`
         // 1037, the first thing `_openai` does) and the `except ValueError`
         // answers 400 `invalid_request_error` (`serve/handler.py` 863-867).
         Err(message) => {
-            return Err(json_response(
-                StatusCode::BAD_REQUEST,
-                &err_body("invalid_request_error", &message),
-            ))
+            return Err(monitor_error_response(
+                monitor.take(),
+                json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", &message)),
+            )
+            .await)
         }
     };
     // The pool prefix the join is weighed with, read off the raw `messages` as
@@ -175,10 +182,11 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
     let mut gen_request = match chat_request(&fields, session_key, &defaults, shared.cfg.gbnf_grammar) {
         Ok(request) => request,
         Err(message) => {
-            return Err(json_response(
-                StatusCode::BAD_REQUEST,
-                &err_body("invalid_request_error", &message),
-            ))
+            return Err(monitor_error_response(
+                monitor.take(),
+                json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", &message)),
+            )
+            .await)
         }
     };
     // The per-request pin (`x-session-conversations: 1`, `serve/handler.py` 1116):
@@ -193,16 +201,16 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
     // so this only reads it; an absent flag is no usage-only chunk.
     let include_usage = stream_options_include_usage(&fields).unwrap_or(false);
     Ok((
-        Ask {
+        TrackedAsk {
             model,
             prefix,
-            thinking: Some(gen_request.reasoning.thinking),
-            track_thinking: true,
             gen_request,
             session,
-            client_id: super::live::client_request_id(&headers),
             session_text,
-        },
+            monitor_req,
+            monitor,
+        }
+        .into_ask(&headers),
         include_usage,
         streamed,
     ))

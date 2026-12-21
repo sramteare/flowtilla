@@ -100,7 +100,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "replace-drain"
         | "request-lines"
         | "totals-reset" => OptKind::Switch,
-        "grammar" | "no-grammar" | "no-kv-pool" => OptKind::BoolOpt,
+        "grammar" | "monitor" | "no-grammar" | "no-kv-pool" => OptKind::BoolOpt,
         "allowed-host" | "cors-origin" | "image-dir" | "image-url-host" | "script" => OptKind::Append,
         "alias"
         | "answer-room"
@@ -452,6 +452,19 @@ fn vram_budget_words(where_: &str, key: &str, value: &Value, flag: &str) -> Resu
     Ok(vec![flag.to_string(), mib.to_string()])
 }
 
+/// The command-line words of the `monitor` server key: on by default and
+/// the only off form is `--no-monitor`, so `true` needs no word and
+/// `false` becomes the one switch.
+fn monitor_words(where_: &str, key: &str, value: &Value) -> Result<Vec<String>, ConfigError> {
+    match value {
+        Value::Bool(true) => Ok(Vec::new()),
+        Value::Bool(false) => Ok(vec!["--no-monitor".to_string()]),
+        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+            Err(error(format!("{where_}.{key}: true or false")))
+        }
+    }
+}
+
 /// The command-line words of one server option from a config file, so every
 /// command-line check applies.
 fn option_words(
@@ -495,6 +508,9 @@ fn option_words(
     }
     if name == "no-kv-pool" {
         return Err(error(format!("{where_}.{key}: {KV_POOL_USAGE}")));
+    }
+    if name == "monitor" {
+        return monitor_words(where_, key, value);
     }
     if name == "vram-budget-mib" {
         return vram_budget_words(where_, key, value, &flag);
