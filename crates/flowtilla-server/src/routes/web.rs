@@ -2,9 +2,9 @@
 //! loads (`GET /web/<file>`, `GET /fonts/<file>`), not mounted yet.
 //!
 //! Python v0.10.0: `serve/handler.py::make_handler`, `Handler.do_GET` - the
-//! `/web/` and `/fonts/` branches and the shell branch. `""` and
-//! `/api-monitor` both serve `index.html` ("one shell serves both views");
-//! there is no `monitor.html`. The shell branch answers 200 with
+//! `/web/` and `/fonts/` branches and the shell branch. In v0.10.0 `""` and
+//! `/api-monitor` both serve the shell `index.html` ("one shell serves both
+//! views"): there is no separate `monitor.html`. The shell branch answers 200 with
 //! `Content-Type: text/html; charset=utf-8`, `Content-Length` and the file's
 //! bytes, no `Cache-Control`, and asks no key ("the page is inert without
 //! the data, so it needs no key"). The `/web/<file>` branch answers 404 when

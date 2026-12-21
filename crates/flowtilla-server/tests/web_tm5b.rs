@@ -14,6 +14,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -285,6 +286,130 @@ async fn every_file_the_page_names_is_served() {
     // and fonts the old monitor page loaded).
     for uri in ["/web/app.js", "/web/monitor.js", "/web/shell.js", "/web/share.js"] {
         assert!(named.contains(&uri.to_string()), "{uri} is named by index.html");
+    }
+}
+
+/// Extensions a served-path reference may end in: the same set the scan
+/// below looks for, matching the `/web/` types and the font type.
+const REFERENCE_EXTENSIONS: [&str; 6] = ["js", "css", "png", "svg", "webp", "woff2"];
+
+/// A character allowed in the name part of a served-path reference.
+fn is_reference_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')
+}
+
+/// Every served-path reference in `text`, as the regex
+/// `(?:web|fonts)/[A-Za-z0-9_.-]+\.(?:js|css|png|svg|webp|woff2)` would
+/// find them. `regex` is not a dev-dependency of `flowtilla-server`, so
+/// this hand-written scan walks the bytes: at each `web/` or `fonts/`
+/// prefix it takes the longest allowed run and keeps the latest dot in
+/// that run whose following segment is one of [`REFERENCE_EXTENSIONS`]
+/// (the greedy backtracking the regex would do), then resumes after the
+/// match. A reference that is only a template, such as `web/i18n-<code>.js`,
+/// has no such dot segment and is not a reference.
+fn scan_served_path_references(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let prefix_len = if bytes[i..].starts_with(b"web/") {
+            4
+        } else if bytes[i..].starts_with(b"fonts/") {
+            6
+        } else {
+            i += 1;
+            continue;
+        };
+        let start = i + prefix_len;
+        let mut end = start;
+        while end < bytes.len() && is_reference_char(bytes[end]) {
+            end += 1;
+        }
+        // The latest dot in the run whose segment up to the next dot (or
+        // the end of the run) is a served extension.
+        let mut matched_end = None;
+        let mut search_from = start;
+        while search_from < end {
+            let Some(rel) = bytes[search_from..end].iter().position(|&byte| byte == b'.') else {
+                break;
+            };
+            let dot = search_from + rel;
+            let segment_end = bytes[dot + 1..end]
+                .iter()
+                .position(|&byte| byte == b'.')
+                .map_or(end, |rel| dot + 1 + rel);
+            if REFERENCE_EXTENSIONS
+                .iter()
+                .any(|extension| *extension == std::str::from_utf8(&bytes[dot + 1..segment_end]).expect("ascii"))
+            {
+                matched_end = Some(segment_end);
+            }
+            search_from = dot + 1;
+        }
+        match matched_end {
+            Some(matched_end) => {
+                found.push(String::from_utf8_lossy(&bytes[i..matched_end]).into_owned());
+                i = matched_end;
+            }
+            None => {
+                i = if end > i { end } else { i + 1 };
+            }
+        }
+    }
+    found
+}
+
+/// Served-path references that are legitimately not served, as
+/// `(reference, reason)`. None expected: every `web/` or `fonts/`
+/// reference a served file makes must answer 200 through the app.
+const REFERENCE_ALLOW_LIST: &[(&str, &str)] = &[];
+
+/// Every `.js` and `.css` file the web table serves - read from
+/// `crates/flowtilla-server/web/` on disk, the same names the table
+/// holds - and every served-path reference in those files (the scan in
+/// [`scan_served_path_references`]) answers 200 through the app at `/`
+/// + the reference. Unlike [`every_file_the_page_names_is_served`],
+/// which only checks what `index.html` names, this catches a script or
+/// stylesheet that still loads a file the table does not ship, such as
+/// `web/salty.png`.
+#[tokio::test]
+async fn every_served_file_reference_is_served() {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(web_dir())
+        .expect("the web directory on disk")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension == "js" || extension == "css")
+        })
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "the web directory holds .js and .css files");
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).expect("a served .js or .css file on disk");
+        for reference in scan_served_path_references(&text) {
+            referenced.insert(reference);
+        }
+    }
+    assert!(
+        !referenced.is_empty(),
+        "the served .js and .css files name other served files"
+    );
+    for reference in &referenced {
+        if let Some((_, reason)) = REFERENCE_ALLOW_LIST.iter().find(|(allowed, _)| allowed == reference) {
+            let _ = reason;
+            continue;
+        }
+        let (status, _, _) = drive(&format!("/{reference}"), &[]).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{reference} is named by a served file and is served"
+        );
     }
 }
 
