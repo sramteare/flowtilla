@@ -38,6 +38,7 @@ fn qwen_texts() -> DialectTexts {
         answer_lead: qwen::dialect::ANSWER_LEAD.to_string(),
         call_newlines: 2,
         thinks_in_blocks: qwen::dialect::THINKS_IN_BLOCKS,
+        call_closes_message: false,
     }
 }
 
@@ -48,6 +49,7 @@ fn qwen4_texts() -> DialectTexts {
         answer_lead: qwen::dialect::ANSWER_LEAD.to_string(),
         call_newlines: 2,
         thinks_in_blocks: qwen::dialect::THINKS_IN_BLOCKS,
+        call_closes_message: false,
     }
 }
 
@@ -58,6 +60,7 @@ fn deepseek41_texts() -> DialectTexts {
         answer_lead: String::new(),
         call_newlines: 2,
         thinks_in_blocks: false,
+        call_closes_message: false,
     }
 }
 
@@ -68,6 +71,7 @@ fn gemma4_texts() -> DialectTexts {
         answer_lead: String::new(),
         call_newlines: flowtilla_families::gemma4::dialect::CALL_NEWLINES,
         thinks_in_blocks: false,
+        call_closes_message: false,
     }
 }
 
@@ -78,6 +82,7 @@ fn museglimmer_texts() -> DialectTexts {
         answer_lead: String::new(),
         call_newlines: 0,
         thinks_in_blocks: false,
+        call_closes_message: false,
     }
 }
 

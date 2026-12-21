@@ -29,6 +29,11 @@
 //! grow and opens the same ending. A drain that loses its preferred placement,
 //! its residency, or the clear field cancels and restores admission at once.
 //!
+//! With `Config::grow_evict_idle` on (P6.7 extension, no Python counterpart), a
+//! drain may also free an earlier-group placement by unloading its idle
+//! residents one at a time; once the placement is free, the existing grow runs.
+//! The switch is off by default.
+//!
 //! THE CACHE RULE: a re-place ends the engine, so every conversation cache the
 //! engine held for the model (its slots' KV and its prefix cache) is dropped;
 //! nothing is carried to the new placement, and the first request after the
@@ -55,7 +60,43 @@ pub fn after_event(core: &mut Core, now: Instant) -> Vec<Effect> {
         return effects;
     };
     shrink_mark(core, &mut effects);
+    if core.config.grow_evict_idle
+        && (core.replacing.values().any(|kind| *kind == ReplaceKind::Shrink)
+            || core.swap.as_ref().is_some_and(|swap| !swap.olds.is_empty()))
+    {
+        core.last_shrink_at = Some(now);
+    }
     reload(core, now, &mut effects);
+    if core.config.grow_evict_idle {
+        if let Some((grower, evictee)) = core.grow_evicting {
+            if core.unloading != Some(evictee) {
+                if core.residents.contains(&evictee)
+                    && core
+                        .replacing
+                        .get(&grower)
+                        .is_some_and(|kind| *kind == ReplaceKind::Drain)
+                {
+                    core.replacing.remove(&grower);
+                    core.drain_since.remove(&grower);
+                    core.last_shrink_at = Some(now);
+                    let grower = name_of(core, grower);
+                    let evictee = name_of(core, evictee);
+                    effects.push(Effect::Log {
+                        line: format!(
+                            "[server] {grower}: drain cancelled: the idle unload of {evictee} did not end it"
+                        ),
+                    });
+                } else if !core
+                    .replacing
+                    .get(&grower)
+                    .is_some_and(|kind| *kind == ReplaceKind::Drain)
+                {
+                    core.last_shrink_at = Some(now);
+                }
+                core.grow_evicting = None;
+            }
+        }
+    }
     drain_check(core, now, &mut effects);
     if core.config.replace_drain && core.config.co_resident {
         drain_start(core, now, &mut effects);
@@ -396,6 +437,175 @@ fn better_pick(core: &Core, model: ModelId, standing: PlacementId) -> Option<Pla
         .then_some(target)
 }
 
+enum Evictable {
+    Yes,
+    After(Instant),
+    No,
+}
+
+/// The later of the model's last request and its last counted turn's end;
+/// `None` when neither is known.
+#[must_use]
+fn idle_since(core: &Core, model: ModelId) -> Option<Instant> {
+    let last_request = core.models.get(&model).and_then(|entry| entry.last_request_at);
+    let last_end = core.last_turn_end.get(&model).copied();
+    match (last_request, last_end) {
+        (Some(request), Some(end)) => Some(request.max(end)),
+        (Some(request), None) => Some(request),
+        (None, Some(end)) => Some(end),
+        (None, None) => None,
+    }
+}
+
+/// P6.7 grow-evict: may `resident` be unloaded so `grower` can grow? Yes only
+/// for a model that is not `grower`, not a pool, resident, not externally
+/// asleep, not in `replacing`, every replica `Resident { draining: None, .. }`
+/// with its engine up, nothing running or queued, `may_end_model`, and idle (the later of
+/// `last_request_at` and `last_turn_end`; neither known is `No`) for at least
+/// `grow_evict_idle_for`; idle for less is `After(idle_since + bound)`.
+/// The resident this grow-evict is already unloading (`grow_evicting`'s second
+/// while `core.unloading` is it) is `Yes`.
+fn evictable(core: &Core, grower: ModelId, resident: ModelId, now: Instant) -> Evictable {
+    if resident == grower {
+        return Evictable::No;
+    }
+    if core.grow_evicting == Some((grower, resident)) && core.unloading == Some(resident) {
+        return Evictable::Yes;
+    }
+    let Some(entry) = core.models.get(&resident) else {
+        return Evictable::No;
+    };
+    if !entry.grow_evict {
+        return Evictable::No;
+    }
+    if entry.pool
+        || !core.residents.contains(&resident)
+        || entry.external_sleep
+        || core.replacing.contains_key(&resident)
+    {
+        return Evictable::No;
+    }
+    if !entry.replicas.iter().all(|replica| {
+        core.replicas.get(replica).is_some_and(|replica_entry| {
+            matches!(replica_entry.state, ReplicaState::Resident { draining: None, .. }) && engine_up(core, *replica)
+        })
+    }) {
+        return Evictable::No;
+    }
+    if core.running_by.get(&resident).copied().unwrap_or(0) != 0 || queued(core, resident) {
+        return Evictable::No;
+    }
+    if !may_end_model(core, resident) {
+        return Evictable::No;
+    }
+    let Some(idle_since) = idle_since(core, resident) else {
+        return Evictable::No;
+    };
+    let idle_at = idle_since + core.config.grow_evict_idle_for;
+    if now < idle_at {
+        Evictable::After(idle_at)
+    } else {
+        Evictable::Yes
+    }
+}
+
+/// The better placement for a draining `model` and the idle residents to
+/// unload for it: [`better_pick`]'s placement with an empty list when it is
+/// free now; else, with `grow_evict_idle` on, outside the cooldown and with no
+/// non-resident model waiting, the first placement of an EARLIER group than
+/// `standing` (groups ascending, then the model's placement order) whose
+/// [`choice::clashing_residents`] (with `waiting_before = &[]`) is non-empty
+/// and all [`Evictable::Yes`]. On the eviction path only, the target must
+/// have strictly more cards than `standing`; if either card count is unknown,
+/// the target is skipped. The `better_pick` early return is unchanged. A
+/// placement whose residents are all Yes or After arms the earliest After
+/// (with [`arm`]) and is skipped; the cooldown arms its own end. `None` otherwise.
+fn evict_pick(
+    core: &mut Core,
+    model: ModelId,
+    standing: PlacementId,
+    now: Instant,
+) -> Option<(PlacementId, Vec<ModelId>)> {
+    if let Some(target) = better_pick(core, model, standing) {
+        return Some((target, Vec::new()));
+    }
+    if !core.config.grow_evict_idle {
+        return None;
+    }
+    if core.models.get(&model).is_some_and(|entry| !entry.grow_evict) {
+        return None;
+    }
+    if let Some(at) = core.last_shrink_at {
+        let end = at + core.config.grow_evict_cooldown;
+        if now < end {
+            arm(core, end, now);
+            return None;
+        }
+    }
+    if !waiting(core).is_empty() {
+        return None;
+    }
+    let standing_group = core.placements.get(&standing).map(|placement| placement.group)?;
+    let placements: Vec<PlacementId> = core
+        .models
+        .get(&model)
+        .map_or_else(Vec::new, |entry| entry.placements.clone());
+    let mut placements: Vec<(usize, PlacementId)> = placements
+        .into_iter()
+        .filter_map(|placement| core.placements.get(&placement).map(|entry| (entry.group, placement)))
+        .collect();
+    placements.sort_by_key(|(group, _)| *group);
+    for (group, target) in placements {
+        if group >= standing_group {
+            continue;
+        }
+        let target_cards = core
+            .placements
+            .get(&target)
+            .and_then(|placement| placement.cards.as_ref())
+            .map(std::collections::BTreeSet::len);
+        let standing_cards = core
+            .placements
+            .get(&standing)
+            .and_then(|placement| placement.cards.as_ref())
+            .map(std::collections::BTreeSet::len);
+        let (Some(target_cards), Some(standing_cards)) = (target_cards, standing_cards) else {
+            continue;
+        };
+        if target_cards <= standing_cards {
+            continue;
+        }
+        let Some(residents) = choice::clashing_residents(core, model, target, &[]) else {
+            continue;
+        };
+        if residents.is_empty() {
+            continue;
+        }
+        let mut earliest_after: Option<Instant> = None;
+        let mut has_after = false;
+        let mut has_no = false;
+        for resident in &residents {
+            match evictable(core, model, *resident, now) {
+                Evictable::Yes => {}
+                Evictable::After(at) => {
+                    has_after = true;
+                    earliest_after = Some(earliest_after.map_or(at, |current| current.min(at)));
+                }
+                Evictable::No => has_no = true,
+            }
+        }
+        if !has_no && !has_after {
+            return Some((target, residents));
+        }
+        if !has_no {
+            if let Some(at) = earliest_after {
+                arm(core, at, now);
+            }
+        }
+    }
+    None
+}
+
 /// The model's name, the 1-based positions of its `from` and `to` placements
 /// and its placement count, as the drain and grow log lines read them.
 #[must_use]
@@ -418,7 +628,10 @@ fn placement_positions(
 /// Start a drain for a busy model: every [`candidate`] condition except
 /// nothing running or queued (a running turn also blocks
 /// [`may_end_model`], so that check goes with them), plus a better pick.
-/// No grace wait. Only one re-place at a time, as for the grow.
+/// No grace wait. Only one re-place at a time, as for the grow. With grow-evict,
+/// at most one drain is booked per event, and candidates are tried in `ModelId`
+/// order (`core.models` is a `BTreeMap`), so two busy models that could grow
+/// onto the same idle cards never both drain.
 fn drain_start(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
     // A model whose drain gave up at its wait bound stays out of a new drain
     // while it is busy and resident; once it goes idle or stops being
@@ -452,16 +665,21 @@ fn drain_start(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
         let Some(standing) = core.models.get(&model).and_then(|entry| entry.active) else {
             continue;
         };
-        let Some(target) = better_pick(core, model, standing) else {
+        let Some((target, victims)) = evict_pick(core, model, standing, now) else {
             continue;
         };
         core.replacing.insert(model, ReplaceKind::Drain);
         core.drain_since.insert(model, now);
         arm(core, now + core.config.replace_drain_wait, now);
         let (name, from, to, count) = placement_positions(core, model, standing, target);
-        effects.push(Effect::Log {
-            line: format!("[server] {name}: draining to re-place from placement {from} to {to} of {count}"),
-        });
+        let line = format!("[server] {name}: draining to re-place from placement {from} to {to} of {count}");
+        let line = if victims.is_empty() {
+            line
+        } else {
+            let names: Vec<String> = victims.iter().map(|victim| name_of(core, *victim)).collect();
+            format!("{line} (after evicting idle {})", names.join(", "))
+        };
+        effects.push(Effect::Log { line });
         return;
     }
 }
@@ -501,7 +719,7 @@ fn drain_check(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
         let Some(standing) = standing else {
             continue;
         };
-        let Some(target) = better_pick(core, model, standing) else {
+        let Some((target, victims)) = evict_pick(core, model, standing, now) else {
             cancel_drain(core, model, "the preferred placement is no longer free", effects);
             continue;
         };
@@ -514,13 +732,20 @@ fn drain_check(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
                 }
             }
         }
-        if running == 0 && may_end_model(core, model) {
-            // The drain is over: the grow ending, shared with the idle grow.
-            // Nothing opened keeps the drain, to retry once the op is gone.
-            if begin_grow(core, model, standing, target, now, effects) {
-                core.drain_since.remove(&model);
-            } else {
-                core.replacing.insert(model, ReplaceKind::Drain);
+        if running == 0 && may_end_model(core, model) && core.unloading.is_none() {
+            if victims.is_empty() {
+                // The drain is over: the grow ending, shared with the idle grow.
+                // Nothing opened keeps the drain, to retry once the op is gone.
+                if begin_grow(core, model, standing, target, now, effects) {
+                    core.drain_since.remove(&model);
+                } else {
+                    core.replacing.insert(model, ReplaceKind::Drain);
+                }
+            } else if let Some(first) = victims.first().copied() {
+                if !evict_one(core, model, first, standing, target, now, effects) {
+                    cancel_drain(core, model, "the idle unload could not be opened", effects);
+                    core.last_shrink_at = Some(now);
+                }
             }
         }
     }
@@ -567,7 +792,9 @@ fn cancel_drain_timed_out(
 fn drain_blocked(core: &Core) -> bool {
     if core.stopping
         || core.swap.is_some()
-        || core.unloading.is_some()
+        || core
+            .unloading
+            .is_some_and(|m| core.grow_evicting.map(|(_, e)| e) != Some(m))
         || core.sleep.op.is_some()
         || core.sleep.external_sleep.is_some()
         || core.replacing.len() > 1
@@ -577,6 +804,55 @@ fn drain_blocked(core: &Core) -> bool {
     core.holds
         .values()
         .any(|hold| !hold_is_terminal(&hold.state) && !matches!(hold.state, HoldState::Resident))
+}
+
+/// Open the idle unload for `evictee` so `grower` can grow: claim the unload,
+/// end its pick, clear `active` and open one Unload per replica through
+/// `open_unload`, as `schedule::unload_resident` does; record `grow_evicting`
+/// and log one line. Nothing opened undoes the claim, restores `active` and
+/// returns false.
+fn evict_one(
+    core: &mut Core,
+    grower: ModelId,
+    evictee: ModelId,
+    standing: PlacementId,
+    target: PlacementId,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+) -> bool {
+    let active = core.models.get(&evictee).and_then(|entry| entry.active);
+    core.unloading = Some(evictee);
+    choice::end_choice(core, evictee);
+    if let Some(entry) = core.models.get_mut(&evictee) {
+        entry.active = None;
+    }
+    let replicas: Vec<ReplicaId> = core
+        .models
+        .get(&evictee)
+        .map_or_else(Vec::new, |entry| entry.replicas.clone());
+    let mut any = false;
+    for replica in replicas {
+        if crate::schedule::fail::open_unload(core, replica, now, effects).is_some() {
+            any = true;
+        }
+    }
+    if !any {
+        core.unloading = None;
+        core.grow_evicting = None;
+        if let Some(entry) = core.models.get_mut(&evictee) {
+            entry.active = active;
+        }
+        return false;
+    }
+    core.grow_evicting = Some((grower, evictee));
+    let (grower_name, from, to, count) = placement_positions(core, grower, standing, target);
+    let evictee_name = name_of(core, evictee);
+    let idle_since = idle_since(core, evictee);
+    let secs = idle_since.map_or(0, |since| now.duration_since(since).as_secs());
+    effects.push(Effect::Log {
+        line: format!("[server] {grower_name}: grow-evict: unloading idle {evictee_name} (idle {secs} s) to re-place from placement {from} to {to} of {count}"),
+    });
+    true
 }
 
 /// The grow ending, shared by the idle grow and a finished drain: book the

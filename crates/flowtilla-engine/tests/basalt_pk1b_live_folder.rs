@@ -8,7 +8,9 @@
 //! serve/server.py` 178-180: `<dir>/gpu-N`) - delete each other's files.
 //! The guard is `folders::live_folder_holder` (the /proc scan) and
 //! `folders::refuse_live_folder` (its text), called from
-//! `backend::start` right before `ensure_conversation_dir`.
+//! `backend::start` right before `ensure_conversation_dir`. The refusal fires
+//! only with a disk tier (`folders::disk_tier`); the fake trees pin the scan
+//! itself as budget-blind.
 //!
 //! The fake proc trees pin the scan's rules (same / child / parent /
 //! sibling folders, the last word, own pid, descendants, no flag); the
@@ -61,6 +63,14 @@ fn scratch(name: &str) -> PathBuf {
 /// The engine words naming one conversation folder.
 fn words(dir: &Path) -> Vec<String> {
     vec!["--conversation-cache-dir".to_string(), dir.display().to_string()]
+}
+
+/// The same folder with the disk tier on, as `folders::disk_tier` requires
+/// before `refuse_live_folder` scans for a holder.
+fn tier_words(dir: &Path) -> Vec<String> {
+    let mut out = vec!["--conversation-cache-disk-mib".to_string(), "100".to_string()];
+    out.extend(words(dir));
+    out
 }
 
 /// One fake /proc entry: `<root>/<pid>/cmdline` (NUL-separated, trailing
@@ -598,7 +608,7 @@ fn a_real_holder_that_is_not_our_descendant_is_refused() {
     let (pid, stdin) = spawn_holder(&conv, &fifo);
     eprintln!("pk1b: the real holder pid {pid} holds {}", conv.display());
     let guard = HolderGuard::new(pid, Some(stdin));
-    let err = refuse_live_folder(&words(&conv))
+    let err = refuse_live_folder(&tier_words(&conv))
         .err()
         .unwrap_or_else(|| panic!("the reparented holder pid {pid} is refused"));
     let canonical_conv = std::fs::canonicalize(&root).unwrap().join("conv");
@@ -610,6 +620,34 @@ fn a_real_holder_that_is_not_our_descendant_is_refused() {
             canonical_conv.display()
         ),
         "the refusal is the brief's exact text"
+    );
+    drop(guard);
+}
+
+/// P4.7: a named folder with a zero or missing disk budget is never refused
+/// by `folders::refuse_live_folder`; `serve/server.py::check_models` counts
+/// such a folder only when `folders::disk_tier` holds.
+#[test]
+fn a_folder_without_a_disk_tier_is_never_refused() {
+    let root = scratch("no_tier");
+    let conv = root.join("conv");
+    let fifo = holder_fifo(&root);
+    let (pid, stdin) = spawn_holder(&conv, &fifo);
+    eprintln!("pk1b: the no-tier holder pid {pid} holds {}", conv.display());
+    let guard = HolderGuard::new(pid, Some(stdin));
+    let zero = vec![
+        "--conversation-cache-disk-mib".to_string(),
+        "0".to_string(),
+        "--conversation-cache-dir".to_string(),
+        conv.display().to_string(),
+    ];
+    assert!(
+        refuse_live_folder(&zero).is_ok(),
+        "a zero budget names no disk tier: a held folder is not refused"
+    );
+    assert!(
+        refuse_live_folder(&words(&conv)).is_ok(),
+        "a missing budget reads as \"0\": a held folder is not refused"
     );
     drop(guard);
 }
@@ -652,7 +690,7 @@ fn a_dead_process_is_no_holder() {
     let _ = child.wait();
     drop(stdin);
     assert!(
-        refuse_live_folder(&words(&conv)).is_ok(),
+        refuse_live_folder(&tier_words(&conv)).is_ok(),
         "a dead process holds no folder"
     );
 }
@@ -687,7 +725,7 @@ fn the_check_creates_nothing() {
     );
 
     let before = listing(&root);
-    let refused = refuse_live_folder(&words(&conv));
+    let refused = refuse_live_folder(&tier_words(&conv));
     assert!(
         refused.is_ok(),
         "nothing on the real /proc names this scratch folder: {refused:?}"

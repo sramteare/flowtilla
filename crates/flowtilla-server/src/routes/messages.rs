@@ -65,8 +65,8 @@ use super::gates::api_gates;
 use super::media;
 use super::pyjson::{decode_error, strip_utf8_bom, value_error};
 use super::turn::{
-    chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, Ask, Cause, Error, Format, Meta,
-    StartError, HTTP_BODY_S, KEEPALIVE_S,
+    chat_body_bytes, collect_response, generate, header_pairs, monitor_begin, monitor_error_response, py_str,
+    sse_response, Ask, Cause, Error, Format, Meta, StartError, TrackedAsk, HTTP_BODY_S, KEEPALIVE_S,
 };
 use super::{await_generation_name, shown_model, Shared};
 
@@ -210,6 +210,10 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     // `"false"` ask for SSE.
     let streamed = fields.get("stream").is_some_and(truthy);
     let model = resolve_model(shared, &fields).await?;
+    // The monitor begins right after the model resolves, before the
+    // translation validates the body, so a validation 400 is recorded.
+    let monitor_req = Arc::new(Value::Object(fields.clone()));
+    let mut monitor = monitor_begin(shared, model, "/v1/messages", Some(&monitor_req));
     // The pool prefix the join is weighed with, off the raw `messages` as
     // they arrived (`serve/handler.py` 343-346), and the session key - the
     // same two readings [`super::turn`]'s chat route takes.
@@ -243,7 +247,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     ) {
         Ok(request) => request,
         Err(message) => {
-            return Err(bad_request(&message));
+            return Err(monitor_error_response(monitor.take(), bad_request(&message)).await);
         }
     };
     // The per-request pin (`x-session-conversations: 1`, `serve/handler.py` 1617):
@@ -260,20 +264,20 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     // after the request's own field checks and before the first join.
     if let Prompt::Messages(items) = &gen_request.input {
         if items.is_empty() {
-            return Err(bad_request("No messages provided."));
+            return Err(monitor_error_response(monitor.take(), bad_request("No messages provided.")).await);
         }
     }
     Ok((
-        Ask {
+        TrackedAsk {
             model,
             prefix,
-            thinking: Some(gen_request.reasoning.thinking),
-            track_thinking: true,
             gen_request,
             session,
-            client_id: super::live::client_request_id(&headers),
             session_text,
-        },
+            monitor_req,
+            monitor,
+        }
+        .into_ask(&headers),
         streamed,
     ))
 }

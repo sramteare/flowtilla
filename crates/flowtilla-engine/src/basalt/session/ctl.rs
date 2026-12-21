@@ -299,6 +299,7 @@ impl CtlRun {
             | L::Conv(_)
             | L::EncErr(_)
             | L::EncOk(_)
+            | L::Cache(_)
             | L::TraceErr(_)
             | L::TraceOk(_)
             | L::Vram(_)

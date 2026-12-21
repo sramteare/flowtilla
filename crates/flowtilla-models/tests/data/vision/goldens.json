@@ -1,5 +1,5 @@
 {
- "generated_by": "gen_vision_goldens.py",
+ "generated_by": "tools/vision_fixtures.py",
  "pillow": "12.3.0",
  "cases": [
   {

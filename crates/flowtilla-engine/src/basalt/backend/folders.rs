@@ -27,18 +27,28 @@ pub struct ModelLaunches {
     pub replicas: Vec<Vec<String>>,
 }
 
-/// The folder half of `check_models` (P532-541, aliasless): two models may
-/// not share a conversation folder, because each model's chats keep their
+/// `(flag_value(argv, "--conversation-cache-disk-mib") or "0") != "0"`
+/// (`serve/server.py::check_models`): a STRING compare on the words
+/// [`crate::basalt::argv::flag_value`] reads. The disk tier is present,
+/// non-empty and not the single word `"0"`; `"000"` is a disk tier, an empty
+/// value is `"0"`, and both flags take their LAST word.
+#[must_use]
+pub(crate) fn disk_tier(argv: &[String]) -> bool {
+    argv::flag_value(argv, "--conversation-cache-disk-mib")
+        .filter(|value| !value.is_empty())
+        .unwrap_or("0")
+        != "0"
+}
+
+/// The folder half of `serve/server.py::check_models` (aliasless): two models
+/// may not share a conversation folder, because each model's chats keep their
 /// own budget on it.
 ///
-/// A replica's folder counts when `--conversation-cache-dir` has a
-/// non-empty value AND `(flag_value(.., "--conversation-cache-disk-mib")
-/// or "0") != "0"` (P540) - a STRING compare on the words
-/// [`crate::basalt::argv::flag_value`] reads: `"000"` counts, an empty
-/// value is `"0"`, and both flags take their LAST word. The first model
-/// to name a folder keeps it; replicas of one model may share their
+/// A replica's folder counts when `--conversation-cache-dir` has a non-empty
+/// value AND [`disk_tier`] holds (`serve/server.py::check_models`). The first
+/// model to name a folder keeps it; replicas of one model may share their
 /// folder. The first model to clash answers `Err` with the Python's exact
-/// text (P541, the `ModelError` of P542).
+/// text (the `ModelError` raised by `serve/server.py::check_models`).
 ///
 /// # Errors
 ///
@@ -52,10 +62,7 @@ pub fn check_conversation_folders(models: &[ModelLaunches]) -> Result<(), String
             else {
                 continue;
             };
-            let disk_mib = argv::flag_value(replica, "--conversation-cache-disk-mib")
-                .filter(|value| !value.is_empty())
-                .unwrap_or("0");
-            if disk_mib == "0" {
+            if !disk_tier(replica) {
                 continue;
             }
             match folders.entry(folder) {
@@ -107,10 +114,7 @@ pub fn check_conversation_folders(models: &[ModelLaunches]) -> Result<(), String
 /// naming the folder and the io error when the missing folder cannot be
 /// inspected or created.
 pub fn ensure_conversation_dir(words: &[String]) -> Result<(), String> {
-    let disk_mib = argv::flag_value(words, "--conversation-cache-disk-mib")
-        .filter(|value| !value.is_empty())
-        .unwrap_or("0");
-    if disk_mib == "0" {
+    if !disk_tier(words) {
         return Ok(());
     }
     let Some(folder) = argv::flag_value(words, "--conversation-cache-dir").filter(|dir| !dir.is_empty()) else {
@@ -324,8 +328,10 @@ fn canonical_folder(path: &Path) -> PathBuf {
 ///
 /// [`live_folder_holder`] with "/proc" as the proc root, for the launch's
 /// final argv: Ok(()) when `words` names no non-empty
-/// `--conversation-cache-dir` (no disk-budget rule: any folder named), and
-/// when no live process holds that folder or a parent or a child of it.
+/// `--conversation-cache-dir`, when [`disk_tier`] does not hold (the rule of
+/// `serve/server.py::check_models`: without a disk tier the engine never
+/// writes the folder), and when no live process holds that folder or a parent
+/// or a child of it.
 ///
 /// Two Flowtilla starts racing each other are not covered; processes the
 /// user cannot read are not seen; this never creates, removes or writes a
@@ -338,6 +344,9 @@ fn canonical_folder(path: &Path) -> PathBuf {
 /// already holds it.
 #[cfg(target_os = "linux")]
 pub fn refuse_live_folder(words: &[String]) -> Result<(), String> {
+    if !disk_tier(words) {
+        return Ok(());
+    }
     let Some(folder) = argv::flag_value(words, "--conversation-cache-dir").filter(|dir| !dir.is_empty()) else {
         return Ok(());
     };

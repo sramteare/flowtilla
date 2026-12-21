@@ -50,6 +50,20 @@ rust = [
   "crates/flowtilla-models/src/bpe.rs",
 ]
 
+[goldens.cache_clear_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-engine/tests/data/cache_clear/answers.json"]
+args = []
+family = "engine"
+python = [
+  "serve/engine/process_control.py::ProcessEngine.clear_cache",
+  "serve/engine/process_run.py::EngineRun.read_output",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/wire.rs",
+  "crates/flowtilla-engine/src/basalt/backend/reader.rs",
+]
+
 [goldens.chat_defaults_fixtures]
 ref = "v0.7.1-70"
 outputs = [
@@ -796,6 +810,49 @@ rust = [
   "crates/flowtilla-models/src/parse.rs",
 ]
 
+[goldens.museglimmer_forced_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/museglimmer/forced_after_thinking.json",
+]
+args = []
+family = "render"
+python = [
+  "serve/service.py::Service.run",
+  "serve/service_think.py::ServiceThink._continuation",
+  "serve/models/museglimmer.py::GlimmerParser",
+  "serve/models/museglimmer.py::MuseGlimmer.forced_opening",
+  "serve/tool_calls.py::forced_call",
+]
+rust = [
+  "crates/flowtilla-engine/src/shaping/close.rs",
+  "crates/flowtilla-engine/src/shaping/shaper_token.rs",
+  "crates/flowtilla-families/src/museglimmer/engines/basalt.rs",
+  "crates/flowtilla-families/src/museglimmer/dialect.rs",
+]
+
+[goldens.mv1a_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-api/tests/data/mv1a/images_corpus.jsonl"]
+args = []
+family = "api"
+python = [
+  "serve/api/responses.py::ResponsesError",
+  "serve/api/responses.py::_content",
+  "serve/api/responses.py::input_messages",
+  "serve/frontend.py::_image_source",
+  "serve/frontend.py::_parts_of",
+  "serve/frontend.py::_text_of",
+  "serve/frontend.py::_video_item",
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::openai_to_messages",
+]
+rust = [
+  "crates/flowtilla-api/src/anthropic/request.rs",
+  "crates/flowtilla-api/src/openai/request.rs",
+  "crates/flowtilla-api/src/responses/request.rs",
+]
+
 [goldens.none_effort_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-engine/tests/data/none_effort/thinking_on.json"]
@@ -1176,6 +1233,17 @@ python = [
   "serve/tool_calls.py::parse_tool_call",
 ]
 rust = ["crates/flowtilla-models/src/parse.rs"]
+
+[goldens.vision_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-models/tests/data/vision/goldens.json"]
+args = []
+family = "models"
+python = [
+  "serve/engine/vision.py::Vision._converted",
+  "serve/engine/vision.py::Vision.normalize",
+]
+rust = ["crates/flowtilla-models/src/vision/normalize.rs"]
 
 [goldens.watched_cards_fixtures]
 ref = "v0.7.1-70"

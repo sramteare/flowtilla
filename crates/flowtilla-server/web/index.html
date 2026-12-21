@@ -5,6 +5,9 @@
 <meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Flowtilla</title>
+<script>/* a trailing slash on a view's path (/api-monitor/, /timeline/) would make every relative URL below resolve under it: drop it first */ (function () { var p = location.pathname, q = p.replace(/\/+$/, ""); if (q && q !== p && /^\/(api-monitor|timeline)$/.test(q)) history.replaceState(null, "", q + location.search + location.hash); })();</script>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23090B0D'/%3E%3Cpath d='M11 8h11v4h-6.5v3.5H21v4h-5.5V25H11z' fill='%23FF7A3D'/%3E%3C/svg%3E">
+<script>(function () { var K = "flowtilla.theme", d = document.documentElement, m = matchMedia("(prefers-color-scheme: light)"); function pref() { var p = null; try { p = localStorage.getItem(K); } catch (_) {} return p === "light" || p === "dark" ? p : "system"; } function apply() { var p = pref(); d.dataset.theme = p === "system" ? (m.matches ? "light" : "dark") : p; } apply(); if (m.addEventListener) m.addEventListener("change", apply); else if (m.addListener) m.addListener(apply); window.BTTheme = { pref: pref, set: function (p) { try { if (p === "system") localStorage.removeItem(K); else localStorage.setItem(K, p); } catch (_) {} apply(); } }; })();</script>
 <link rel="preload" href="fonts/geist-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/geist-mono-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="web/app.css">
@@ -27,8 +30,10 @@
 <script defer src="web/chat.js"></script>
 <script defer src="web/console-kit.js"></script>
 <script defer src="web/console-panes.js"></script>
+<script defer src="web/overview.js"></script>
 <script defer src="web/app.js"></script>
 <script defer src="web/monitor.js"></script>
+<script defer src="web/timeline.js"></script>
 <script defer src="web/shell.js"></script>
 </head>
 <body>
@@ -39,6 +44,7 @@
 
 <main id="view-console" tabindex="-1" aria-label="Console" data-i18n-aria-label="topbar.console">
   <!-- decode, prefill and where the experts are; with no model, the screen saver -->
+  <div class="ov-head" id="ov-head"></div>
   <section class="hero" aria-label="Speed and where the experts live" data-i18n-aria-label="static.main.heroAriaLabel">
     <div class="col dec">
       <div class="k" id="dec-k" data-i18n="static.main.decode">Decode</div>
@@ -59,6 +65,11 @@
   </section>
 
   <!-- everything else: the panel under the hero takes the height the hero leaves; tables and the log scroll inside it -->
+  <section class="ov" aria-label="Models">
+    <div class="ov-table" id="ov-table"></div>
+    <div class="ov-lines" id="ov-lines"></div>
+    <div class="ov-slots" id="ov-slots"></div>
+  </section>
   <section class="panel" aria-label="Details" data-i18n-aria-label="static.main.details">
     <nav class="tabs" aria-label="Details" data-i18n-aria-label="static.main.details">
       <div id="tabs" role="tablist"></div>
@@ -71,7 +82,6 @@
     <div class="body">
       <section class="pane" id="p-req" role="tabpanel" hidden></section>
       <section class="pane" id="p-stats" role="tabpanel" hidden></section>
-      <section class="pane" id="p-slots" role="tabpanel" hidden></section>
       <section class="pane" id="p-hw" role="tabpanel" hidden></section>
       <section class="pane logs" id="p-logs" role="tabpanel" hidden>
         <div class="lstat" id="log-status" data-i18n="static.main.connecting">Connecting</div>
@@ -115,6 +125,15 @@
   </div>
 </main>
 
+<main id="view-timeline" tabindex="-1" aria-label="Timeline" data-i18n-aria-label="tl.title" hidden>
+  <section class="tl">
+    <div class="tl-filters" id="tl-filters"></div>
+    <div class="tl-lanes" id="tl-lanes"></div>
+    <p class="tl-note" id="tl-note"></p>
+    <div class="tl-list" id="tl-list"></div>
+  </section>
+</main>
+
 <!-- always on screen: the newest log line (opens Logs) and the session totals -->
 <footer class="tail" id="foot-console">
   <button type="button" class="ticker" id="ticker" title="Open the logs (L)" data-i18n-title="static.main.openLogsTitle"><span id="ticker-t"></span></button>
@@ -124,6 +143,10 @@
 <footer class="tail" id="foot-requests" hidden>
   <span class="grow" id="foot" data-i18n="static.monitor.connecting">Connecting</span>
   <span class="tot mon-keys"><b>j</b> <b>k</b> <span data-i18n="static.monitor.move">move</span> · <b>1</b>–<b>4</b> <span data-i18n="static.monitor.tabs">tabs</span> · <b>c</b> <span data-i18n="static.monitor.copyHint">copy</span></span>
+</footer>
+
+<footer class="tail" id="foot-timeline" hidden>
+  <span class="grow" data-i18n="tl.footer">Swap events from the router's events files</span>
 </footer>
 
 </body>

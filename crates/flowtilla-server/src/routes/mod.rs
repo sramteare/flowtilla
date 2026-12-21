@@ -34,6 +34,7 @@ mod chat;
 mod control;
 pub mod drain;
 mod error_map;
+pub mod events;
 mod gates;
 mod live;
 pub mod logs;
@@ -53,7 +54,7 @@ pub mod web;
 /// What the routes need beyond the router handle: the configured models and
 /// their never-reused ids (assigned with the `Core` by the start-up wiring),
 /// the key, the origin policy and the body bound of every router answer.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools)] // tools/lint-allows.toml: separate switches (card_share, co_resident, gbnf_grammar, monitor, placed_holds)
 #[derive(Clone)]
 pub struct ServerConfig {
     /// The configured models: each alias with the `ModelId` the `Core` gave it.
@@ -62,6 +63,8 @@ pub struct ServerConfig {
     pub models: Vec<(ModelId, String)>,
     /// The API key; empty means no auth (Python `shared.api_key`).
     pub api_key: String,
+    /// The swap-events directory (`FLOWTILLA_EVENTS_DIR`) `GET /api/events` reads; `None`: the route answers enabled false.
+    pub events_dir: Option<std::path::PathBuf>,
     /// The `--card-share` option (docs/card-share-design.md).
     pub card_share: bool,
     /// The `--placed-holds` option (P6.10 slice 1)
@@ -198,6 +201,11 @@ pub struct ServerConfig {
     /// request's [`flowtilla_engine::generate::AnswerNow`] flag. One per
     /// server, shared by every route through the `Arc`.
     pub live_requests: Arc<live::LiveRegistry>,
+    /// The request monitor switch (`--no-monitor`, config file `monitor`,
+    /// default true): the monitor rings are created with
+    /// `MonitorConfig { enabled }`. Off, the rings record nothing and stay
+    /// empty. Python has no such switch (USER, 2026-12-10: on by default).
+    pub monitor: bool,
 }
 
 /// The state of the routes the start-up wires (TM10b-2b-1). 2b-2 added `totals`;
@@ -233,6 +241,7 @@ impl Default for ServerConfig {
         Self {
             models: Vec::new(),
             api_key: String::new(),
+            events_dir: None,
             card_share: false,
             placed_holds: false,
             co_resident: false,
@@ -260,6 +269,7 @@ impl Default for ServerConfig {
             stop_drain: Duration::from_secs(300),
             drain: Arc::new(drain::DrainState::default()),
             live_requests: Arc::new(live::LiveRegistry::new()),
+            monitor: true,
         }
     }
 }
@@ -460,6 +470,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
 
     let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone(), live_drain);
     let mut app = app.merge(ui_state::router(ui_state_routes).with_state(()));
+    app = app.merge(events::router(shared.clone()).with_state(()));
     // TM10b-2b-1: merged before the fallback and under the edge layer.
     if let Some(state) = live_logs {
         app = app.merge(logs::router(state).with_state(()));

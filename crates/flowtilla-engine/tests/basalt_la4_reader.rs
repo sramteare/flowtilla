@@ -11,7 +11,9 @@
 //! `batch` is `len(slot_q)`: 0 runs the engine solo, so the progress stamp
 //! (process.py:558-559) and the slot routing (process.py:560) are off.
 
+use flowtilla_engine::basalt::backend::lines::RoutedLine;
 use flowtilla_engine::basalt::backend::reader::{logged_unparsed, route, Dest, ReaderState, Routed};
+use flowtilla_engine::basalt::wire;
 
 struct Row {
     line: &'static str,
@@ -103,6 +105,12 @@ fn rows_facts() -> Vec<Row> {
             batch: 0,
             want: routed(Dest::Trace, false, false),
             cite: "process.py:542-545",
+        },
+        Row {
+            line: "CACHE conversations=1 ram_mib=2 disk_conversations=0 disk_mib=0\n",
+            batch: 0,
+            want: routed(Dest::Cache, false, false),
+            cite: "serve/engine/process_run.py::EngineRun.read_output",
         },
         // every `FATAL_PREFIXES` line is fatal, before batch routing
         // (process.py:546-554, 197-198); even batched it gets no progress
@@ -356,6 +364,46 @@ fn route_matches_pump_branch_by_branch() {
         let got = route(row.line, row.batch);
         assert_eq!(got, row.want, "{:?} batch {} ({})", row.line, row.batch, row.cite);
     }
+}
+
+#[tokio::test]
+async fn a_cache_line_while_a_request_flows_leaves_its_lines_untouched() {
+    let (request_tx, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (cache_tx, mut cache_rx) = tokio::sync::mpsc::unbounded_channel();
+    for raw in [
+        "T 5\n",
+        "CACHE conversations=1 ram_mib=2 disk_conversations=0 disk_mib=0\n",
+        "DONE 1 1 1.0 1.0 stop\n",
+    ] {
+        let routed = route(raw, 0);
+        let dest = routed.dest;
+        let line = RoutedLine {
+            text: wire::unframe(raw).to_string(),
+            dest: dest.clone(),
+        };
+        if dest == Dest::Cache {
+            assert!(cache_tx.send(line).is_ok());
+        } else if dest == Dest::Ctl {
+            assert!(request_tx.send(line).is_ok());
+        } else {
+            panic!("unexpected destination {dest:?}");
+        }
+    }
+    drop(request_tx);
+    drop(cache_tx);
+    let mut request_lines = Vec::new();
+    while let Some(line) = request_rx.recv().await {
+        request_lines.push(line.text);
+    }
+    let mut cache_lines = Vec::new();
+    while let Some(line) = cache_rx.recv().await {
+        cache_lines.push(line.text);
+    }
+    assert_eq!(request_lines, ["T 5", "DONE 1 1 1.0 1.0 stop"]);
+    assert_eq!(
+        cache_lines,
+        ["CACHE conversations=1 ram_mib=2 disk_conversations=0 disk_mib=0"]
+    );
 }
 
 #[test]

@@ -52,6 +52,12 @@ fn parse_cli(words: &[&str]) -> cli::Cli {
     }
 }
 
+#[test]
+fn no_grow_evict_never_reaches_the_engine() {
+    let parsed = parse_cli(&["--no-grow-evict"]);
+    assert!(parsed.engine_words.is_empty(), "{:?}", parsed.engine_words);
+}
+
 fn merged(file: &schema::ConfigFile, parsed: &cli::Cli) -> cli::ModelSettings {
     let mut v = match cli::model_settings(file, parsed) {
         Ok(v) => v,
@@ -89,6 +95,7 @@ fn engine_flags() -> Vec<(&'static str, usize)> {
         ("--pool-workers", 1),
         ("--vram-reserve-mib", 1),
         ("--conversation-cache-disk-mib", 1),
+        ("--conversation-cache-disk-queue-mib", 1),
         ("--x", 1),
     ]
 }
@@ -191,6 +198,7 @@ fn test_every_model_option_by_both_paths() {
             vec!["--fit-max-tokens"],
         ),
         ("grammar", vec!["--grammar"], json!(true), vec!["--grammar"]),
+        ("grow-evict", vec!["--grow-evict"], json!(true), vec!["--grow-evict"]),
         (
             "reasoning-effort",
             vec!["--reasoning-effort", "max"],

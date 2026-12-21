@@ -61,6 +61,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
     reject_card_share_without_co_resident(settings)?;
     reject_bad_replace_grace(settings)?;
     reject_bad_replace_drain_wait(settings)?;
+    reject_bad_grow_evict(settings)?;
     reject_bad_swap_policy(settings)?;
     let max_payload = max_payload_bytes(settings)?;
     let raw_key = key_from_cli(cli)?;
@@ -71,6 +72,11 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
     let host_names = host_names_of(settings, &allowed_hosts);
     Ok(ServerConfig {
         api_key,
+        events_dir: std::env::var("FLOWTILLA_EVENTS_DIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from),
         cors_origins,
         session_headers,
         allowed_hosts,
@@ -80,6 +86,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
         card_share: settings.args.card_share,
         placed_holds: settings.args.placed_holds,
         stop_drain: std::time::Duration::from_secs(settings.args.stop_drain_s),
+        monitor: !settings.args.no_monitor,
         ..ServerConfig::default()
     })
 }
@@ -141,6 +148,9 @@ pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config 
         replace_drain: settings.args.replace_drain,
         placed_holds: settings.args.placed_holds,
         replace_drain_wait: replace_drain_wait_of(settings.args.replace_drain_wait_s),
+        grow_evict_idle: settings.args.grow_evict_idle,
+        grow_evict_idle_for: grow_evict_idle_for_of(settings.args.grow_evict_idle_s),
+        grow_evict_cooldown: grow_evict_cooldown_of(settings.args.grow_evict_cooldown_s),
         swap_fewest_tokens: swap_fewest_tokens_of(settings.args.swap_policy.as_deref()),
         swap_fairness: swap_fairness_of(settings.args.swap_fairness.as_deref()),
         ..flowtilla_router::api::Config::default()
@@ -194,6 +204,26 @@ fn replace_drain_wait_of(seconds: Option<f64>) -> std::time::Duration {
         return std::time::Duration::from_secs(300);
     };
     std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::from_secs(300))
+}
+
+/// The idle seconds a `--grow-evict-idle-s` word gives the router's bound:
+/// unset is the default 120 s; an invalid value maps to that default rather
+/// than panicking (start-up refusal happens in [`reject_bad_grow_evict`]).
+fn grow_evict_idle_for_of(seconds: Option<f64>) -> std::time::Duration {
+    let Some(seconds) = seconds else {
+        return std::time::Duration::from_secs(120);
+    };
+    std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::from_secs(120))
+}
+
+/// The cooldown seconds a `--grow-evict-cooldown-s` word gives the router's
+/// bound: unset is the default 600 s; an invalid value maps to that default
+/// rather than panicking (start-up refusal happens in [`reject_bad_grow_evict`]).
+fn grow_evict_cooldown_of(seconds: Option<f64>) -> std::time::Duration {
+    let Some(seconds) = seconds else {
+        return std::time::Duration::from_secs(600);
+    };
+    std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::from_secs(600))
 }
 
 /// The grace seconds a `--replace-grace` word gives the router's bound: `None`
@@ -482,6 +512,30 @@ fn reject_bad_replace_drain_wait(settings: &ModelSettings) -> Result<(), String>
         if std::time::Duration::try_from_secs_f64(seconds).is_err() || seconds >= 900.0 {
             return Err("--replace-drain-wait-s must be a number of seconds, 0 or more and under 900".to_owned());
         }
+    }
+    Ok(())
+}
+
+/// The grow-eviction options are refused when their bounds are outside the
+/// router's safe range, or when the idle switch lacks its required
+/// co-residency, replacement drain and positive replacement grace.
+fn reject_bad_grow_evict(settings: &ModelSettings) -> Result<(), String> {
+    if let Some(seconds) = settings.args.grow_evict_idle_s {
+        if !seconds.is_finite() || seconds <= 0.0 || seconds >= 3600.0 {
+            return Err("--grow-evict-idle-s must be a number of seconds, above 0 and under 3600".to_owned());
+        }
+    }
+    if let Some(seconds) = settings.args.grow_evict_cooldown_s {
+        if !seconds.is_finite() || seconds < 0.0 || seconds >= 3600.0 {
+            return Err("--grow-evict-cooldown-s must be a number of seconds, 0 or more and under 3600".to_owned());
+        }
+    }
+    if settings.args.grow_evict_idle
+        && (!settings.args.replace_drain
+            || !settings.args.replace_grace.is_some_and(|seconds| seconds > 0.0)
+            || !settings.args.co_resident)
+    {
+        return Err("--grow-evict-idle needs --replace-drain, --replace-grace above 0 and --co-resident".to_owned());
     }
     Ok(())
 }
@@ -1356,6 +1410,37 @@ mod tests {
         })
     }
 
+    // The request monitor is on by default; `--no-monitor` and the config
+    // file's `"server": {"monitor": false}` both turn it off, and
+    // `--no-monitor` wins over a file that leaves it on.
+    #[test]
+    fn monitor_is_on_by_default_and_no_monitor_turns_it_off() {
+        assert!(
+            start(&[]).expect("no word parses").monitor,
+            "the monitor is on by default"
+        );
+        assert!(
+            !start(&["--no-monitor"]).expect("the flag parses").monitor,
+            "--no-monitor turns the monitor off"
+        );
+        let off = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"monitor": false}
+        });
+        let (cli, settings) = file_settings(&[], &off, "lc5-monitor_file_false.json");
+        let cfg = server_config(&cli, &settings).expect("the file makes a server config");
+        assert!(!cfg.monitor, "\"server\": {{\"monitor\": false}} turns the monitor off");
+        let on = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"monitor": true}
+        });
+        let (cli, settings) = file_settings(&["--no-monitor"], &on, "lc5-monitor_cli_wins.json");
+        let cfg = server_config(&cli, &settings).expect("the merged settings make a server config");
+        assert!(!cfg.monitor, "--no-monitor wins over \"server\": {{\"monitor\": true}}");
+    }
+
     // Python `serve/server.py:606 @ basalt 0db0a4faa`: the server's settings
     // are `a = settings[0][0]`, the first model's merged settings - config
     // file plus command line - so a `"server": {"co-resident": true}` in the
@@ -1971,6 +2056,84 @@ mod tests {
             .expect_err("a non-number refuses at parse");
         assert!(err.contains("--replace-drain-wait-s"), "{err}");
         assert!(err.contains("invalid float value"), "{err}");
+    }
+
+    #[test]
+    fn grow_evict_defaults() {
+        let router = router_from_words(&[]);
+        assert!(!router.grow_evict_idle);
+        assert_eq!(router.grow_evict_idle_for, std::time::Duration::from_secs(120));
+        assert_eq!(router.grow_evict_cooldown, std::time::Duration::from_secs(600));
+    }
+
+    #[test]
+    fn grow_evict_cli_reaches_router_config() {
+        let router = router_from_words(&[
+            "--co-resident",
+            "--replace-grace",
+            "60",
+            "--replace-drain",
+            "--grow-evict-idle",
+            "--grow-evict-idle-s",
+            "600",
+            "--grow-evict-cooldown-s",
+            "30",
+        ]);
+        assert!(router.grow_evict_idle);
+        assert_eq!(router.grow_evict_idle_for, std::time::Duration::from_secs(600));
+        assert_eq!(router.grow_evict_cooldown, std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn grow_evict_server_section_reaches_router_config() {
+        let given = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {
+                "co-resident": true,
+                "replace-grace": 60,
+                "replace-drain": true,
+                "grow-evict-idle": true,
+                "grow-evict-idle-s": 600
+            }
+        });
+        let (_cli, settings) = file_settings(&[], &given, "grow-evict-server-section.json");
+        let router = router_config(&settings);
+        assert!(router.grow_evict_idle);
+        assert_eq!(router.grow_evict_idle_for, std::time::Duration::from_secs(600));
+        assert_eq!(router.grow_evict_cooldown, std::time::Duration::from_secs(600));
+    }
+
+    #[test]
+    fn grow_evict_bad_values_are_refused() {
+        let needs = "--grow-evict-idle needs --replace-drain, --replace-grace above 0 and --co-resident";
+        assert_eq!(
+            refused(&["--grow-evict-idle", "--replace-grace", "60", "--co-resident"]),
+            needs
+        );
+        assert_eq!(
+            refused(&[
+                "--grow-evict-idle",
+                "--replace-drain",
+                "--replace-grace",
+                "0",
+                "--co-resident",
+            ]),
+            needs
+        );
+        assert_eq!(
+            refused(&["--grow-evict-idle", "--replace-drain", "--replace-grace", "60"]),
+            needs
+        );
+
+        let idle = "--grow-evict-idle-s must be a number of seconds, above 0 and under 3600";
+        for value in ["0", "-1", "3600", "nan", "inf"] {
+            assert_eq!(refused(&["--grow-evict-idle-s", value]), idle);
+        }
+        let cooldown = "--grow-evict-cooldown-s must be a number of seconds, 0 or more and under 3600";
+        for value in ["-1", "3600", "nan"] {
+            assert_eq!(refused(&["--grow-evict-cooldown-s", value]), cooldown);
+        }
     }
 
     #[test]

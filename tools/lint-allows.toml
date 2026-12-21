@@ -27,11 +27,6 @@ lints = ["clippy::struct_excessive_bools"]
 reason = "ServerArgs' four bools are four separate switches (co_resident, card_share, replace_drain, mock_engine); they do not form states"
 
 [[allow]]
-path = "crates/flowtilla-server/src/routes/mod.rs"
-lints = ["clippy::struct_excessive_bools"]
-reason = "ServerConfig's bools are separate server options (card_share, co_resident, placed_holds and the others); they do not form states"
-
-[[allow]]
 path = "crates/flowtilla-config/src/sampling.rs"
 lints = ["clippy::cast_precision_loss"]
 reason = "a seed beyond 2^53 loses its last digits as a float, as Python's `float(v)` does"
@@ -105,6 +100,11 @@ reason = "the file's `#[cfg(test)] mod tests`: tests may unwrap and expect"
 path = "crates/flowtilla-engine/src/basalt/backend/session_run_media.rs"
 lints = ["clippy::too_many_arguments"]
 reason = "media_pipeline takes the parked request's eight distinct inputs: the request, its media, the shared cache, the session job channel, the resolved sidecar, the render model, and the two context figures"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/backend/session_run_side.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "side drains five independent queues beside the conversation, info and generation inputs"
 
 [[allow]]
 path = "crates/flowtilla-engine/src/basalt/backend/ready.rs"
@@ -272,12 +272,22 @@ reason = "Facts: vision, video, autoload and fit_max_tokens are four separate en
 [[allow]]
 path = "crates/flowtilla-server/src/routes/turn.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
-reason = "the crate's unit tests live in this file's `#[cfg(test)] mod tests`: tests may unwrap and expect, and one reply table is long"
+reason = "only the file's `#[cfg(test)] mod tests` / `writer_tests` modules carry these: tests may unwrap and expect, and the scripted reply tables are long; production `generate` was factored into `await_grant` so it needs no too_many_lines allow"
 
 [[allow]]
 path = "crates/flowtilla-server/src/routes/turn.rs"
 lints = ["clippy::too_many_arguments"]
-reason = "start_generation is the one engine call under the lease both generation shapes drive; its eight inputs are the join, the grant, the engine request, the answer's format, the arrival instant and the live handle"
+reason = "three distinct many-input functions: `start_generation` (shared, turn, replica, model, engine request, format, arrival instant, live handle, monitor finisher), `grant_and_start` (shared, ask, format, reply waiter, arrival instant, live handle, answer-now flag, monitor finisher) and `grant_stream` (shared, ask, format, frames, beat, first-word sender, arrival instant, monitor finisher)"
+
+[[allow]]
+path = "crates/flowtilla-server/tests/monitor_recording_bin.rs"
+lints = ["dead_code"]
+reason = "the shared proc_guard support module is included whole; this binary uses only part of it"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/mod.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "ServerConfig: card_share, co_resident, gbnf_grammar, monitor and placed_holds are separate switches; they do not form states"
 
 [[allow]]
 path = "crates/flowtilla-server/src/routes/live.rs"
@@ -607,6 +617,11 @@ reason = "the shared shaper_dialect helper module is loaded whole and only its m
 path = "crates/flowtilla-server/tests/basalt_ds41_chat_binary.rs"
 lints = ["dead_code", "clippy::too_many_lines"]
 reason = "the rig copies basalt_qwen_chat_binary.rs's helpers whole (proc_guard::descendants belongs to the qwen rig's ended()), and the witness is one done-when test"
+
+[[allow]]
+path = "crates/flowtilla-server/tests/p47_folder_clash.rs"
+lints = ["dead_code", "clippy::unwrap_used", "clippy::expect_used"]
+reason = "P4.7 loads pk2_pack_boot/support.rs whole, allowing its unused rig items and serialization unwraps; the test-specific config and pack writers are local to this file"
 
 # --- MV1b slices 2-3: the vision pipeline's own suppressions ----------------
 

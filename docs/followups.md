@@ -18,6 +18,14 @@ LOW review findings that did not block a commit. Newest first.
 - LOW (P6.10 review): No test covers `max-s` together with a pid (the provisional booking does get `until`, since
   `booking::book` inserts the hold at once).
 
+## Glimmer forced call after thinking: deliberate Python divergence (2026-12-21, T4.5)
+
+- With thinking on and a forced choice, Python's `serve/service_think.py::ServiceThink._continuation` writes the opening inside the reply message the model opened (for example ` to=user<|message|>`); the call comes back as content and the finish is `stop`.
+- Rust instead uses `DialectTexts::call_closes_message`, for Muse Glimmer only: a forced opening written in content first writes `reasoning_close`, ending that reply message before the call's own message opens.
+- **Report upstream to Basalt**: reproduce with Python's `serve/service.py::Service.run` and `serve/engine/mock.py::MockEngine`, the Glimmer pack's tokenizer, and the `serve/models/museglimmer.py::MuseGlimmer` dialect, thinking on. Use `serve/tool_calls.py::forced_call` to make
+  `force = forced_call({"type": "function", "function": {"name": "get_weather"}}, tools, dialect.forced_opening)[1]`,
+  and script the reply ` to=self<|message|>Need get_weather.<|eom|><|start|>assistant to=user<|message|>Paris is sunny.<|eot|>`; Python's events show the opening as content.
+
 ## Divergences from Python: graceful-stop drain (2026-12-21)
 
 - The graceful-stop drain goes beyond basalt v0.10.0: on the first SIGTERM/SIGINT the server enters a `Settling` phase, stops admitting turn requests and waits up to `--stop-drain-s` seconds (default 300) for admitted ones to finish before the router stop. Python (`serve/server.py::main`) runs `serve/router.py::Router.stop` at once on the first signal, which cuts running replies. The bound is new (no Python option); a second signal during `Settling` skips the wait. While draining, `/health` reports `"draining": true` (with `draining_active`).
@@ -593,7 +601,10 @@ Test dependencies
 - A process run under a wrapper whose argv carries the flag as separate words (env, timeout, a launcher) is an
   ancestor, not a descendant, and is refused as a holder: document or skip ancestors.
 - An orphaned grandchild of a previous engine (reparented to init) still counts as a holder while it lives.
-- `--conversation-cache-disk-mib 0` still refuses on a shared folder although the engine does not use it then.
+- `--conversation-cache-disk-mib 0` still refuses on a shared folder although the engine does not use it then. —
+  DONE P4.7: `folders::refuse_live_folder` and `folders::check_conversation_folders` share `folders::disk_tier`
+  (the rule of `serve/server.py::check_models`), and `state.rs::Bounds::production` uses it for the QUIT rung;
+  `a_folder_without_a_disk_tier_is_never_refused` and `a_held_folder_with_a_zero_budget_is_not_refused` pin it.
 - /proc/<pid>/cwd of a process in another mount namespace names a path in that namespace.
 - The scan and the start race: a holder found by the scan may have exited before the refusal reaches the client (the message names a dead pid), and a holder may start right after a clean scan (TOCTOU; ds-pk1b #3).
 - LE1b race (ds-le1b-race2 N1): fake_ext logs a stdin line after its readline returns and the BDONE release just before the write, both under one lock; the event order is that lock order, the receipt order only up to the reader thread taking the lock. The test does not depend on it (it releases only after PFREE 1 is logged).

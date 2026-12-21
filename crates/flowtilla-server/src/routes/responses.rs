@@ -39,8 +39,9 @@ use super::error_map::{self, Body, Code, Frame as FrameKind, Phase, Route, Shape
 use super::gates::api_gates;
 use super::pyjson::{decode_error, strip_utf8_bom, value_error};
 use super::turn::{
-    chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, AnswerWriter, Ask, Cause, End,
-    Error, Format, Meta, RefusalCause, StartError, HTTP_BODY_S, KEEPALIVE_S, KEEP_ALIVE,
+    chat_body_bytes, collect_response, generate, header_pairs, monitor_begin, monitor_error_response, py_str,
+    sse_response, AnswerWriter, Ask, Cause, End, Error, Format, Meta, RefusalCause, StartError, HTTP_BODY_S,
+    KEEPALIVE_S, KEEP_ALIVE,
 };
 use super::{await_generation_name, shown_model, Shared};
 
@@ -157,6 +158,10 @@ async fn answer_turn(
         },
         None | Some(Value::Null) => return json_response(StatusCode::NOT_FOUND, &unknown_model_body(None)),
     };
+    // The monitor begins right after the model resolves, before the
+    // translation validates the body, so a validation 400 is recorded.
+    let monitor_req = Arc::new(Value::Object(fields.clone()));
+    let monitor = monitor_begin(shared, model, "/v1/responses", Some(&monitor_req));
     // The hosted tool types of `include` are left out of the generation
     // (`ask.hosted_skipped`): Python warns about each on stdout
     // (`serve/handler.py` 1246-1252 `_responses_prepare`), which has no
@@ -170,7 +175,9 @@ async fn answer_turn(
         Ok(ask) => ask,
         // Every refusal is the 400 the translation carries (`ResponsesError`
         // is raised at 400 by construction); its body is Python's 4-key body.
-        Err(e) => return json_response(StatusCode::BAD_REQUEST, &e.body()),
+        Err(e) => {
+            return monitor_error_response(monitor, json_response(StatusCode::BAD_REQUEST, &e.body())).await;
+        }
     };
     // The per-request pin (`x-session-conversations: 1`, `serve/handler.py` 1157):
     // the engine's slot core keeps the session on one slot when it is set.
@@ -198,6 +205,8 @@ async fn answer_turn(
         session: session.as_deref().map(session_digest),
         client_id: super::live::client_request_id(&headers),
         session_text: session,
+        monitor_req: Some(monitor_req),
+        monitor,
     };
     if streamed {
         sse_response(shared.clone(), ask, format).await

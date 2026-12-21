@@ -316,6 +316,17 @@ impl Setup {
         }
     }
 
+    /// Keep `model` out of grow-evict (P6.7 extension, no Python counterpart):
+    /// it never grows by evicting idle residents and is never evicted for
+    /// another's grow. Call before [`Setup::spawn`].
+    pub fn grow_evict_off(&mut self, model: ModelId) {
+        if let Some(staged) = self.core.staged.get_mut(&model) {
+            staged.entry.grow_evict = false;
+        } else if let Some(entry) = self.core.models.get_mut(&model) {
+            entry.grow_evict = false;
+        }
+    }
+
     /// The model's accounted requests so far (TM10b-2a): the `requests` its
     /// totals file restored (basalt @ 0db0a4faa serve/service.py 310-311), the
     /// seed of [`Model::requests_done`](crate::core::state::Model::requests_done),
