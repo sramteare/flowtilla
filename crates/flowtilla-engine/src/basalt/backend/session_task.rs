@@ -553,7 +553,7 @@ impl SessionHandle {
 
     /// # Errors
     /// [`EngineError::Died`] with [`NOT_SENT`]: the task ended with its engine process.
-    pub fn side(&self, kind: SideKind, line: String) -> Result<oneshot::Receiver<SideOutcome>, EngineError> {
+    pub(super) fn side(&self, kind: SideKind, line: String) -> Result<oneshot::Receiver<SideOutcome>, EngineError> {
         let (reply, answered) = oneshot::channel();
         self.tx
             .send(SessionJob::Side(SideCommand { kind, line, reply }))

@@ -5,6 +5,12 @@ use super::session_task::{SideCommand, SideKind, SideOutcome};
 
 impl Task {
     pub(super) async fn side_job(&mut self, command: SideCommand) {
+        if self.ctl_closed || self.retired {
+            let _ = command
+                .reply
+                .send(SideOutcome::Dead("the engine is not running".to_string()));
+            return;
+        }
         let SideCommand { kind, line, reply } = command;
         match kind {
             SideKind::Cache => {

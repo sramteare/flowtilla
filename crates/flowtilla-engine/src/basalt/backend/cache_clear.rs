@@ -184,10 +184,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cache_clear_timeout_keeps_running_and_drops_a_late_answer() {
+    async fn cache_clear_timeout_keeps_running() {
         let mut harness = harness(true);
         let first = spawn_clear(&harness.backend, Duration::from_millis(20));
-        let first_command = next_side(&mut harness.jobs).await;
+        let _first_command = next_side(&mut harness.jobs).await;
         let result = finish(first).await;
         let error = match result {
             Err(error) => error,
@@ -198,9 +198,6 @@ mod tests {
         };
         assert_eq!(*op, TIMEOUT_TEXT);
         assert!(error.to_string().contains(TIMEOUT_TEXT));
-        let _ = first_command
-            .reply
-            .send(SideOutcome::Cache("CACHE conversations=99".to_string()));
         assert!(matches!(harness.backend.state(), RunState::Running { .. }));
         let result = answered(&mut harness, "CACHE conversations=4").await;
         assert_eq!(result, Ok(figures(4)));
@@ -240,6 +237,19 @@ mod tests {
             })
         );
         assert!(matches!(harness.jobs.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    }
+
+    #[tokio::test]
+    async fn cache_clear_reports_not_sent_when_the_session_job_receiver_is_gone() {
+        let harness = harness(true);
+        drop(harness.jobs);
+        let result = harness.backend.clear_cache_engine(Duration::from_secs(1)).await;
+        assert_eq!(
+            result,
+            Err(EngineError::Died {
+                note: NOT_SENT.to_string(),
+            })
+        );
     }
 
     #[tokio::test]

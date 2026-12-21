@@ -1196,3 +1196,74 @@ async fn a_second_side_replaces_the_pending_sender() {
         other => panic!("the replacement side did not get the next answer: {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn a_retired_engine_refuses_a_side_job_without_writing() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (written, _pipe) = fake_side_door(&mut task);
+    task.retired = true;
+    let (reply, mut answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", reply)).await;
+    assert!(
+        matches!(written.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+        "a retired engine must not write a side command"
+    );
+    match answered.try_recv() {
+        Ok(SideOutcome::Dead(note)) => assert_eq!(note, "the engine is not running"),
+        other => panic!("the retired engine's side refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_side_receiver_does_not_leak_its_answer_to_the_next_job() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (written, _pipe) = fake_side_door(&mut task);
+    let (first_reply, first_answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", first_reply)).await;
+    expect_written(&written, b"CACHE CLEAR\n");
+    drop(first_answered);
+    task.on_event(Event::Cache(cache_line("CACHE conversations=9 hits=7")))
+        .await;
+    assert!(
+        task.side_pending.is_none(),
+        "the timed-out caller's pending sender was not consumed"
+    );
+    let (second_reply, mut second_answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", second_reply)).await;
+    expect_written(&written, b"CACHE CLEAR\n");
+    task.on_event(Event::Cache(cache_line("CACHE conversations=0 hits=0")))
+        .await;
+    match second_answered.try_recv() {
+        Ok(SideOutcome::Cache(line)) => assert_eq!(line, "CACHE conversations=0 hits=0"),
+        other => panic!("the second side received a stale or missing answer: {other:?}"),
+    }
+    assert!(task.side_pending.is_none());
+}
+
+#[tokio::test]
+async fn teardown_answers_pending_and_queued_sides_dead() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (written, _pipe) = fake_side_door(&mut task);
+    let (pending_reply, mut pending_answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", pending_reply)).await;
+    expect_written(&written, b"CACHE CLEAR\n");
+    let (tx, mut jobs) = mpsc::unbounded_channel();
+    let (queued_reply, mut queued_answered) = oneshot::channel();
+    assert!(tx
+        .send(SessionJob::Side(side_command("CACHE CLEAR", queued_reply)))
+        .is_ok());
+    task.abandon(&mut jobs);
+    match pending_answered.try_recv() {
+        Ok(SideOutcome::Dead(note)) => assert_eq!(note, "the engine ended"),
+        other => panic!("the pending side did not answer the teardown: {other:?}"),
+    }
+    match queued_answered.try_recv() {
+        Ok(SideOutcome::Dead(note)) => assert_eq!(note, "the engine ended"),
+        other => panic!("the queued side did not answer the teardown: {other:?}"),
+    }
+    assert!(task.side_pending.is_none());
+    assert!(matches!(written.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+}
