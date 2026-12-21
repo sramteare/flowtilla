@@ -22,6 +22,7 @@
 //! `ends_on_tool_calls` is only right when nothing was dropped
 //! ([`DoneInfo::ends_on_tool_calls`](crate::shaping::DoneInfo)).
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use flowtilla_models::parse::Event;
@@ -40,6 +41,7 @@ mod config;
 mod deltas;
 mod passes;
 mod raw;
+mod trace;
 
 // The kit type `config::request_shape` reads, exported from here so the module
 // graph stays a tree (`config` must not import this module back).
@@ -48,6 +50,7 @@ use config::{request_shape, RequestShape};
 use deltas::CallStream;
 use passes::{end_of_pass, pass_words};
 use raw::RawSink;
+use trace::{empty_reply_trace, remember_push, Delivered, TraceFacts};
 
 /// The shaped variant's state: the Shaper, the opening events held until the
 /// first `push` (or `finish`), the stop flag and the tool-call index table - plus the
@@ -123,6 +126,9 @@ struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapePar
     /// An ended pass's extra events, held for the next Delta (S2236-2237: the driver yields
     /// them before its next request, S2254-2256 even when a stop hit ends the reply).
     held: Vec<Event>,
+    recent: VecDeque<u32>,
+    passes: u32,
+    delivered: Delivered,
 }
 
 /// The request's path: the shaped reply or the raw completion (step 3). Both
@@ -190,6 +196,9 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 running: None,
                 ended: None,
                 held: Vec::new(),
+                recent: VecDeque::with_capacity(64),
+                passes: 1,
+                delivered: Delivered::default(),
             }))),
         }
     }
@@ -241,6 +250,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                     s.shaper.answer_now();
                     s.soft.passed = true;
                 }
+                remember_push(&mut s.recent, id);
                 let step = s.shaper.on_token(id).unwrap_or_else(|_| no_step());
                 // S2258's `seg`, as the Shaper counts it: the stop id never enters
                 // (S2004-2005), so it never enters the next pass's prompt either.
@@ -263,6 +273,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 }
                 let mut delta = Delta::default();
                 s.calls.apply(events, &mut delta);
+                s.delivered.add(&delta);
                 delta
             }
             Some(Inner::Raw(r)) => {
@@ -344,6 +355,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 s.pass_ids.clear();
                 s.stop_asked = false;
                 s.soft = SoftPass::default();
+                s.passes += 1;
                 Some(pass_words(&plan, s.batched, Some(prompt)))
             }
             Next::Done => None,
@@ -441,6 +453,18 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 // the session holds no ids (LE4 brings them) - still closes at length
                 // (S2191-2192 / S2221-2222); one the session DID run ends on its last pass.
                 let continue_gap = matches!(next, Next::Continue { .. }) && s.prompt_ids.is_none();
+                let trace_tok = s.shaper.tok;
+                let mut trace_facts = TraceFacts {
+                    n: s.shaper.n,
+                    thinking_n: s.shaper.thinking_n,
+                    delivered: s.delivered,
+                    passes: s.passes,
+                    closed_early: s.shaper.reply.once.closed_early,
+                    parser_state: format!("{:?}", s.shaper.parser.state()),
+                    parser_buf_chars: s.shaper.parser.buf().chars().count(),
+                    detok_pending: s.shaper.detok.pending(),
+                };
+                let recent = s.recent.iter().copied().collect::<Vec<_>>();
                 let (fin_events, done) = s.shaper.finish();
                 let mut delta = Delta::default();
                 if !s.opening_out {
@@ -450,6 +474,11 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 s.calls.apply(std::mem::take(&mut s.held), &mut delta);
                 s.calls.apply(extras, &mut delta);
                 s.calls.apply(fin_events, &mut delta);
+                s.delivered.add(&delta);
+                trace_facts.delivered = s.delivered;
+                if let Some(trace) = empty_reply_trace(trace_tok, &recent, trace_facts) {
+                    trace.log();
+                }
                 let reason = if continue_gap {
                     // A pass the sink cannot run: Python's no-room close keeps the finish at
                     // length (S2191-2192 / S2221-2222).
