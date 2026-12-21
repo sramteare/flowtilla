@@ -314,23 +314,48 @@ fn a_pack_missing_merges_txt_is_refused_naming_the_model() {
     );
 }
 
-/// A pack of arch `ernie55` is refused naming the model, with the `PackError`'s
-/// text: Python has a dialect for `ernie55` but this build has not ported it
-/// yet (`serve/models/__init__.py` 89-107).
+/// A pack of arch `hy4flash` is refused naming the model, with the
+/// `PackError`'s text: Python has a dialect for `hy4flash` but this build
+/// has not ported it yet (`serve/models/__init__.py::dialect_for`).
 #[test]
 fn a_pack_of_an_unported_architecture_is_refused_naming_the_model() {
-    let dir = support::scratch("ernie55");
+    let dir = support::scratch("hy4flash");
+    let spec = PackSpec {
+        arch: Some("hy4flash"),
+        ..PackSpec::default()
+    };
+    let (pack, _meta) = write_pack_at(&dir, "hy4.basalt", &spec);
+    let (_home, code, err) = boot("hy4flash", &pack, "hy4", json!({}));
+    assert_eq!(code, Some(2), "the refused start exits with the refusal code: {err}");
+    assert!(err.contains("model hy4"), "the refusal names the model: {err}");
+    assert!(
+        err.contains("architecture 'hy4flash' is not ported yet"),
+        "the refusal carries the PackError's words: {err}"
+    );
+}
+
+/// A synthetic `ernie55` pack boots as `ernie55` (the ERNIE 5.5 Flash
+/// family): the start-up log names the `ernie55` dialect for the model,
+/// the model's cache folder exists and the chat render builds off the
+/// dialect's own renderer - the shaping kit builds off the pack's
+/// tokenizer sections, so nothing is half-booted.
+#[test]
+fn a_ernie55_pack_boots_as_ernie55() {
+    let dir = support::scratch("e55-boot");
     let spec = PackSpec {
         arch: Some("ernie55"),
         ..PackSpec::default()
     };
-    let (pack, _meta) = write_pack_at(&dir, "e55.basalt", &spec);
-    let (_home, code, err) = boot("ernie55", &pack, "e55", json!({}));
-    assert_eq!(code, Some(2), "the refused start exits with the refusal code: {err}");
-    assert!(err.contains("model e55"), "the refusal names the model: {err}");
+    let (pack, meta) = write_pack_at(&dir, "e55.basalt", &spec);
+    let (home, _code, err) = boot("e55-boot", &pack, "e55", json!({}));
     assert!(
-        err.contains("architecture 'ernie55' is not ported yet"),
-        "the refusal carries the PackError's words: {err}"
+        err.contains("model e55: dialect ernie55,"),
+        "the start-up log names the ernie55 dialect for the model: {err}"
+    );
+    assert!(
+        cache_folder(&home, &meta).is_dir(),
+        "the model's cache folder {} exists after boot",
+        cache_folder(&home, &meta).display()
     );
 }
 

@@ -233,6 +233,7 @@ fn pair_for(stem: &str, case: &Value) -> Vec<Value> {
                 MetricsQuery {
                     include_slots: false,
                     model_queue: false,
+                    combined: false,
                 },
             ) {
                 Ok(got) => got,

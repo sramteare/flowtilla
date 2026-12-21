@@ -148,6 +148,9 @@ pub struct RenderInput<'a> {
     pub thinking: bool,
     pub effort: Option<&'a str>,
     pub preserve: Option<bool>,
+    /// The request's chat-shaped JSON response format (`GenRequest::response_format`),
+    /// for a family whose `format_kwargs` states it in the prompt.
+    pub response_format: Option<&'a Value>,
 }
 
 /// Unchanged: the tuple each render module returns today.
@@ -330,6 +333,7 @@ pub fn render_text(
             thinking,
             effort: effort.as_deref(),
             preserve: req.reasoning.preserve,
+            response_format: req.response_format.as_ref(),
         },
     )?;
 

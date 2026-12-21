@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 
 pub mod deepseek41;
+pub mod ernie55;
 pub mod gemma4;
 pub mod kit;
+pub mod mistral5;
 pub mod museglimmer;
 pub mod qwen;
 pub mod qwen4;

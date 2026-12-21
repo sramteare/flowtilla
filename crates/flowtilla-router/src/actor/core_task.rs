@@ -34,9 +34,11 @@ use crate::actor::backend::{
     map_engine_error, map_park_outcome, op_overrun, BoxedFuture, CatchPanic, Hooks, ReplicaBackend,
 };
 use crate::actor::channel::{Msg, RegCmd, ReplyOwner};
-use crate::bounds::{HOLDER_BEAT, MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, PERSIST_WAIT, PID_PROBE_WAIT};
+use crate::bounds::{
+    end_wait, HOLDER_BEAT, MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, PERSIST_WAIT, PID_PROBE_WAIT,
+};
 use crate::core::state::Core;
-use crate::core::transitions::{carried_placement, replica_generation};
+use crate::core::transitions::{carried_placement, replica_generation, replica_pid};
 use crate::core::types::{
     Card, Effect, Event, Generation, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState,
     Reply, TurnId,
@@ -107,6 +109,9 @@ pub(crate) struct SwapLogEntry {
     model: String,
     /// The replica the op runs on.
     replica: ReplicaId,
+    /// The replica's generation at the op's start, as booked in `asked_end`
+    /// for an `Unload`/`Evict` (see [`Actor::end_reported_op`]).
+    generation: Generation,
     /// The cards both lines list, `[0, 1]` style, `[]` where unknown.
     cards: String,
     /// The swap target both lines say, `-` where no swap under way names
@@ -170,6 +175,15 @@ fn swap_model_name(core: &Core, replica: ReplicaId) -> String {
         .get(&replica)
         .and_then(|entry| core.models.get(&entry.model))
         .map_or_else(|| "-".to_string(), |entry| entry.name.clone())
+}
+
+/// The death note a death line says, or the fallback where the backend
+/// knew none. Neither `Event::ProcessExited` nor the seam's `death_note`
+/// carries an exit code separately (the backend's note is the rendering of
+/// it), so the fallback cannot name one: it says the engine stopped, and
+/// the note read at the exit is the one that carries the status in practice.
+fn death_note_text(note: Option<String>) -> String {
+    note.unwrap_or_else(|| "the engine stopped (exit code unknown)".to_string())
 }
 
 /// The router actor: the only writer of the [`Core`] (design.md §3.1). Built
@@ -300,6 +314,31 @@ pub(crate) struct Actor {
     /// it has no id here and needs none (its `OpDone` comes through the Report).
     /// Actor-local like `swap_log`: the core stays pure and never sees the log.
     pub swap_task: BTreeMap<tokio::task::Id, OpId>,
+    /// Replicas whose engine last ended on its own: the `Event::ProcessExited`
+    /// the router did not ask for, with the death note read then (`None`
+    /// where the backend knew none). The immediate death line is written
+    /// once, when the exit arrives; the next `Load` of the replica reads this
+    /// and writes the restart line before it starts. A planned end (an
+    /// unload, stop, re-place, park or sleep the router asked for) never
+    /// enters here, so it logs no death line. Actor-local like `swap_log`:
+    /// the core stays pure and never sees the log.
+    pub died: BTreeMap<ReplicaId, Option<String>>,
+    /// `(replica, generation)` pairs the actor asked to end with an `Unload`
+    /// or `Evict` op: the process's `Event::ProcessExited` may land after
+    /// the op's `OpDone` moved the replica to `Cold`, past the state check
+    /// that suppresses it while the op runs, so the pair suppresses it
+    /// whenever it arrives and leaves with it. A failed op, and one answered
+    /// `Ok(NotLoaded)` or `Ok(Already)`, drops its pair instead: the engine
+    /// kept running, or never stood, and no `ProcessExited` is owed for it.
+    /// Actor-local like `died`.
+    pub asked_end: std::collections::BTreeSet<(ReplicaId, Generation)>,
+    /// Pids the actor asked to end with an `Effect::Kill` (and
+    /// [`Actor::stop_engines`]' last-resort kills): the process's
+    /// `Event::ProcessExited` may land after the kill moved the replica to
+    /// a state the state check does not suppress (`Cold`, `Stuck`), so a
+    /// recorded pid suppresses it whenever it arrives and leaves with it.
+    /// Actor-local like `died`.
+    pub asked_pids: std::collections::BTreeSet<u32>,
 }
 
 impl Actor {
@@ -488,9 +527,134 @@ impl Actor {
         self.finish().await;
     }
 
+    /// An engine process ended on its own: say so at once, before the core
+    /// moves the replica on (Python notices a death only at the next request
+    /// or load, so this line is beyond Python; the restart line of the next
+    /// `Load` is the Python one). A planned end - the replica is `Unloading`,
+    /// `Exiting`, `Killing`, `Parking` or `Sleeping`, a stop is under way, or
+    /// the actor asked for the pid with an `Effect::Kill` - logs nothing: the
+    /// router asked for it. A death while `Loading` is the load's own
+    /// failure, which the load path already reports, so it logs nothing
+    /// either: only an engine that had run (`Resident`, `Parked`, `Asleep`
+    /// or `Waking`) is recorded as `died` and said so. The replica is
+    /// recorded once, so a second report of the same exit stays silent too.
+    fn log_unplanned_exit(&mut self, pid: u32, generation: Generation) {
+        if self.draining || self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.asked_pids.remove(&pid) {
+            // Asked for with an `Effect::Kill` (or a stop's own kill):
+            // planned, however late the exit report lands.
+            return;
+        }
+        let Some(replica) = self
+            .core
+            .replicas
+            .iter()
+            .find_map(|(id, entry)| {
+                (replica_pid(&entry.state) == Some(pid) && replica_generation(&entry.state) == Some(generation))
+                    .then_some(*id)
+            })
+            .or_else(|| {
+                self.core
+                    .pids
+                    .iter()
+                    .find(|(_, tree)| tree.contains(&pid))
+                    .map(|(id, _)| *id)
+            })
+        else {
+            return;
+        };
+        if let Some(tree) = self.core.pids.get(&replica) {
+            let recorded: Vec<u32> = tree
+                .iter()
+                .copied()
+                .filter(|tree_pid| self.asked_pids.contains(tree_pid))
+                .collect();
+            if !recorded.is_empty() {
+                for tree_pid in recorded {
+                    self.asked_pids.remove(&tree_pid);
+                }
+                // A pid in the replica's tree was asked for with a kill:
+                // planned, however late the exit report lands.
+                return;
+            }
+        }
+        if self.died.contains_key(&replica) {
+            return;
+        }
+        if self.asked_end.remove(&(replica, generation)) {
+            // Asked for with an `Unload` or `Evict`: planned, however late
+            // the exit report lands.
+            return;
+        }
+        if matches!(
+            self.core.replicas.get(&replica).map(|entry| &entry.state),
+            Some(
+                ReplicaState::Unloading { .. }
+                    | ReplicaState::Exiting { .. }
+                    | ReplicaState::Killing { .. }
+                    | ReplicaState::Parking { .. }
+                    | ReplicaState::Sleeping { .. }
+            )
+        ) {
+            return;
+        }
+        if !matches!(
+            self.core.replicas.get(&replica).map(|entry| &entry.state),
+            Some(
+                ReplicaState::Resident { .. }
+                    | ReplicaState::Parked { .. }
+                    | ReplicaState::Asleep { .. }
+                    | ReplicaState::Waking { .. }
+            )
+        ) {
+            // Never ready: a death while `Loading` is the load's own
+            // failure, which the load path already reports - no immediate
+            // line and no `died` for the next load's restart line.
+            return;
+        }
+        let backend = self.backends.get(&replica).cloned();
+        let note = backend.as_deref().and_then(ReplicaBackend::backend_death_note);
+        let path = backend.as_deref().and_then(ReplicaBackend::log_path);
+        self.died.insert(replica, note.clone());
+        let model = swap_model_name(&self.core, replica);
+        let note = death_note_text(note);
+        if let Some(path) = path {
+            tracing::warn!(
+                "[server] warning: {model}: its engine ended: {note} (the next request restarts it, log {})",
+                path.display()
+            );
+        } else {
+            tracing::warn!("[server] warning: {model}: its engine ended: {note} (the next request restarts it)");
+        }
+    }
+
+    /// A load of an engine that ended by itself: Python's restart branch
+    /// (`serve/service_load.py::ServiceLoad.load`) says why before it
+    /// restarts, and the restart follows at once. A replica with no
+    /// recorded death - a first load, or a planned end - says nothing.
+    fn log_restart_if_died(&mut self, replica: ReplicaId) {
+        let Some(note) = self.died.remove(&replica) else {
+            return;
+        };
+        let backend = self.backends.get(&replica);
+        let note = note.or_else(|| backend.and_then(|backend| backend.backend_death_note()));
+        let path = backend.and_then(|backend| backend.log_path());
+        let note = death_note_text(note);
+        if let Some(path) = path {
+            tracing::warn!("[server] warning: {note}, restarting it, log {}", path.display());
+        } else {
+            tracing::warn!("[server] warning: {note}, restarting it");
+        }
+    }
+
     /// One event through the core, then its effects (design.md §3.1: "a
     /// check and the action it guards are one step").
     fn on_event(&mut self, event: Event, waiter: Option<oneshot::Sender<Reply>>, owner: Option<ReplyOwner>) {
+        if let Event::ProcessExited { pid, generation } = &event {
+            self.log_unplanned_exit(*pid, *generation);
+        }
         let now = self.clock.now();
         // SWAPLOG r1: the one place every op's end is seen. The normal end,
         // the engine's error, the panic, the overrun and the no-backend early
@@ -595,6 +759,14 @@ impl Actor {
     /// mapping, which is a no-op: the map went with the record.
     fn end_reported_op(&mut self, op: OpId, result: &Result<OpResult, Outcome>, now: Instant) {
         if let Some(entry) = self.swap_log.remove(&op) {
+            if matches!(entry.kind, OpKind::Unload | OpKind::Evict) && !matches!(result, Ok(OpResult::Done)) {
+                // Only a `Done` end is owed a `ProcessExited` to consume
+                // the booking. A failed end left the engine running, and a
+                // `NotLoaded`/`Already` end never stood: either way its
+                // later exit is unasked, so drop the booking now or it
+                // would silence that exit as planned forever.
+                self.asked_end.remove(&(entry.replica, entry.generation));
+            }
             let after = now.saturating_duration_since(entry.started).as_secs_f64();
             match result {
                 Ok(_) => tracing::info!(
@@ -862,6 +1034,7 @@ impl Actor {
             Effect::Kill { pid } => {
                 // design.md §4.1: "only the actor kills". The hook must not
                 // block the loop: a signal send does not.
+                self.asked_pids.insert(pid);
                 tracing::info!("ending process {pid} on the core's word");
                 self.hooks.kill.kill(pid);
             }
@@ -1149,6 +1322,9 @@ impl Actor {
     /// deadline timer; the task is aborted"). A `Load` also arms the
     /// `exited()` watcher that reports `Event::ProcessExited`.
     fn spawn_op(&mut self, op: OpId, replica: ReplicaId, kind: OpKind, now: Instant) {
+        if kind == OpKind::Load {
+            self.log_restart_if_died(replica);
+        }
         // SWAPLOG r1: one line for every engine op the router runs. The start
         // is written here, before anything can fail - the no-backend report
         // below comes back as this op's `Event::OpDone` through the same
@@ -1176,12 +1352,19 @@ impl Actor {
             swap_kind_word(kind),
             replica.0,
         );
+        let generation = self
+            .core
+            .replicas
+            .get(&replica)
+            .and_then(|entry| replica_generation(&entry.state))
+            .unwrap_or_default();
         self.swap_log.insert(
             op,
             SwapLogEntry {
                 kind,
                 model: name,
                 replica,
+                generation,
                 cards,
                 target,
                 started: now,
@@ -1205,12 +1388,9 @@ impl Actor {
             .ops
             .get(&op)
             .map_or(now + OP_DEADLINE, |record| record.deadline);
-        let generation = self
-            .core
-            .replicas
-            .get(&replica)
-            .and_then(|entry| replica_generation(&entry.state))
-            .unwrap_or_default();
+        if matches!(kind, OpKind::Unload | OpKind::Evict) {
+            self.asked_end.insert((replica, generation));
+        }
         let what = format!("op {op:?} on replica {replica:?} ({kind:?})");
         let run = build_op(OpEnv {
             backend: Arc::clone(&backend),
@@ -1432,11 +1612,21 @@ impl Actor {
     /// Step 2 of [`Actor::finish`]: wait out the effect tasks the drain has
     /// left, bounded by the drain bound armed with the `Stop` event, then abort
     /// what the bound did not wait out (design.md §3.3: shutdown "waits
-    /// (bounded) for op tasks"). A completion that arrives while this waits
-    /// still goes through the core, so the books an ending op owns move before
-    /// the shutdown closes them.
+    /// (bounded) for op tasks"). The cap is the largest bound any in-flight
+    /// task needs: [`end_wait`]`(true)`, the disk-tier ladder, when an
+    /// in-flight op is an `Unload` or an `Evict` on a replica whose launch
+    /// has a disk tier (its `QUIT` write is not cut short), else the drain
+    /// bound armed with the `Stop` event. A completion that arrives while
+    /// this waits still goes through the core, so the books an ending op
+    /// owns move before the shutdown closes them.
     async fn drain_effect_tasks(&mut self) {
-        let bound = self.drain_at.map_or(OP_DRAIN_WAIT, |at| self.clock.until(at));
+        let mut bound = self.drain_at.map_or(OP_DRAIN_WAIT, |at| self.clock.until(at));
+        if self.core.ops.values().any(|op| {
+            matches!(op.kind, OpKind::Unload | OpKind::Evict)
+                && launch_has_disk_tier(&self.launch_spec(op.target).engine_words)
+        }) {
+            bound = bound.max(end_wait(true));
+        }
         let drained = timeout(bound, async {
             while let Some(done) = self.op_tasks.join_next().await {
                 match done {
@@ -1489,16 +1679,21 @@ impl Actor {
 
     /// Step 4 of [`Actor::finish`]: the engines, in the Python's order.
     ///
-    /// F11 (`serve/router.py` L756-786) marks every engine stopping, waits for
-    /// the sleep-control op, and then - only with a model cache - `close()`s
-    /// the replicas of the residents and after them the parked ones, because a
-    /// parked model gets its VRAM back only once the loaded one has left. The
-    /// engine seam's two endings are the same two steps: an `unload` ends the
-    /// engine that serves, an `evict` throws the parked state away. A state
-    /// that names a process no engine call can end anymore (a load the drain
-    /// left unfinished, an engine that survived its ladder, one already
-    /// ending) leaves by the hard kill, and only the actor kills
-    /// (design.md §4.1, §4.5).
+    /// F11 (`serve/router.py::Router.stop`) marks every engine stopping, waits
+    /// for the sleep-control op, and then `serve/server.py::main`'s stop path
+    /// calls each engine's `close()` (`serve/engine/process.py::ProcessEngine.close`),
+    /// loaded first, then the parked ones, because a parked model gets its
+    /// VRAM back only once the loaded one has left. `close()` resumes a
+    /// sleeping engine and then sends `QUIT` and waits its ladder - the
+    /// backend's `unload` - so `Parked` and `Asleep` with `external: false`
+    /// are closed through `unload_op`, not `evict_op` (a bare kill of a
+    /// sleeping engine). Only `Asleep` with `external: true` keeps
+    /// `evict_op`: Python's `discard` for an engine an external owner put to
+    /// sleep. Within each group the order is [`crate::park::evict::stop_order`]'s,
+    /// not the replica map's. A state that names a process no engine call can
+    /// end anymore (a load the drain left unfinished, an engine that survived
+    /// its ladder, one already ending) leaves by the hard kill, and only the
+    /// actor kills (design.md §4.1, §4.5).
     async fn stop_engines(&mut self) {
         let mut loaded = Vec::new();
         let mut parked = Vec::new();
@@ -1524,11 +1719,29 @@ impl Actor {
                 | ReplicaState::Stuck { .. } => {}
             }
         }
+        // Within each group, `stop_order`'s order rather than map order;
+        // replicas `stop_order` does not name keep their map order, after
+        // the named ones (the stable sort below preserves it).
+        let order = crate::park::evict::stop_order(&self.core);
+        let rank = |replica: &ReplicaId| order.iter().position(|named| named == replica).unwrap_or(usize::MAX);
+        loaded.sort_by_key(|replica| rank(replica));
+        parked.sort_by_key(|replica| rank(replica));
         let mut left = self.end_engines("loaded", &loaded, ReplicaBackend::unload_op).await;
-        left.extend(self.end_engines("parked", &parked, ReplicaBackend::evict_op).await);
+        for replica in parked {
+            let end = match self.core.replicas.get(&replica).map(|entry| &entry.state) {
+                Some(ReplicaState::Asleep { external: true, .. }) => ReplicaBackend::evict_op,
+                // `Parked` and `Asleep` with `external: false`: `close()`
+                // resumes a sleeping engine, then `QUIT` - `unload_op`.
+                _ => ReplicaBackend::unload_op,
+            };
+            if let Some(left_one) = self.end_one("parked", replica, end).await {
+                left.push(left_one);
+            }
+        }
         left.extend(mid_op);
         for replica in left {
             for pid in self.core.pids.get(&replica).cloned().unwrap_or_default() {
+                self.asked_pids.insert(pid);
                 tracing::info!(
                     "ending process {pid} on the shutdown's word: \
                      no engine call owns its end and no kill order was given for it"
@@ -1539,11 +1752,15 @@ impl Actor {
     }
 
     /// One shutdown group of engines, ended one after the other and each
-    /// bounded by the engine's own shutdown ladder ([`OP_DRAIN_WAIT`], the sum
-    /// of `QUIT_S`, `TERM_S` and `KILL_S` in `flowtilla_engine::bounds`): an
-    /// engine that overruns its own ladder is not waited past, and the
-    /// shutdown carries on without it - F11 closes every engine, and one that
-    /// cannot end is the operator's story, not a hang.
+    /// bounded by that engine's own shutdown ladder: `QUIT_S` + `TERM_S` +
+    /// `KILL_S` in `flowtilla_engine::bounds` ([`crate::bounds::OP_DRAIN_WAIT`]),
+    /// or `QUIT_DISK_S` + `TERM_S` + `KILL_S` when the replica's launch
+    /// (its [`Actor::launch_spec`]) has a disk conversation tier - the
+    /// `quit_s` pick of `serve/engine/process.py::ProcessEngine.close` -
+    /// so a disk-tier engine's `QUIT` write is not cut short. An engine
+    /// that overruns its own ladder is not waited past, and the shutdown
+    /// carries on without it - F11 closes every engine, and one that cannot
+    /// end is the operator's story, not a hang.
     ///
     /// The replicas whose engine did *not* end well come back, so
     /// [`Actor::stop_engines`] can end their processes by the hard kill.
@@ -1555,24 +1772,60 @@ impl Actor {
     ) -> Vec<ReplicaId> {
         let mut left = Vec::new();
         for replica in replicas {
-            let Some(backend) = self.backends.get(replica).cloned() else {
-                continue;
-            };
-            match timeout(OP_DRAIN_WAIT, end(backend)).await {
-                Ok(Ok(())) => tracing::info!("the {what} engine of {replica:?} ended on the shutdown's word"),
-                Ok(Err(error)) => {
-                    tracing::warn!("ending the {what} engine of {replica:?} did not end well: {error}");
-                    left.push(*replica);
-                }
-                Err(_elapsed) => {
-                    tracing::warn!("ending the {what} engine of {replica:?} overran its bound; it is left");
-                    left.push(*replica);
-                }
+            if let Some(left_one) = self.end_one(what, *replica, end).await {
+                left.push(left_one);
             }
         }
         left
     }
+
+    /// End one engine of a shutdown group, bounded as [`Actor::end_engines`]
+    /// bounds it; `Some(replica)` when the engine did not end and is left
+    /// for [`Actor::stop_engines`]' hard kill.
+    async fn end_one(
+        &mut self,
+        what: &str,
+        replica: ReplicaId,
+        end: fn(Arc<dyn ReplicaBackend>) -> BoxedFuture<EngineResult<()>>,
+    ) -> Option<ReplicaId> {
+        let Some(backend) = self.backends.get(&replica).cloned() else {
+            // No backend can close this engine, so it is left for
+            // `stop_engines` to kill by pid - skipping it here would
+            // leave the process outliving the router.
+            return Some(replica);
+        };
+        let bound = end_wait(launch_has_disk_tier(&self.launch_spec(replica).engine_words));
+        match timeout(bound, end(backend)).await {
+            Ok(Ok(())) => {
+                tracing::info!("the {what} engine of {replica:?} ended on the shutdown's word");
+                None
+            }
+            Ok(Err(error)) => {
+                tracing::warn!("ending the {what} engine of {replica:?} did not end well: {error}");
+                Some(replica)
+            }
+            Err(_elapsed) => {
+                tracing::warn!("ending the {what} engine of {replica:?} overran its bound; it is left");
+                Some(replica)
+            }
+        }
+    }
 }
+
+/// Whether a launch's engine words have a disk conversation tier: the
+/// `quit_s` pick of `serve/engine/process.py::ProcessEngine.close`, as
+/// `flowtilla_engine`'s `Bounds::production` reads it - the word after the
+/// last `--conversation-cache-disk-mib` is present, non-empty and not
+/// `"0"` (a string comparison, so `"000"` counts).
+fn launch_has_disk_tier(words: &[String]) -> bool {
+    words
+        .iter()
+        .rposition(|word| word == "--conversation-cache-disk-mib")
+        .and_then(|at| words.get(at + 1))
+        .filter(|value| !value.is_empty())
+        .is_some_and(|value| value != "0")
+}
+
 /// Everything one op future needs, moved into it.
 struct OpEnv {
     backend: Arc<dyn ReplicaBackend>,
@@ -1585,6 +1838,42 @@ struct OpEnv {
     /// The spawned main pid, for the load's RAM measure (rule R4.3).
     pid_slot: Arc<AtomicU32>,
     hardware: Option<Arc<dyn Hardware>>,
+}
+
+/// A failed `Load` carries the backend's death note when it died: Python's
+/// `EngineStartError` / `EngineDied` text ends with
+/// `serve/engine/process.py::ProcessEngine.death_note`, so the note is
+/// appended as `{message}: {note}` where the outcome does not already carry
+/// it, and the outcome's kind is kept so the API maps it as before. A
+/// backend with no note - a timeout, a refusal, an engine still alive -
+/// leaves the outcome as it is.
+fn with_death_note(result: Result<OpResult, Outcome>, backend: &Arc<dyn ReplicaBackend>) -> Result<OpResult, Outcome> {
+    let Err(mut outcome) = result else {
+        return result;
+    };
+    let Some(note) = backend.backend_death_note() else {
+        return Err(outcome);
+    };
+    if outcome.to_string().contains(&note) {
+        return Err(outcome);
+    }
+    let unwrapped = outcome.to_string();
+    match &mut outcome {
+        Outcome::GpuBusy { message, .. }
+        | Outcome::ModelUnavailable { message }
+        | Outcome::ModelBusy { message }
+        | Outcome::EngineDied { message }
+        | Outcome::EngineStuck { message } => {
+            *message = format!("{message}: {note}");
+        }
+        Outcome::RamShort { wrapped, .. } => {
+            *wrapped = Some(match wrapped.take() {
+                Some(text) => format!("{text}: {note}"),
+                None => format!("{unwrapped}: {note}"),
+            });
+        }
+    }
+    Err(outcome)
 }
 
 /// Build one op's future: the backend call, its success already mapped to the
@@ -1618,13 +1907,14 @@ fn build_op(env: OpEnv) -> BoxedFuture<Result<OpResult, Outcome>> {
                 });
             });
             Box::pin(async move {
+                let death_backend = Arc::clone(&backend);
                 match backend.start_op(spec, generation, on_spawn).await {
                     // R4.3: a weights load that ended measures its RAM; `None`
                     // where no machine seam can read it.
                     Ok(_ready) => Ok(OpResult::Loaded {
                         measured_mib: measure_loaded(hardware.as_ref(), &pid_slot),
                     }),
-                    Err(error) => map_engine_error(error),
+                    Err(error) => with_death_note(map_engine_error(error), &death_backend),
                 }
             })
         }

@@ -171,6 +171,7 @@ fn render_matches_the_gemma4_render_corpus() {
                 thinking,
                 effort: None,
                 preserve,
+                response_format: None,
             },
         );
         checked += 1;

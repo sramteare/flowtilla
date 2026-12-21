@@ -130,6 +130,31 @@ lints = ["clippy::struct_excessive_bools"]
 reason = "InfoFacts' switches are each their own INFO word, not states"
 
 [[allow]]
+path = "crates/flowtilla-families/src/mistral5/parser.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "Mistral5Parser's five bools are the Python parser's five flags (stream_tools, name_done, in-string, escape, lead), each its own"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/mistral5_parser.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/mistral5_render.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/mistral5_response_format.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/mistral5_tokenizer.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
+
+[[allow]]
 path = "crates/flowtilla-hw/src/card_stats.rs"
 lints = ["clippy::disallowed_types"]
 reason = "KeptCards' std Mutex guards only the kept card list; no await is held under it; its only caller is the card_stats sampler on TM7's own thread"
@@ -153,6 +178,31 @@ reason = "Gemma4Parser's four bools are the Python parser's four switches, each 
 path = "crates/flowtilla-families/src/gemma4/dialect.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "the in-file `#[cfg(test)] mod tests` asserts on parser output; a panic there is the test failing"
+
+[[allow]]
+path = "crates/flowtilla-families/src/ernie55/dialect.rs"
+lints = ["clippy::cast_possible_truncation"]
+reason = "literal_tags: OWN_TOKENS has 17 entries, so the mark index never passes 16 and fits the char offset"
+
+[[allow]]
+path = "crates/flowtilla-families/src/ernie55/dialect.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "Ernie55Parser's four bools are the Python parser's four switches, each its own"
+
+[[allow]]
+path = "crates/flowtilla-families/src/ernie55/dialect.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "render_header and render_assistant_turn take the template's distinct switches and turn inputs, each read once"
+
+[[allow]]
+path = "crates/flowtilla-families/src/ernie55/dialect.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the in-file `#[cfg(test)] mod tests` asserts on parser and template output; a panic there is the test failing"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/ernie55_goldens.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the goldens test asserts on render and parser output; a panic there is the test failing"
 
 [[allow]]
 path = "crates/flowtilla-server/src/routes/ui_state.rs"
@@ -652,5 +702,35 @@ reason = "the golden-corpus runner walks every v0.10.0 tool-call case kind in on
 
 [[allow]]
 path = "crates/flowtilla-server/src/main.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "the stop driver takes the router stop, both signals, the drain gate, the first event, the served future, the force, and the settle drain with its bound: all are inputs of one select loop"
+
+[[allow]]
+path = "crates/flowtilla-server/src/main.rs"
 lints = ["clippy::too_many_lines"]
 reason = "EU8: the launch-flag probe threads its cache and the config path through start-up's three long steps (run, checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"
+
+[[allow]]
+path = "crates/flowtilla-server/src/launch.rs"
+lints = ["clippy::too_many_lines"]
+reason = "EU8 (moved from main.rs by T3.1): the launch-flag probe threads its cache and the config path through start-up's two long steps (checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"
+
+[[allow]]
+path = "crates/flowtilla-api/src/openai/request.rs"
+lints = ["clippy::type_complexity"]
+reason = "template_request's four-part text-route ask: the messages, the tools, the reasoning ask and the response format the render states"
+
+[[allow]]
+path = "crates/flowtilla-api/src/anthropic/request.rs"
+lints = ["clippy::type_complexity"]
+reason = "count_tokens_request's four-part text-route ask: the messages, the tools, the reasoning ask and the response format the count states"
+
+[[allow]]
+path = "crates/flowtilla-server/tests/messages_ld5.rs"
+lints = ["clippy::disallowed_types", "clippy::option_option"]
+reason = "the FixedCount fake records the last response_format the route handed the port: a test's bookkeeping, as the engine fake's is; the double Option distinguishes never asked from asked for plain text"
+
+[[allow]]
+path = "crates/flowtilla-server/tests/openai_lc2_text_routes.rs"
+lints = ["clippy::disallowed_types", "clippy::option_option"]
+reason = "the FakeText fake records the last response_format the route handed the port: a test's bookkeeping, as the engine fake's is; the double Option distinguishes never rendered from rendered for plain text"

@@ -103,6 +103,12 @@ const READ_WAIT: Duration = Duration::from_secs(2);
 /// end, a refusal or another read's shape answers that figure's empty value,
 /// never a hang.
 pub async fn live_snapshot(handles: &LiveHandles<'_>) -> LiveSnapshot {
+    live_snapshot_with_max_loaded(handles, 1).await
+}
+
+/// As [`live_snapshot`], with the router JSON's `max_loaded` set to the
+/// given value (see [`router_object`]).
+pub async fn live_snapshot_with_max_loaded(handles: &LiveHandles<'_>, max_loaded: i64) -> LiveSnapshot {
     // The build's ONE clock read: the input's `now`, the rate window's instant
     // and the queue's `at` conversions all read it, as one scrape is one
     // moment.
@@ -194,7 +200,7 @@ pub async fn live_snapshot(handles: &LiveHandles<'_>) -> LiveSnapshot {
         services.push(state.service_json());
     }
 
-    let router = router_object(handles, &telemetry, &statuses, now);
+    let router = router_object(handles, &telemetry, &statuses, now, max_loaded);
     let mut root = Map::new();
     root.insert("now".to_string(), Value::from(now));
     root.insert("services".to_string(), Value::Array(services));
@@ -560,6 +566,7 @@ impl ModelState<'_> {
         service.insert("telemetry".to_string(), self.telemetry.clone());
         service.insert("prom".to_string(), self.prom.clone());
         service.insert("gpu_index".to_string(), Value::from(self.gpu_index()));
+        service.insert("in_flight".to_string(), Value::from(self.in_flight));
         if let Some(best) = &self.best {
             service.insert("best".to_string(), best.clone());
             if let Some(generation) = generation_of_replicas(self.replicas) {
@@ -853,8 +860,13 @@ fn router_object(
     telemetry: &TelemetryView,
     statuses: &[ModelStatus],
     now: f64,
+    max_loaded: i64,
 ) -> Map<String, Value> {
     let mut router = Map::new();
+    // Flowtilla has no `--max-loaded-models`; `--co-resident` / `--card-share`
+    // are what let two models stay loaded, so the caller maps either switch
+    // on to `max_loaded` 2 and both off to 1 (the combined branch's gate).
+    router.insert("max_loaded".to_string(), Value::from(max_loaded));
     router.insert("pools".to_string(), Value::Object(Map::new()));
     router.insert("replicas".to_string(), Value::Array(Vec::new()));
     let mut queue = Vec::with_capacity(telemetry.queue.len());

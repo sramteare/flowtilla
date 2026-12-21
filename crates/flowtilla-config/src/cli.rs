@@ -55,6 +55,12 @@ pub struct ServerArgs {
     /// re-place a resident model on a more preferred placement once it has had no requests this many seconds; 0 = off
     #[arg(long, allow_hyphen_values = true)]
     pub replace_grace: Option<f64>,
+    /// the swap victim rule: "ported" (the default) or "fewest-tokens"
+    #[arg(long, allow_hyphen_values = true)]
+    pub swap_policy: Option<String>,
+    /// swaps in a row one model may be the victim under fewest-tokens before it is protected; a positive integer, default 3
+    #[arg(long, allow_hyphen_values = true)]
+    pub swap_fairness: Option<String>,
     /// run a scripted engine instead of the model
     #[arg(long)]
     pub mock_engine: bool,
@@ -64,6 +70,9 @@ pub struct ServerArgs {
     /// read the API key from the first line of this file; command line only
     #[arg(long, default_value = "")]
     pub api_key_file: String,
+    /// seconds the first stop signal waits for running turn requests to finish before the router stop cuts them (Python has no such option: its stop cuts running replies at once)
+    #[arg(long, default_value_t = 300, allow_hyphen_values = true)]
+    pub stop_drain_s: u64,
 }
 
 /// The parsed command line: the server's typed options, the words as given

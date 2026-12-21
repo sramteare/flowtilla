@@ -1,6 +1,7 @@
 //! Telemetry: the hub on its own thread, the registry, the Prometheus renderer, totals, the monitor and log rings, the hardware sampler, spans and the /metrics assembly (docs/plan.md, lane F).
 
 pub mod assemble;
+pub mod combined;
 pub mod hw;
 pub mod live_input;
 pub mod logs;

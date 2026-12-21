@@ -106,9 +106,9 @@ pub(crate) async fn messages(State(shared): State<Shared>, req: Request) -> Resp
 }
 
 /// POST `/v1/messages/count_tokens`, and its `/v1/v1` alias. Python:
-/// `serve/handler.py` 1584-1589 `_count_tokens`: the messages, the tools and
-/// the thinking words render to the prompt, and the model's tokenizer counts
-/// it - the model never runs.
+/// `serve/handler_raw.py::RawRoutes._count_tokens`: the messages, the tools
+/// and the thinking words render to the prompt, and the model's tokenizer
+/// counts it - the model never runs.
 pub(crate) async fn count_tokens(State(shared): State<Shared>, req: Request) -> Response {
     let path = req.uri().path().to_string();
     let (parts, body) = req.into_parts();
@@ -127,10 +127,10 @@ pub(crate) async fn count_tokens(State(shared): State<Shared>, req: Request) -> 
         Ok(model) => model,
         Err(answer) => return answer,
     };
-    // `_count_tokens` checks the messages, the tool choice and the stop
-    // strings, and nothing else (serve/handler.py 1585-1587): no cap, no
-    // format, no grammar, no sampling.
-    let (messages, tools, reasoning) =
+    // `_count_tokens` checks the messages, the tool choice, the stop
+    // strings and the format, and nothing else: no cap, no grammar, no
+    // sampling.
+    let (messages, tools, reasoning, response_format) =
         match count_tokens_request(&fields, &shared.cfg.chat_defaults_of(model), THINK_UNASKED) {
             Ok(counted) => counted,
             Err(message) => return bad_request(&message),
@@ -177,10 +177,10 @@ pub(crate) async fn count_tokens(State(shared): State<Shared>, req: Request) -> 
         return bad_request("counting tokens for a request with images or videos is not supported by this server yet");
     }
     // The count itself is the port's `count_tokens` (B2): Python's
-    // `len(svc.encode_prompt(messages, tools, kw))` (1589) - the rendered
+    // `len(svc.encode_prompt(messages, tools, kw))` - the rendered
     // prompt encoded with its plain spans and cuts, not the prompt tokenized
     // whole - which the port answers and whose refusals are the 400s below.
-    let input_tokens = match port.count_tokens(&messages, &tools, &reasoning) {
+    let input_tokens = match port.count_tokens(&messages, &tools, &reasoning, response_format.as_ref()) {
         Ok(counted) => counted,
         // The template's own refusal, the 400 its raise reaches as a
         // `ValueError` (`serve/handler.py` 863-867).
@@ -332,8 +332,13 @@ fn prompt_count(shared: &Shared, ask: &Ask) -> Option<u32> {
     let Prompt::Messages(messages) = &ask.gen_request.input else {
         return None;
     };
-    port.count_tokens(messages, &ask.gen_request.tools, &ask.gen_request.reasoning)
-        .ok()
+    port.count_tokens(
+        messages,
+        &ask.gen_request.tools,
+        &ask.gen_request.reasoning,
+        ask.gen_request.response_format.as_ref(),
+    )
+    .ok()
 }
 
 /// The body as `serve/handler.py` 631 reads it: `json.loads(self._body() or

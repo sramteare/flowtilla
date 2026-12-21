@@ -864,4 +864,15 @@ pub trait Backend: Send + Sync + 'static {
     /// Python: the launch config identity the router keeps per replica
     /// (`replica.spawn` compared before reusing a resident, `serve/router.py`).
     fn launch_fingerprint(&self) -> String;
+
+    /// The engine's own log file, for the death lines that name it.
+    ///
+    /// Python: `ProcessEngine.log_path` (`serve/engine/process.py`), read by
+    /// `serve/service_load.py::ServiceLoad._say_died` and the restart branch
+    /// of `ServiceLoad.load` when they say `, log {path}`. The default
+    /// answers `None`: a backend with no log file of its own, and the death
+    /// lines omit `, log {path}` while it is unknown.
+    fn log_path(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }

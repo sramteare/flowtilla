@@ -126,6 +126,7 @@ fn unknown_model_is_an_error_in_every_form() {
             MetricsQuery {
                 include_slots: true,
                 model_queue: false,
+                combined: false,
             },
         ),
         (
@@ -133,6 +134,7 @@ fn unknown_model_is_an_error_in_every_form() {
             MetricsQuery {
                 include_slots: false,
                 model_queue: true,
+                combined: false,
             },
         ),
     ] {

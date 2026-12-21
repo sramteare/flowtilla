@@ -376,6 +376,29 @@ pub fn origins_of(items: &[String], key: &str, wildcard: bool) -> Result<Vec<Str
     Ok(out)
 }
 
+/// The `Content-Security-Policy` value for an HTML page (`serve/security.py::frame_ancestors`):
+/// only this server's own origin, pages on this PC and the trusted origins
+/// may frame the page, so another site's page cannot make its visitor click
+/// the page's controls (clickjacking). The local origins are `http` then
+/// `https`, each with `localhost` then `127.0.0.1`, on any port; each trusted
+/// origin is stripped and its trailing `/` removed, in the given order.
+#[must_use]
+pub fn frame_ancestors(trusted_origins: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    parts.push("'self'".to_owned());
+    for scheme in ["http", "https"] {
+        for name in ["localhost", "127.0.0.1"] {
+            parts.push(format!("{scheme}://{name}:*"));
+        }
+    }
+    parts.extend(
+        trusted_origins
+            .iter()
+            .map(|origin| origin.trim().trim_end_matches('/').to_owned()),
+    );
+    format!("frame-ancestors {}", parts.join(" "))
+}
+
 /// A byte count as the server tells it (`handler.py:116-117`):
 /// `"256 MiB"`, `"64 KiB"`.
 #[must_use]
@@ -851,6 +874,25 @@ mod tests {
         assert!(key_matches(&[b'c', b'l', 0xE9], "clé")); // as_read("clé", "latin-1")
         assert!(key_matches("ключ".as_bytes(), "ключ")); // as_read("ключ", "utf-8")
         assert!(!key_matches("ключ".as_bytes(), "ключx"));
+    }
+
+    // `serve/security.py::frame_ancestors`: no trusted origins.
+    #[test]
+    fn frame_ancestors_without_trusted_origins() {
+        assert_eq!(
+            frame_ancestors(&[]),
+            "frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*"
+        );
+    }
+
+    // `serve/security.py::frame_ancestors`: trusted origins are stripped and
+    // their trailing `/` removed, in the given order.
+    #[test]
+    fn frame_ancestors_with_trusted_origins() {
+        assert_eq!(
+            frame_ancestors(&words(&[" https://chat.example.com/ ", "http://dash.example.org//"])),
+            "frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:* https://chat.example.com http://dash.example.org"
+        );
     }
 
     // `_size_text` (handler.py:116-117).
