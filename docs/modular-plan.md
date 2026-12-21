@@ -221,8 +221,8 @@ Gate:
 - [x] T2.2 Move Qwen and Qwen4 into `flowtilla-families` (`qwen/`, `qwen4/`: spec, parser and `PState` mapping,
   renderer, media, kit). Their old public functions become wrappers over the registry. Done: #276, live in
   checkpoint 8 (the models-crate paths got no wrappers, since models cannot depend on families; every user moved).
-- [ ] T2.3 Move DeepSeek41. In review (2026-12-20).
-- [ ] T2.4 Move Gemma 4 and Muse Glimmer.
+- [x] T2.3 Move DeepSeek41. Merged into integration as #294 (2026-12-20), live with checkpoint 10.
+- [x] T2.4 Move Gemma 4 and Muse Glimmer. Merged into integration as #301 (2026-12-21), with the manifest rust paths; goes live with checkpoint 11.
 - [ ] T2.5 (EU2, EU3 and EU8 are done) Delete `DialectKind`, `RenderTemplate` and every per-family dispatch:
   - the `match`es in `server/main.rs` and `basalt_kit.rs`, and `template_source_of`;
   - the render arms in `render.rs` and the media lookup in `session_run_media.rs`;
