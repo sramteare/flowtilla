@@ -150,7 +150,7 @@ impl Display for PackError {
 
 impl std::error::Error for PackError {}
 
-/// Equality for a test's `Result<DialectKind, PackError>` comparison: two errors are equal
+/// Equality for a test's `PackError` comparison: two errors are equal
 /// when they are the same variant with the same text; two `Io` errors are never equal
 /// (`std::io::Error` has no equality).
 impl PartialEq for PackError {

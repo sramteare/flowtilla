@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::qwen4::dialect::{effort_level, mark, EffortInput, Qwen4Parser};
 use crate::qwen4::encoding::EncodeOptions;
-use flowtilla_engine::basalt::pack::is_qwen4_template;
+use crate::registry::{is_qwen4_template, QWEN4_PROTOCOL};
 use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
 use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
@@ -282,7 +282,7 @@ impl Family for Qwen4 {
             None | Some("qwen4exp" | "qwen35" | "qwen35moe") => {}
             Some(_) => return Claim::No,
         }
-        if protocol == Some("qwen4") || template.is_some_and(is_qwen4_template) {
+        if protocol == Some(QWEN4_PROTOCOL) || template.is_some_and(is_qwen4_template) {
             Claim::Qwen4
         } else {
             Claim::No

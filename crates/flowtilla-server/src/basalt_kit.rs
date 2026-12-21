@@ -17,8 +17,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
-use flowtilla_engine::basalt::pack::{dialect_for, pack_info, DialectKind, Pack};
+use flowtilla_engine::basalt::backend::session_task::SinkMaker;
+use flowtilla_engine::basalt::pack::{pack_info, Pack, PackInfo};
 use flowtilla_engine::basalt::render::RenderModel;
 pub use flowtilla_engine::family::{KitError, KitSettings};
 use flowtilla_engine::shaping::ShapeModel;
@@ -58,53 +60,45 @@ pub fn qwen4_shape_model(
     flowtilla_families::qwen4::engines::basalt::shape_model(tokenizer, settings)
 }
 
-/// The pack's dialect and template text (`basalt @ 0db0a4faa,
-/// serve/server.py` 494-496): the pack's `tokenizer/chat_template.jinja`
-/// section as UTF-8 when the pack has it - a read or UTF-8 failure refuses
-/// the whole answer - and `dialect_for(arch, template, chat_protocol)` over
-/// the pack's arch and chat protocol.
-///
-/// Only the header and the index are read at [`Pack::open`], the small `meta`
-/// section at [`pack_info`], and the template section when the pack has one -
-/// never the tensors.
-fn pack_dialect(pack: &Path) -> Option<(DialectKind, Option<String>)> {
+/// Open a pack, read its info, and select its family through the registry:
+/// the template is the pack's `chat_template.jinja` from `info.tokenizer` as
+/// UTF-8 when it has one (a non-UTF-8 section decides as if there were none,
+/// and the render gate in `DynFamily::render_model` refuses it), then
+/// `registry::dialect_for(arch, template, chat_protocol)`
+/// answers. Only the header, the index and the small `meta` and tokenizer
+/// sections are read - never the tensors.
+fn selected_pack(pack: &Path) -> Option<(flowtilla_families::registry::Selected, PackInfo)> {
     let pack = Pack::open(pack).ok()?;
     let info = pack_info(&pack, None).ok()?;
-    // The pack's template (`serve/server.py` 494-495): the
-    // `tokenizer/chat_template.jinja` section as UTF-8 when the pack has it;
-    // a read or UTF-8 failure refuses the whole answer.
-    let template = if pack.section("tokenizer/chat_template.jinja").is_some() {
-        Some(String::from_utf8(pack.read("tokenizer/chat_template.jinja").ok()?).ok()?)
-    } else {
-        None
-    };
-    // `serve/server.py` 496-497: the dialect per model from the pack.
-    let dialect = dialect_for(info.arch.as_deref(), template.as_deref(), info.chat_protocol.as_deref()).ok()?;
-    Some((dialect, template))
+    let template = info
+        .tokenizer
+        .get("chat_template.jinja")
+        .and_then(|bytes| std::str::from_utf8(bytes).ok());
+    let selected =
+        flowtilla_families::registry::dialect_for(info.arch.as_deref(), template, info.chat_protocol.as_deref())
+            .ok()?;
+    Some((selected, info))
 }
 
 /// The chat render of a Qwen4 pack, `None` for anything else.
 ///
-/// Python picks the dialect per model from the pack (`basalt @ 0db0a4faa,
-/// serve/server.py` 494-498): the template is the pack's `chat_template.jinja`
-/// when it has one - the bundled `serve/chat_template.jinja` is NOT a Qwen4
-/// template, so a pack without the section decides exactly as if `template`
-/// were `None` - and `dialect_for(arch, template, chat_protocol)` answers.
-/// This port reads the pack's template section the same way, asks [`dialect_for`]
-/// the same question, and answers the [`RenderModel`] only for
-/// [`DialectKind::Qwen4`]: any other dialect (`Qwen`, a known-but-unported
-/// architecture, an unknown one) or a pack this cannot read gets no render, so
-/// its message lists stay refused until that dialect is ported.
+/// Python picks the dialect per model from the pack (`serve/server.py::dialect_for`):
+/// the template is the pack's `chat_template.jinja` when it has one - the
+/// bundled `serve/chat_template.jinja` is NOT a Qwen4 template, so a pack
+/// without the section decides exactly as if `template` were `None` - and
+/// the registry's `dialect_for(arch, template, chat_protocol)` answers. This
+/// port reads the pack's info the same way, asks the registry the same
+/// question, and answers the selected family's render only when it is Qwen4:
+/// any other family (a known-but-unported architecture, an unknown one) or
+/// a pack this cannot read gets no render, so its message lists stay refused
+/// until that dialect is ported.
 #[must_use]
 pub fn qwen4_render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
-    let (dialect, _template) = pack_dialect(pack)?;
-    // `serve/server.py` 496-498: the dialect per model from the pack; only
-    // Qwen4's answer gets a render here.
-    if dialect == DialectKind::Qwen4 {
-        Some(flowtilla_families::qwen4::engines::basalt::render_model(tok))
-    } else {
-        None
+    let (selected, info) = selected_pack(pack)?;
+    if selected.family.spec().name != "qwen4" {
+        return None;
     }
+    selected.family.render_model(tok, &info.tokenizer)
 }
 
 /// Build the plain Qwen shaping kit of one configured model from its pack's
@@ -221,63 +215,80 @@ pub fn museglimmer_shape_model(
     flowtilla_families::museglimmer::engines::basalt::shape_model(tokenizer, settings)
 }
 
-/// The chat render of a pack by the pack's dialect, as Python picks it
-/// (`basalt @ 0db0a4faa, serve/server.py` 494-498): the template is the
-/// pack's `chat_template.jinja` when it has one, then
-/// `dialect_for(arch, template, chat_protocol)` answers. Qwen4 keeps the
-/// Qwen4 render ([`qwen4_render_of`]'s); the Qwen dialect gets
-/// [`flowtilla_families::qwen::engines::basalt::render_model`] over the pack's own template;
-/// `DeepSeek41` gets the `DeepseekTemplate` render
-/// ([`flowtilla_families::deepseek41::engines::basalt::render_model`], which ignores the pack's template as
-/// Python's `DeepSeek41.template` does, serve/models/deepseek41.py 260-261);
-/// `Gemma4` gets [`flowtilla_families::gemma4::engines::basalt::render_model`] over the pack's own template;
-/// `MuseGlimmer` gets [`flowtilla_families::museglimmer::engines::basalt::render_model`] over the pack's own
-/// template (Python's `MuseGlimmer.template(source)` compiles it,
-/// serve/models/museglimmer.py 274-275), so a template-less `MuseGlimmer`
-/// pack gets no render either; a template-less Qwen, Gemma or `MuseGlimmer`
-/// pack or any other answer gets no render, so its message lists stay
-/// refused.
+/// The chat render of a pack by the pack's family, as Python picks it
+/// (`serve/server.py::dialect_for`): the registry selects the family from
+/// the pack's arch, `chat_template.jinja` (when it has one, as UTF-8) and
+/// chat protocol, and the selected family's render is built from the
+/// tokenizer sections already read (`info.tokenizer`). Qwen4 and `DeepSeek41`
+/// ignore the pack's template, but a present non-UTF-8 template gives no
+/// render for every family; Qwen, Gemma4 and `MuseGlimmer` render over the
+/// pack's own template, so a template-less pack of theirs gets no render
+/// either. A pack this cannot read gets no render, so its message lists
+/// stay refused.
+///
+/// `rust_differs`: Python falls back to the bundled `serve/chat_template.jinja`
+/// for a pack without its own template (`serve/server.py::dialect_for`); this
+/// port has no copy of it, so such a pack's message lists stay refused until
+/// the plan row that vendors the template lands.
 #[must_use]
 pub fn render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
-    let (dialect, template) = pack_dialect(pack)?;
-    match dialect {
-        DialectKind::Qwen4 => Some(flowtilla_families::qwen4::engines::basalt::render_model(tok)),
-        DialectKind::Qwen => match template {
-            Some(template) => flowtilla_families::qwen::engines::basalt::render_model(tok, &template),
-            // rust_differs: Python falls back to the bundled
-            // `serve/chat_template.jinja` for a pack without its own template
-            // (`serve/server.py` 496-497, basalt @ 0db0a4faa); this port has no
-            // copy of it, so such a pack's message lists stay refused until the
-            // plan row that vendors the template lands.
-            None => None,
-        },
-        // The DeepSeek41 chat render (lane E, PK3b's waiting half): MF2's
-        // `DeepseekTemplate` over the model's own leaked tokenizer, with the
-        // dialect's values and the identity effort (flowtilla_families::deepseek41::engines::basalt::render_model).
-        // Python's `DeepSeek41.template` ignores the pack's template (basalt @
-        // 0db0a4faa, serve/models/deepseek41.py 260-261), so this reads the
-        // template no more than the dialect check above does.
-        DialectKind::DeepSeek41 => Some(flowtilla_families::deepseek41::engines::basalt::render_model(tok)),
-        // The Gemma 4 chat render (P4): the pack's own Jinja template behind
-        // the dialect's `_Renderer` (flowtilla_families::gemma4::engines::basalt::render_model), with the dialect's
-        // values, the identity effort and the caps. Python's `Gemma4.template`
-        // compiles the pack's template (basalt @ 0db0a4faa,
-        // serve/models/gemma4.py 416-417).
-        DialectKind::Gemma4 => match template {
-            Some(template) => flowtilla_families::gemma4::engines::basalt::render_model(tok, &template),
-            // rust_differs: as the Qwen family's arm above - Python falls back
-            // to the bundled `serve/chat_template.jinja` for a pack without
-            // its own template (`serve/server.py` 496-497); this port has no
-            // copy of it, so such a pack's message lists stay refused.
-            None => None,
-        },
-        // The Muse Glimmer chat render (flowtilla_families::museglimmer::engines::basalt::render_model): the
-        // pack's own Jinja template compiled behind the dialect's values.
-        // Python's `MuseGlimmer.template(source)` compiles the pack's own
-        // template (basalt @ v0.10.0, serve/models/museglimmer.py 274-275),
-        // so - as the Qwen arm above - a pack without one gets no render.
-        DialectKind::MuseGlimmer => {
-            template.and_then(|t| flowtilla_families::museglimmer::engines::basalt::render_model(tok, &t))
-        }
-    }
+    let (selected, info) = selected_pack(pack)?;
+    selected.family.render_model(tok, &info.tokenizer)
+}
+
+/// One model's selection, built once at start-up by [`select_and_build`].
+pub struct Selection {
+    /// The selected family's `spec().name`.
+    pub dialect_name: &'static str,
+    /// The shaping kit's sink maker, for every request of this model.
+    pub sinks: SinkMaker,
+    /// The kit's leaked tokenizer.
+    pub tok: &'static Bpe,
+    /// The chat render, when the pack's family has one.
+    pub render: Option<Arc<RenderModel>>,
+    /// Whether the family reads video (its `video_pad` is non-empty).
+    pub reads_video: bool,
+}
+
+/// The selected family, its pack check, the shaping kit and the chat render
+/// of one opened pack. `vision_word` is the raw `--vision` word the caller
+/// resolved; `settings` is the caller's `kit_settings`. The render is built
+/// from the sections already read in `info.tokenizer` (which holds
+/// `chat_template.jinja`), not by re-opening the pack.
+///
+/// # Errors
+///
+/// The bare refusals, without the `--config: model {name}: ` prefix the
+/// caller adds: the registry's `dialect_for` refusal, the selected family's
+/// `check_pack` refusal, and `the pack's tokenizer: {err}` for a kit the
+/// pack's tokenizer cannot build.
+pub fn select_and_build(
+    info: &PackInfo,
+    settings: KitSettings,
+    vision_word: Option<&str>,
+) -> Result<Selection, String> {
+    // The registry's `dialect_for` (`serve/server.py::dialect_for`): the
+    // pack's `chat_template.jinja` when it has one (UTF-8), else `None`,
+    // with the pack's architecture and chat protocol.
+    let template = info
+        .tokenizer
+        .get("chat_template.jinja")
+        .and_then(|bytes| std::str::from_utf8(bytes).ok());
+    let selected =
+        flowtilla_families::registry::dialect_for(info.arch.as_deref(), template, info.chat_protocol.as_deref())
+            .map_err(|err| err.to_string())?;
+    // The family's pack check, for every family: only Muse Glimmer
+    // refuses (its in-engine vision check); the others accept by default.
+    selected.family.check_pack(vision_word, &info.meta)?;
+    let built = selected
+        .family
+        .build(&info.tokenizer, settings)
+        .map_err(|err| format!("the pack's tokenizer: {err}"))?;
+    Ok(Selection {
+        dialect_name: selected.family.spec().name,
+        sinks: built.sinks,
+        tok: built.tok,
+        render: built.render,
+        reads_video: !selected.family.spec().video_pad.is_empty(),
+    })
 }
