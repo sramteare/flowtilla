@@ -13,8 +13,11 @@
 //! 274-277`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+#[path = "../../flowtilla-families/tests/support/glimmer_tok.rs"]
+mod glimmer_tok;
+use glimmer_tok::{dir, files};
 
 use flowtilla_engine::basalt::backend::session_task::SinkFacts;
 use flowtilla_engine::generate::{GenRequest, ReasoningSpec};
@@ -22,26 +25,6 @@ use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom, ShapeEncode};
 use flowtilla_families::qwen4::dialect::{mark, Qwen4Parser};
 use flowtilla_models::parse::OutputParser;
 use flowtilla_server::basalt_kit::{KitError, KitSettings};
-
-/// One of the tiny-pack dirs under `tests/data/`.
-fn dir(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)
-}
-
-/// The dir's tokenizer files as the pack's `tokenizer/*` sections: name ->
-/// bytes, the absent ones skipped (the way `tokenizer_files` skips them,
-/// `basalt @ 0db0a4faa, serve/engine/modelfile.py 66-69`). PK2 builds the
-/// kits off this map, never off a dir.
-fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
-    let mut map = BTreeMap::new();
-    for name in ["vocab.json", "merges.txt", "token_type.json", "tokenizer.json"] {
-        let path = dir.join(name);
-        if let Ok(bytes) = std::fs::read(&path) {
-            map.insert(name.to_string(), bytes);
-        }
-    }
-    map
-}
 
 /// Unit settings: a loop length and an answer room distinct from the defaults.
 fn settings() -> KitSettings {
@@ -388,48 +371,6 @@ fn the_gemma4_kit_carries_the_gemma_dialect() {
     assert_eq!(m.reasoning_budget_tokens, None, "no default budget (service.py 274)");
 }
 
-/// The tiny sections (`tests/data/lc5b_tok/`) with the `museglimmer` pre
-/// (`tokenizer.json` naming it, `tools/tokenizer.py:58-66`) and the two Glimmer
-/// stop texts as type-3 controls at ids 262 and 263 - exactly as the real pack
-/// carries them, the pattern `basalt_s_binary.rs`'s `write_deepseek_pack` uses
-/// for the DeepSeek `EOS`. Without them the stop texts would encode byte-wise
-/// through the byte alphabet, and those single bytes would stop any reply
-/// carrying one of their characters.
-fn glimmer_sections() -> BTreeMap<String, Vec<u8>> {
-    const EOT_ID: usize = 262;
-    const END_ID: usize = 263;
-    let mut sections = files(&dir("lc5b_tok"));
-    sections.insert(
-        "tokenizer.json".to_string(),
-        serde_json::to_vec(&serde_json::json!({"pre": "museglimmer"})).expect("the tokenizer.json is JSON"),
-    );
-    let mut vocab: serde_json::Value =
-        serde_json::from_slice(&sections["vocab.json"]).expect("the tiny vocab.json is JSON");
-    let vocab_map = vocab.as_object_mut().expect("the vocab is a JSON object");
-    vocab_map.insert(
-        flowtilla_families::museglimmer::dialect::EOT.to_string(),
-        serde_json::json!(EOT_ID),
-    );
-    vocab_map.insert(
-        flowtilla_families::museglimmer::dialect::END_TEXT.to_string(),
-        serde_json::json!(END_ID),
-    );
-    sections.insert(
-        "vocab.json".to_string(),
-        serde_json::to_vec(&vocab).expect("the vocab is JSON"),
-    );
-    let mut types: Vec<i64> =
-        serde_json::from_slice(&sections["token_type.json"]).expect("the tiny token_type.json is JSON");
-    assert_eq!(types.len(), EOT_ID, "the tiny vocab ends where the two controls start");
-    types.push(3);
-    types.push(3);
-    sections.insert(
-        "token_type.json".to_string(),
-        serde_json::to_vec(&types).expect("the types are JSON"),
-    );
-    sections
-}
-
 /// The Muse Glimmer kit (`flowtilla_families::museglimmer::engines::basalt::shape_model`) over the tiny
 /// sections with the `museglimmer` pre: the stop ids are the dialect's two stop
 /// texts (`stop_texts = (EOT, END_TEXT)`, basalt @ v0.10.0
@@ -441,7 +382,7 @@ fn glimmer_sections() -> BTreeMap<String, Vec<u8>> {
 /// Glimmer ones, with Rust-only `call_closes_message` set for the forced call.
 #[test]
 fn the_museglimmer_kit_carries_the_glimmer_dialect() {
-    let m = flowtilla_families::museglimmer::engines::basalt::shape_model(&glimmer_sections(), settings())
+    let m = flowtilla_families::museglimmer::engines::basalt::shape_model(&glimmer_tok::glimmer_sections(), settings())
         .expect("the tiny museglimmer pack builds a kit");
     assert_eq!(
         m.dialect.stop_ids,
