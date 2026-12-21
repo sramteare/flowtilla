@@ -36,6 +36,7 @@
 //! its siblings, and never back up into this root, so the module graph stays
 //! acyclic.
 
+mod conv_book;
 mod coresident;
 // `pub(crate)` and not private as its siblings are: task M-C3 item 1 lets the F9 load
 // path answer a refusal with the books a failed start's answer leaves
@@ -1475,6 +1476,7 @@ pub fn on_request_ended(
         }
         return effects;
     }
+    conv_book::record(core, replica, generation, summary.as_deref());
     on_leave(core, turn, summary, now)
 }
 

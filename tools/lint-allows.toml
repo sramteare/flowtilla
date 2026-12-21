@@ -170,6 +170,11 @@ lints = ["clippy::duration_suboptimal_units"]
 reason = "every bound is written in the unit of the rule it encodes (30 min, 15 s, 30 s)"
 
 [[allow]]
+path = "crates/flowtilla-router/src/schedule/conv_book.rs"
+lints = ["dead_code"]
+reason = "P6.5 step B is data only: cached_tokens has no reader yet; a later step chooses a swap victim by it"
+
+[[allow]]
 path = "crates/flowtilla-router/src/choice.rs"
 lints = ["clippy::cast_precision_loss"]
 reason = "the ranking's keys (free MiB in steps, turn counts) are far below 2^53, so the cast loses nothing"

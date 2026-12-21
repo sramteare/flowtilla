@@ -410,6 +410,20 @@ pub struct Staged {
     pub replicas: Vec<(ReplicaId, Replica)>,
 }
 
+/// One replica's cached-conversation figures (P6.5, step B): the tokens the
+/// last conversation that ran on each of its slots left in the engine's KV
+/// cache, for the engine generation they belong to. Nothing decides on it yet;
+/// a later step chooses a swap victim by fewest cached conversation tokens
+/// lost, and [`crate::schedule::conv_book::cached_tokens`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConvBook {
+    /// The engine generation the figures in `slots` belong to.
+    pub generation: Generation,
+    /// Per slot, the tokens of the last request that ended on that slot:
+    /// `prompt_tokens + output_tokens`, as `u64`.
+    pub slots: BTreeMap<u32, u64>,
+}
+
 /// Everything the router knows (design.md §4.1).
 ///
 /// One owner, events in, effects out: no locks, no I/O and no clock of its own
@@ -603,6 +617,11 @@ pub struct Core {
     /// ending's answer or on the reading their `ReadRam` brought back. `None` when
     /// no load is held.
     pub room: Option<RoomHold>,
+    /// The cached-conversation figures per replica (P6.5, step B): the
+    /// [`ConvBook`] of each replica that has ended a request with a slot.
+    /// Written by [`crate::schedule::conv_book::record`] on a finished
+    /// request; nothing reads it yet.
+    pub conv_tokens: BTreeMap<ReplicaId, ConvBook>,
     /// The never-reused ids, shared with the actor (`docs/design.md` §3.2).
     ids: IdSource,
 }
@@ -679,6 +698,7 @@ impl Core {
             vram_applying: BTreeMap::new(),
             vram_wait: BTreeMap::new(),
             boot_error: BTreeMap::new(),
+            conv_tokens: BTreeMap::new(),
             ids,
         }
     }

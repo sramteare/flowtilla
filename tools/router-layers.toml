@@ -74,6 +74,9 @@ schedule = [
   "records",
   "schedule",
 ]
+# P6.5 step B: the cached-conversation-token book reads only the core books
+# and the request summary.
+"schedule::conv_book" = ["core", "records"]
 "schedule::grant" = ["core", "schedule::coresident", "schedule::pool"]
 # Task 5d's pools (rules P1, P2, P3): the replica choice and its books, the
 # per-replica lists the swap's phases and the unload walk read. A leaf over the
