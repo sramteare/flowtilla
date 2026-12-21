@@ -58,6 +58,19 @@ const ROWS: &[Row] = &[
         ),
     },
     Row {
+        name: "ernie55",
+        render: present(
+            "crates/flowtilla-families/tests/data/ernie55/goldens.json",
+            "flowtilla-families --test ernie55_goldens",
+        ),
+        parser: present(
+            "crates/flowtilla-families/tests/data/ernie55/goldens.json",
+            "flowtilla-families --test ernie55_goldens",
+        ),
+        // No ERNIE 5.5 pack on this machine, so no tokenizer corpus exists.
+        tokenizer: gap("no ERNIE 5.5 pack on this machine"),
+    },
+    Row {
         name: "gemma4",
         render: present(
             "crates/flowtilla-engine/tests/data/gemma4/render_corpus.json",

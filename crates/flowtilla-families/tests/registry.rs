@@ -14,6 +14,7 @@ const QWEN35_TEMPLATE: &str = "{% if enable_thinking %}reasoning{% else %}<think
 fn named_archs_select_their_family_by_name() {
     let cases = [
         ("deepseek41", "deepseek41"),
+        ("ernie55", "ernie55"),
         ("gemma4", "gemma4"),
         ("museglimmer", "museglimmer"),
     ];
@@ -99,8 +100,8 @@ fn none_arch_with_nothing_selects_qwen() {
 }
 
 #[test]
-fn families_has_five_entries_with_unique_spec_names() {
-    assert_eq!(FAMILIES.len(), 5);
+fn families_has_six_entries_with_unique_spec_names() {
+    assert_eq!(FAMILIES.len(), 6);
     let names: BTreeSet<&str> = FAMILIES.iter().map(|family| family.spec().name).collect();
     assert_eq!(names.len(), FAMILIES.len());
 }

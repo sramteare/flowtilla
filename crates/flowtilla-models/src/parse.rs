@@ -3204,6 +3204,16 @@ fn py_dumps(value: &Value, ensure_ascii: bool) -> String {
     out
 }
 
+/// Python `json.dumps(value, ensure_ascii=False)` with Python's default
+/// separators (`", "` and `": "`): the value as JSON the way Python's writer
+/// spells it (the ERNIE 5.5 renderer's tool list and non-string parameter
+/// values, `serve/models/ernie55.py::_json`, and the parser's decoded
+/// argument value, `serve/models/ernie55.py::Ernie55Parser._call`).
+#[must_use]
+pub fn py_json_dumps_text_value(value: &Value) -> String {
+    py_dumps(value, false)
+}
+
 fn py_dump_into(value: &Value, ensure_ascii: bool, item_sep: &str, key_sep: &str, out: &mut String) {
     match value {
         Value::Null => out.push_str("null"),
