@@ -5,6 +5,7 @@
 
 pub mod affinity;
 pub mod anthropic;
+pub mod documents;
 pub mod errors;
 pub mod openai;
 pub mod responses;

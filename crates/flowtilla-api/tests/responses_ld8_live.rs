@@ -30,6 +30,7 @@
 //! Translation only: the HTTP route, the assembler and the engine run belong to
 //! LD4, LD5 and LD6.
 
+use flowtilla_api::documents::expand_documents as expand_document_values;
 use flowtilla_api::openai::request::ChatDefaults;
 use flowtilla_api::responses::request::{responses_request, ResponsesAsk, ResponsesError, ToolKind, ToolName};
 use flowtilla_engine::generate::{expand_documents, ChatMessage, ContentPart, Prompt, Role, ToolChoice};
@@ -681,12 +682,12 @@ fn check_grammar(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Dif
 const DIFFERS_PART: &str = "deliberate refusal: the engine has no file part";
 const DIFFERS_SAMPLERS: &str = "more-samplers gate (known gap, LC5 config)";
 
-/// The refusal a [`DIFFERS_PART`] case must answer with: the mark says the Rust
-/// refuses on purpose, so it must refuse with the refusal it designed - and
-/// with the one for the part its request leads with, which
-/// [`expected_part_refusal`] names.
-const REFUSAL_FILE: &str = "input_file content parts are not supported yet";
-
+/// The refusal a [`DIFFERS_PART`] case must answer with is the document
+/// refusal for the part its request leads with, which
+/// [`expected_part_refusal`] names by expanding that part with
+/// `documents::expand_documents`. Only a document this port cannot read - a
+/// URL, or bytes that are not a text document - refuses; a text document and
+/// a video expand or carry normally.
 /// The comparisons a mark allows to differ, and nothing else: a difference
 /// outside them is a bug the mark must not hide.
 fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
@@ -708,17 +709,18 @@ fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
 /// for.
 ///
 /// True only when the Python recorded no first error at all: it translated the
-/// request, and only the engine's frozen parts keep the Rust from answering, so
-/// the refusal is the difference and there is nothing else to compare.
+/// request, and only a document the Rust port cannot read keeps the Rust from
+/// answering, so the refusal is the difference and there is nothing else to
+/// compare.
 ///
 /// An error the Python's `input_messages` DID raise is never one of these. That
 /// step ACCEPTS a well-formed document part - it keeps the part and the
 /// template renders it later (basalt @ 0db0a4faa `serve/api/responses.py`
-/// 104-106), and the part is refused only by the engine call - so a first error
+/// 104-106), and the part is refused only by the expansion - so a first error
 /// from it is an error about something ELSE in the content, which the Rust must
 /// match exactly. Exempting those was the bug: it would let the Rust answer a
-/// document request with its own part refusal while the Python had refused a
-/// different part of the very same request.
+/// document request with its own document refusal while the Python had refused
+/// a different part of the very same request.
 fn first_error_is_the_part(case: &Value) -> bool {
     case["first_error"].is_null()
 }
@@ -745,19 +747,20 @@ fn carries(value: Option<&Value>) -> bool {
     true
 }
 
-/// The refusal for one content part the engine cannot carry: the file one for a
-/// document carrying its bytes or a URL, and None for a part the frozen
-/// [`ContentPart`] can hold - an image and, since IR-13, a video are ones it holds.
-fn refusal_of(part: &Map<String, Value>) -> Option<&'static str> {
+/// The refusal for one content part: the `documents.py` text
+/// `expand_documents` gives for a document it cannot read - named by URL, or
+/// its bytes a PDF, an Office file or no text - and None for a part that
+/// expands or carries normally (a video, an image, a text document).
+fn refusal_of(part: &Map<String, Value>) -> Option<String> {
     let kind = part.get("type").and_then(Value::as_str)?;
-    if kind == "input_file" && (carries(part.get("file_data")) || carries(part.get("file_url"))) {
-        return Some(REFUSAL_FILE);
+    if kind != "input_file" || !(carries(part.get("file_data")) || carries(part.get("file_url"))) {
+        return None;
     }
-    None
+    expand_document_values(&[Value::Object(part.clone())]).err()
 }
 
-/// The refusal for the first unfreezable part of `parts`, in order, or None.
-fn refusal_in(parts: &[Value]) -> Option<&'static str> {
+/// The refusal for the first refusing part of `parts`, in order, or None.
+fn refusal_in(parts: &[Value]) -> Option<String> {
     parts.iter().filter_map(Value::as_object).find_map(refusal_of)
 }
 
@@ -766,9 +769,9 @@ fn refusal_in(parts: &[Value]) -> Option<&'static str> {
 /// its type is an image type or `input_file`, and `json.dumps`es it to text for
 /// any other type (basalt @ 0db0a4faa `serve/api/responses.py` 150-156). The
 /// translation does the same, so a bare video object is text and refuses
-/// nothing. Of the types that are wrapped, only a document carrying bytes or a
-/// URL is one the frozen [`ContentPart`] cannot hold - an image is one it can.
-fn bare_output_refusal(part: &Map<String, Value>) -> Option<&'static str> {
+/// nothing. Of the types that are wrapped, only a document `expand_documents`
+/// cannot read refuses - an image is one it can.
+fn bare_output_refusal(part: &Map<String, Value>) -> Option<String> {
     let kind = part.get("type").and_then(Value::as_str)?;
     if !(IMAGE_PART_KINDS.contains(&kind) || kind == "input_file") {
         return None;
@@ -817,7 +820,7 @@ fn is_message_item(item: &Map<String, Value>) -> bool {
 }
 
 /// The refusal a [`DIFFERS_PART`] case with no Python `first_error` must give:
-/// the one for the FIRST unfreezable part of its request, in the order the
+/// the one for the FIRST refusing part of its request, in the order the
 /// translation meets them - the instructions, then the input items in order, and
 /// within an item its parts in order, a tool output's where the item sits.
 ///
@@ -830,7 +833,7 @@ fn is_message_item(item: &Map<String, Value>) -> bool {
 /// output's bare object is a part only for an image type or `input_file`, which
 /// is where `_tool_output` wraps one and anywhere else it is `json.dumps`'d text
 /// (150-156); see [`bare_output_refusal`].
-fn expected_part_refusal(case: &Value) -> Option<&'static str> {
+fn expected_part_refusal(case: &Value) -> Option<String> {
     let request = &case["request"];
     if let Some(Value::Array(parts)) = request.get("instructions") {
         if let Some(refusal) = refusal_in(parts) {
@@ -1190,22 +1193,22 @@ fn the_live_shapes_translate_as_the_python_does() {
                 }
                 if mark == DIFFERS_PART && case["first_error"].is_null() {
                     // The Python translated this request, so the only refusal the
-                    // Rust can give is the one it designed for the part - and it
+                    // Rust can give is the document refusal for the part - and it
                     // must be the refusal for the part the request leads with, not
-                    // for whichever unfreezable part the translation reached
-                    // first. Where the Python refused for something else first, the
-                    // Rust must give that same error and the part is never reached
-                    // - `covered` compares it.
+                    // for whichever refusing part the translation reached first.
+                    // Where the Python refused for something else first, the Rust
+                    // must give that same error and the part is never reached -
+                    // `covered` compares it.
                     let error = refuses(body);
                     let expected = expected_part_refusal(case).unwrap_or_else(|| {
-                        panic!("{name}: marked as a part refusal, but no unfreezable part in its request")
+                        panic!("{name}: marked as a part refusal, but no refusing part in its request")
                     });
                     if error.message != expected {
                         // Collected rather than asserted here, so one run names
                         // every marked case whose refusal does not match its
                         // request - both kinds at once, instead of the first alone.
                         wrong_refusals.push(format!(
-                            "{name}: the request leads with a part the engine cannot carry and the Rust \
+                            "{name}: the request leads with a part the document expansion refuses and the Rust \
                              refused with {:?}, not the {:?} that part's",
                             error.message, expected
                         ));
