@@ -50,7 +50,7 @@ use flowtilla_engine::generate::{
 use flowtilla_engine::media::ImageSources;
 use serde_json::{json, Map, Value};
 
-use crate::documents::expand_documents as expand_document_values;
+use crate::documents::{expand_documents as expand_document_values, is_unread_refusal};
 use crate::errors::py_string;
 use crate::openai::request::{
     budget_tokens, check_format, effort_kind, grammar_of, py_repr, render_format, require_grammar, sampling_of,
@@ -233,10 +233,12 @@ pub fn responses_request(
     // serve/handler.py 1244: check_request - what a stateless server cannot do.
     check_request(fields)?;
     // 1245: input_messages - instructions + input as the conversation. The Python
-    // expands a document here (`_content` -> `_parts_of` -> `expand_documents`);
-    // a document refusal from that expansion is recorded there rather than
-    // refused at once, and raised after every check below, so the first
-    // genuine refusal keeps its order.
+    // expands a document here (`_content` -> `_parts_of` -> `expand_documents`)
+    // and raises its refusal at once; only this port's own unread refusals
+    // (a PDF, an Office file or a URL/path document, which the Python would
+    // have read and gone on) are recorded there rather than refused at once,
+    // and raised after every check below, so a later genuine refusal keeps
+    // its order.
     let (messages, unfreezable) = input_messages(fields)?;
     // 1246: request_tools - the template tools, the name map, the hosted types.
     let (tools, names, skipped) = request_tools(fields)?;
@@ -280,7 +282,7 @@ pub fn responses_request(
     let logprobs = requested_logprobs(fields)?;
     // 1285-1287: stop_strings, which names `stop`.
     let stop = stop_of(fields).map_err(|e| ResponsesError::refuse(e, Some("stop"), None))?;
-    // A document refusal recorded by `input_messages` is raised here, after
+    // An unread refusal recorded by `input_messages` is raised here, after
     // every check the route runs before it, so a request that is bad in some
     // other way is told about that first - the document alone does not get its
     // turn.
@@ -619,8 +621,8 @@ fn input_messages(fields: &Map<String, Value>) -> Result<(Vec<ChatMessage>, Opti
         // open assistant message the next function call joins.
         thinking: Vec::new(),
         open_turn: None,
-        // The first part the engine cannot carry, recorded instead of refused here so
-        // the route's own order decides when it is answered (F1).
+        // The first unread document refusal, recorded instead of refused here so
+        // the route's own order decides when it is answered.
         unfreezable: None,
     };
     conversation.add_instructions(fields)?;
@@ -649,7 +651,7 @@ struct Conversation {
     messages: Vec<ChatMessage>,
     thinking: Vec<String>,
     open_turn: Option<usize>,
-    /// The first document refusal recorded during expansion, held for
+    /// The first unread document refusal recorded during expansion, held for
     /// [`responses_request`] to raise after the checks that come before the
     /// engine call (see [`record_unfreezable`]).
     unfreezable: Option<ResponsesError>,
@@ -1045,15 +1047,18 @@ fn tool_output(
 /// `documents::expand_documents` expands the whole gathered list (as
 /// `serve/frontend.py::_parts_of` does) before the parts become
 /// [`ContentPart`]s, so a document's blank-line padding sees its neighbours.
-/// A document refusal from that expansion goes to `pending` with param null
-/// and code null, not dropped: the Python's handler answers a plain
-/// `ValueError` from `expand_documents` on `/v1/responses`.
+/// An unread refusal from that expansion (a PDF, an Office file or a URL/path
+/// document) goes to `pending` with param null and code null, not dropped:
+/// the Python's handler answers a plain `ValueError` from
+/// `expand_documents` on `/v1/responses`. Every other document refusal is
+/// the Python's own and is raised at once, param null and code null, as
+/// `_content` raises it at the input item that holds the document.
 ///
 /// # Errors
 ///
-/// The Python's own message, param and code for every per-part refusal, except
-/// document refusals from the expansion, which go to `pending` (see
-/// [`record_unfreezable`]).
+/// The Python's own message, param and code for every per-part refusal and
+/// for every document refusal but an unread one, which goes to `pending`
+/// (see [`record_unfreezable`]).
 fn responses_content(
     content: Option<&Value>,
     param: &str,
@@ -1090,8 +1095,11 @@ fn responses_content(
     let expanded = match expand_document_values(&parts) {
         Ok(expanded) => expanded,
         Err(message) => {
-            record_unfreezable(pending, &message);
-            return Ok(Vec::new());
+            if is_unread_refusal(&message) {
+                record_unfreezable(pending, &message);
+                return Ok(Vec::new());
+            }
+            return Err(ResponsesError::refuse(message, None, None));
         }
     };
     Ok(expanded.iter().map(expanded_part).collect())
@@ -1126,19 +1134,21 @@ fn expanded_part(part: &Value) -> ContentPart {
     }
 }
 
-/// Record the first document refusal from `expand_documents`, for
+/// Record the first unread document refusal from `expand_documents`, for
 /// [`responses_request`] to raise once the checks the route runs before the
 /// engine call have all passed.
 ///
 /// The Python carries a document part through `input_messages`: `_content`
 /// hands the parts to `_parts_of` (`serve/frontend.py::_parts_of`), which
 /// expands them (`serve/api/documents.py::expand_documents`) into their text
-/// and page images. A document this port cannot read (a PDF, an Office file,
-/// a URL, bytes that are not text) is refused there with the `documents.py`
-/// text, param null and code null. That refusal must not jump ahead of a
-/// refusal of anything the route checks first: recording the first one and
-/// raising it at the end keeps that order. The first refusal seen is the one
-/// kept: later ones change nothing, since the request is refused either way.
+/// and page images. A document this port cannot read but the Python would
+/// have read (a PDF, an Office file, a document named by URL or path) is
+/// refused there with the `documents.py` text, param null and code null. That
+/// refusal must not jump ahead of a refusal of anything the route checks
+/// first: recording the first one and raising it at the end keeps that
+/// order. The first refusal seen is the one kept: later ones change nothing,
+/// since the request is refused either way. A document refusal that is the
+/// Python's own is raised at once by the caller, not recorded here.
 fn record_unfreezable(pending: &mut Option<ResponsesError>, message: &str) {
     if pending.is_none() {
         *pending = Some(ResponsesError::refuse(message, None, None));
@@ -1149,8 +1159,8 @@ fn record_unfreezable(pending: &mut Option<ResponsesError>, message: &str) {
 /// Python's part form (`serve/api/responses.py::_content`).
 ///
 /// Every refusal is raised at once, as the Python raises it while gathering;
-/// the document expansion that follows is what can still refuse, and it does
-/// so through `pending` (see [`record_unfreezable`]).
+/// the document expansion that follows can still refuse, and only an unread
+/// refusal does so through `pending` (see [`record_unfreezable`]).
 fn gather_part(part: &Map<String, Value>, param: &str, parts: &mut Vec<Value>) -> Result<(), ResponsesError> {
     match part.get("type").and_then(Value::as_str) {
         Some("input_text" | "output_text" | "text" | "summary_text" | "reasoning_text") => match part.get("text") {

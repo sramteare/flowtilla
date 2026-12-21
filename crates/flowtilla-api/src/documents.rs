@@ -61,6 +61,17 @@ pub const NONPRINTABLE_RANGES: &[(u32, u32)] = &[
     (0x10_0000, 0x10_fffd),
 ];
 
+/// The tail of this port's PDF refusal, where the Python reads the PDF.
+const PDF_UNREAD: &str = "PDF documents are not read by this server yet (text documents are)";
+
+/// The tail of this port's Office refusal, after the file's label, where the
+/// Python reads the Office file.
+const OFFICE_UNREAD: &str = " documents are not read by this server yet (text documents are)";
+
+/// The tail of this port's URL/path refusal, where the Python fetches the
+/// document.
+const URL_UNREAD: &str = "documents named by URL or path are not read by this server yet; send the file's bytes";
+
 /// The text media types read as text (`serve/api/documents.py::_TEXT_TYPES`).
 const TEXT_TYPES: [&str; 7] = [
     "application/json",
@@ -271,10 +282,22 @@ fn anthropic(part: &Value) -> Result<Vec<Value>, String> {
 /// A document named by URL or path (`serve/api/documents.py::_fetch`): this
 /// port has no fetch, so it refuses after the caller's own checks.
 fn fetch(_source: &str, name: &str) -> Result<Vec<u8>, String> {
-    Err(format!(
-        "document {}: documents named by URL or path are not read by this server yet; send the file's bytes",
-        py_str_repr(name)
-    ))
+    Err(format!("document {}: {URL_UNREAD}", py_str_repr(name)))
+}
+
+/// Whether `text` is one of this port's own unread refusals: a PDF, an Office
+/// file or a document named by URL or path, which the Python would have read
+/// and gone on. Every other refusal of this module is the Python's own.
+#[must_use]
+pub fn is_unread_refusal(text: &str) -> bool {
+    if !text.starts_with("document ") || !text["document ".len()..].contains(": ") {
+        return false;
+    }
+    text.ends_with(PDF_UNREAD)
+        || text.ends_with(URL_UNREAD)
+        || OFFICE_TYPES
+            .iter()
+            .any(|(_, label)| text.ends_with(&format!("{label}{OFFICE_UNREAD}")))
 }
 
 /// Python's `str.strip()`/`rstrip()`/`split()` whitespace: Rust's
@@ -519,10 +542,7 @@ fn read(
                 py_str_repr(name)
             ));
         }
-        return Err(format!(
-            "document {}: PDF documents are not read by this server yet (text documents are)",
-            py_str_repr(name)
-        ));
+        return Err(format!("document {}: {PDF_UNREAD}", py_str_repr(name)));
     }
     if want.is_some() {
         return Err(format!(
@@ -535,10 +555,7 @@ fn read(
         || media == "application/octet-stream"
     {
         if let Some((_kind, label)) = office_kind(data)? {
-            return Err(format!(
-                "document {}: {label} documents are not read by this server yet (text documents are)",
-                py_str_repr(name)
-            ));
+            return Err(format!("document {}: {label}{OFFICE_UNREAD}", py_str_repr(name)));
         }
     }
     if let Some((_office, label)) = OFFICE_TYPES.iter().find(|(office, _)| *office == media) {

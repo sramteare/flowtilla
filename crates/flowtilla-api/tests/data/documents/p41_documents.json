@@ -1230,6 +1230,98 @@
      }
     ]
    }
+  },
+  {
+   "name": "refusal_file_before_later_bad_role",
+   "out": {
+    "error": "a file part needs a \"file\" object with file_data"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     },
+     {
+      "role": 5
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_file_before_bad_text",
+   "out": {
+    "error": "a file part needs a \"file\" object with file_data"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": 5,
+        "type": "text"
+       },
+       {
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_file_before_later_bad_content_shape",
+   "out": {
+    "error": "a file part needs a \"file\" object with file_data"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     },
+     {
+      "content": 5,
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_file_before_later_bad_text",
+   "out": {
+    "error": "a file part needs a \"file\" object with file_data"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     },
+     {
+      "content": [
+       {
+        "text": 5,
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
   }
  ],
  "parts": [
@@ -3946,6 +4038,100 @@
    },
    "rust_differs": "PDF documents are not read by this server yet (text documents are)",
    "rust_error": "document 'document': PDF documents are not read by this server yet (text documents are)"
+  },
+  {
+   "name": "refusal_invalid_base64_before_later_role",
+   "out": {
+    "code": null,
+    "error": "input_file file_data is not valid base64",
+    "param": null
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "data:text/plain;base64,!!",
+        "type": "input_file"
+       }
+      ],
+      "role": "user"
+     },
+     {
+      "content": "x",
+      "role": "bogus"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_invalid_base64_before_tools",
+   "out": {
+    "code": null,
+    "error": "input_file file_data is not valid base64",
+    "param": null
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "data:text/plain;base64,!!",
+        "type": "input_file"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "tools": 5
+   }
+  },
+  {
+   "name": "refusal_invalid_base64_before_stop",
+   "out": {
+    "code": null,
+    "error": "input_file file_data is not valid base64",
+    "param": null
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "data:text/plain;base64,!!",
+        "type": "input_file"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "stop": 5
+   }
+  },
+  {
+   "name": "pdf_then_later_bad_role",
+   "out": {
+    "code": null,
+    "error": "unknown message role 'bogus'",
+    "param": "input[1].role"
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "data:application/pdf;base64,JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA0NCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDEwMCA3MDAgVGQgKEhlbGxvKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMyOCAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjM5OAolJUVPRgo=",
+        "type": "input_file"
+       }
+      ],
+      "role": "user"
+     },
+     {
+      "content": "x",
+      "role": "bogus"
+     }
+    ]
+   }
   }
  ]
 }

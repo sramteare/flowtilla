@@ -767,6 +767,33 @@ def openai_cases() -> list:
                 file_part({"file_data": data_url("image/png", b"\x89PNG")}),
             ]},
         ]}),
+        # Ordering (`serve/frontend.py::openai_to_messages` runs `_parts_of`
+        # on one message before the next): a document refusal in the first
+        # message wins over a later message's role refusal.
+        openai_case("refusal_file_before_later_bad_role", {"messages": [
+            {"role": "user", "content": [{"type": "file"}]},
+            {"role": 5},
+        ]}),
+        # `_parts_of` expands documents before it reads any text part, so
+        # the file refusal wins over an earlier part's bad text.
+        openai_case("refusal_file_before_bad_text", {"messages": [
+            {"role": "user", "content": [
+                {"type": "text", "text": 5},
+                {"type": "file"},
+            ]},
+        ]}),
+        # A document refusal in the first message wins over a later
+        # message's content shape.
+        openai_case("refusal_file_before_later_bad_content_shape", {"messages": [
+            {"role": "user", "content": [{"type": "file"}]},
+            {"role": "user", "content": 5},
+        ]}),
+        # A document refusal in the first message wins over a later
+        # message's bad text.
+        openai_case("refusal_file_before_later_bad_text", {"messages": [
+            {"role": "user", "content": [{"type": "file"}]},
+            {"role": "user", "content": [{"type": "text", "text": 5}]},
+        ]}),
     ]
 
 
@@ -848,6 +875,44 @@ def responses_cases() -> list:
                 input_file_part(file_data=data_url("application/pdf", PDF_BYTES)),
             ]},
         ]}, rust_differs=PDF_REASON, rust_error=pdf_rust_error()),
+        # Ordering (`serve/api/responses.py::input_messages` raises inside
+        # `_content` at the input item that holds the document): a bad
+        # base64 document wins over a later item's bad role.
+        responses_case("refusal_invalid_base64_before_later_role", {"input": [
+            {"role": "user", "content": [
+                input_file_part(file_data="data:text/plain;base64,!!"),
+            ]},
+            {"role": "bogus", "content": "x"},
+        ]}),
+        # The same document wins over `tools`, which the route checks only
+        # after `input_messages`.
+        responses_case("refusal_invalid_base64_before_tools", {
+            "input": [
+                {"role": "user", "content": [
+                    input_file_part(file_data="data:text/plain;base64,!!"),
+                ]},
+            ],
+            "tools": 5,
+        }),
+        # The same document wins over `stop`, which the route checks only
+        # after `input_messages`.
+        responses_case("refusal_invalid_base64_before_stop", {
+            "input": [
+                {"role": "user", "content": [
+                    input_file_part(file_data="data:text/plain;base64,!!"),
+                ]},
+            ],
+            "stop": 5,
+        }),
+        # A Rust-only PDF refusal stays deferred: the Python reads the PDF
+        # and then refuses the later item's bad role, and the Rust port
+        # answers that later refusal too.
+        responses_case("pdf_then_later_bad_role", {"input": [
+            {"role": "user", "content": [
+                input_file_part(file_data=data_url("application/pdf", PDF_BYTES)),
+            ]},
+            {"role": "bogus", "content": "x"},
+        ]}),
     ]
 
 

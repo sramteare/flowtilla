@@ -48,24 +48,6 @@ enum Canon {
     Video(String),
 }
 
-/// Merge consecutive text and drop empty text, so a joined string and the
-/// parts that joined into it compare equal.
-fn normalize(parts: Vec<Canon>) -> Vec<Canon> {
-    let mut out: Vec<Canon> = Vec::new();
-    for part in parts {
-        match part {
-            Canon::Text(text) if text.is_empty() => {}
-            Canon::Text(text) => match out.last_mut() {
-                Some(Canon::Text(previous)) => previous.push_str(&text),
-                Some(Canon::Image(_) | Canon::Video(_)) | None => out.push(Canon::Text(text)),
-            },
-            Canon::Image(url) => out.push(Canon::Image(url)),
-            Canon::Video(source) => out.push(Canon::Video(source)),
-        }
-    }
-    out
-}
-
 /// The golden's content as canonical pieces.
 fn canon_from_fixture(content: &Value) -> Vec<Canon> {
     match content {
@@ -144,8 +126,8 @@ fn responses_match_the_python_goldens() {
                     "case {name}: role"
                 );
                 assert_eq!(
-                    normalize(canon_from_parts(&got.content)),
-                    normalize(canon_from_fixture(&expected["content"])),
+                    canon_from_parts(&got.content),
+                    canon_from_fixture(&expected["content"]),
                     "case {name}: content"
                 );
             }

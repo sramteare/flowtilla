@@ -106,8 +106,12 @@ pub fn py_repr(value: &Value) -> String {
 /// string decodes, and anything else that is not a list of objects raises
 /// `messages must be a list of objects` (a string that is not JSON says so) -
 /// then, per message in order, the role must be a non-empty string
-/// (`serve/frontend.py` 673-675, "each message must have a string role") and
-/// the content one of the shapes [`message_text`] accepts. Every raise is the
+/// (`serve/frontend.py` 673-675, "each message must have a string role"),
+/// the content one of the shapes [`message_text`] accepts, a document in
+/// the content is expanded, and only then the content's text parts are
+/// read - the order `openai_to_messages` runs `_parts_of` on one message
+/// before it reads the next (`serve/frontend.py::openai_to_messages`,
+/// `serve/frontend.py::_parts_of`). Every raise is the
 /// 400 `invalid_request_error` of `serve/handler.py` 863-867, with the
 /// raiser's own words.
 ///
@@ -143,6 +147,22 @@ pub fn messages_of(fields: &serde_json::Map<String, Value>) -> Result<Vec<Value>
             .is_some_and(|role| !role.is_empty());
         if !has_role {
             return Err("each message must have a string role".to_string());
+        }
+        // `_parts_of` checks the content's shape before it expands any
+        // document, and expands documents before it reads any text part.
+        match message.get("content") {
+            None | Some(Value::Null | Value::String(_) | Value::Object(_) | Value::Array(_)) => {}
+            Some(_) => return Err("content must be a string, list, or object".to_string()),
+        }
+        if let Some(content) = message.get("content") {
+            let items: Vec<Value> = match content {
+                Value::Array(items) => items.clone(),
+                Value::Object(_) => vec![content.clone()],
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Vec::new(),
+            };
+            if !items.is_empty() && documents::has_document(&Value::Array(items.clone())) {
+                documents::expand_documents(&items)?;
+            }
         }
         message_text(message)?;
     }
