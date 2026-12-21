@@ -1,5 +1,5 @@
 //! The start-up shaping kit of the Basalt arm (`LC5b`, `PK2`): the
-//! [`ShapeModel`] handed to `shaper_sinks`, built the way the Python
+//! [`flowtilla_engine::shaping::ShapeModel`] handed to `shaper_sinks`, built the way the Python
 //! assembles the service's tokenizer, dialect and marks at start-up.
 //!
 //! The Python reads its tokenizer from the model file's sections
@@ -8,14 +8,14 @@
 //! `PackInfo::tokenizer`: `vocab.json`, `merges.txt`, `token_type.json`
 //! (`TOKENIZER_NEEDED`, `serve/server.py 351`) and the `pre` field of
 //! `tokenizer.json` (`serve/server.py 365`, defaulting to `"qwen35"` there).
-//! The kits over `Bpe` - `dialect_for` picks one from the pack
-//! (`serve/server.py` 495-498): [`qwen4_shape_model`] over `Qwen4Parser`
-//! and [`qwen_shape_model`] over `OutputParser`; [`deepseek41_shape_model`]
-//! (`PK3b`) is the `DeepSeek41` kit over `DeepseekParser`,
-//! [`gemma4_shape_model`] (P4) the `Gemma4` kit over `Gemma4Parser`, and
-//! [`museglimmer_shape_model`] is the `MuseGlimmer` kit over `GlimmerParser`.
+//! The kits over `Bpe` live in the families crate, as
+//! `flowtilla_families::<family>::engines::basalt::shape_model` - the qwen4
+//! kit over `Qwen4Parser` and the plain qwen kit over `OutputParser`
+//! (`serve/server.py` 495-498), the `DeepSeek41` kit over `DeepseekParser`
+//! (`PK3b`), the `Gemma4` kit over `Gemma4Parser` (P4), and the
+//! `MuseGlimmer` kit over `GlimmerParser` - and the server selects one
+//! through [`select_and_build`].
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,42 +23,7 @@ use flowtilla_engine::basalt::backend::session_task::SinkMaker;
 use flowtilla_engine::basalt::pack::{pack_info, Pack, PackInfo};
 use flowtilla_engine::basalt::render::RenderModel;
 pub use flowtilla_engine::family::{KitError, KitSettings};
-use flowtilla_engine::shaping::ShapeModel;
-use flowtilla_families::deepseek41::dialect::DeepseekParser;
-use flowtilla_families::gemma4::dialect::Gemma4Parser;
-use flowtilla_families::museglimmer::dialect::GlimmerParser;
-use flowtilla_families::qwen4::dialect::Qwen4Parser;
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::parse::OutputParser;
-
-/// Build the qwen4 shaping kit of one configured model from its pack's
-/// tokenizer sections: the `ShapeModel<Bpe, Qwen4Parser>` to hand to
-/// `shaper_sinks`.
-///
-/// The `Bpe` is leaked ONCE here (`Box::leak`): `ShapeModel.tok` is a
-/// `&'static` borrow (the Shaper borrows the tokenizer for the life of a
-/// reply), and the caller builds ONE kit per configured model at start-up and
-/// reuses it for every request and every model reload - a reload must reuse
-/// this same reference and never call this function twice for one pack.
-///
-/// # Errors
-///
-/// [`KitError::Missing`] when a [`flowtilla_families::kit::TOKENIZER_NEEDED`] section is not in the
-/// map; [`KitError::BadJson`] when `tokenizer.json` is not a JSON object;
-/// [`KitError::UnsupportedPre`] when the tokenizer refuses the `pre`
-/// ([`flowtilla_models::bpe::BpeError::UnsupportedPre`], mapped unchanged); [`KitError::NoDialect`]
-/// when the tokenizer builds the `pre` but this kit's shaping dialect is
-/// qwen4 only; [`KitError::Tokenizer`] when the sections do not build a
-/// `Bpe`; [`KitError::TagNotControl`] when one of the marked tags is not a
-/// single control token of the pack.
-///
-/// A wrapper over the families crate, until T2.6
-pub fn qwen4_shape_model(
-    tokenizer: &BTreeMap<String, Vec<u8>>,
-    settings: KitSettings,
-) -> Result<ShapeModel<Bpe, Qwen4Parser>, KitError> {
-    flowtilla_families::qwen4::engines::basalt::shape_model(tokenizer, settings)
-}
 
 /// Open a pack, read its info, and select its family through the registry:
 /// the template is the pack's `chat_template.jinja` from `info.tokenizer` as
@@ -99,120 +64,6 @@ pub fn qwen4_render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
         return None;
     }
     selected.family.render_model(tok, &info.tokenizer)
-}
-
-/// Build the plain Qwen shaping kit of one configured model from its pack's
-/// tokenizer sections: the `ShapeModel<Bpe, OutputParser>` the Qwen dialect
-/// shapes with (`basalt @ 0db0a4faa, serve/models/qwen.py 9-31`: the
-/// `OutputParser` of its `parser` (27-28), its `(IM_END, "<|endoftext|>")`
-/// `stop_texts` (12), and NO `marked_controls` of its own - the base class's
-/// empty tuple (`serve/models/__init__.py 35`) - so `Service.marks`
-/// (`serve/service.py 136-147`) is empty for every Qwen model).
-///
-/// The one leak is the same as [`qwen4_shape_model`]'s: ONE per configured
-/// model at start-up, reused for every request and reload.
-///
-/// # Errors
-///
-/// The refusals of [`qwen4_shape_model`] minus [`KitError::NoDialect`] and
-/// [`KitError::TagNotControl`]: the Qwen dialect reads no marked tag, and
-/// the pre check is the dialect's call (`dialect_for`, `PK2`), not this
-/// kit's - every pre the tokenizer builds is a Qwen pre here.
-///
-/// A wrapper over the families crate, until T2.6
-pub fn qwen_shape_model(
-    tokenizer: &BTreeMap<String, Vec<u8>>,
-    settings: KitSettings,
-) -> Result<ShapeModel<Bpe, OutputParser>, KitError> {
-    flowtilla_families::qwen::engines::basalt::shape_model(tokenizer, settings)
-}
-
-/// Build the DeepSeek-V4.1 shaping kit of one configured model from its
-/// pack's tokenizer sections: the `ShapeModel<Bpe, DeepseekParser>` the
-/// `DeepSeek41` dialect shapes with (`basalt @ 0db0a4faa,
-/// serve/models/deepseek41.py` 237-268: the `DeepseekParser` of its
-/// `parser` (264-265), its `(EOS,)` `stop_texts` (256), its
-/// `forced_call_ends_reply` (258) and `nothink_lead` (259), and NO
-/// `marked_controls` of its own - the base class's empty tuple
-/// (`serve/models/__init__.py` 35) - so `Service.marks`
-/// (`serve/service.py` 136-147) is empty for every `DeepSeek41` model).
-///
-/// The one leak is the same as [`qwen4_shape_model`]'s: ONE per configured
-/// model at start-up, reused for every request and reload.
-///
-/// # Errors
-///
-/// The refusals of [`qwen_shape_model`]: the Qwen kit's, minus its own
-/// dialect's words - the `DeepSeek41` dialect reads no marked tag either, and
-/// the pre check is the dialect's call (`dialect_for`, `PK3a`: the arch
-/// `deepseek41` decides), not this kit's - every pre the tokenizer builds is
-/// a `DeepSeek41` pre here, exactly as every pre is a Qwen pre there.
-///
-/// A wrapper over the families crate, until T2.6
-pub fn deepseek41_shape_model(
-    tokenizer: &BTreeMap<String, Vec<u8>>,
-    settings: KitSettings,
-) -> Result<ShapeModel<Bpe, DeepseekParser>, KitError> {
-    flowtilla_families::deepseek41::engines::basalt::shape_model(tokenizer, settings)
-}
-
-/// Build the Gemma 4 shaping kit of one configured model from its pack's
-/// tokenizer sections: the `ShapeModel<Bpe, Gemma4Parser>` the `Gemma4`
-/// dialect shapes with (`basalt @ 0db0a4faa, serve/models/gemma4.py`
-/// 388-420: the `Gemma4Parser` of its `parser` (419-420), its
-/// `(END_TURN, EOS, RESPONSE)` `stop_texts` (390), its `call_newlines` 0
-/// (392), and NO `marked_controls` of its own - the base class's empty tuple
-/// (`serve/models/__init__.py` 35) - so `Service.marks` (`serve/service.py`
-/// 136-147) is empty for every `Gemma4` model).
-///
-/// The one leak is the same as [`qwen4_shape_model`]'s: ONE per configured
-/// model at start-up, reused for every request and reload.
-///
-/// # Errors
-///
-/// The refusals of [`qwen_shape_model`]: the Qwen kit's, minus its own
-/// dialect's words - the `Gemma4` dialect reads no marked tag either, and the
-/// pre check is the dialect's call (`dialect_for`, P4: the arch `gemma4`
-/// decides), not this kit's - every pre the tokenizer builds is a `Gemma4`
-/// pre here, exactly as every pre is a Qwen pre there. (The `gemma4` pack's
-/// own pre - the Python's `SentencePiece` path, `tools/tokenizer.py` 88 - is
-/// the tokenizer port's refusal, [`KitError::UnsupportedPre`], until that
-/// path lands.)
-///
-/// A wrapper over the families crate, until T2.6
-pub fn gemma4_shape_model(
-    tokenizer: &BTreeMap<String, Vec<u8>>,
-    settings: KitSettings,
-) -> Result<ShapeModel<Bpe, Gemma4Parser>, KitError> {
-    flowtilla_families::gemma4::engines::basalt::shape_model(tokenizer, settings)
-}
-
-/// Build the Muse Glimmer shaping kit of one configured model from its
-/// pack's tokenizer sections: the `ShapeModel<Bpe, GlimmerParser>` the
-/// `MuseGlimmer` dialect shapes with (`basalt @ v0.10.0,
-/// serve/models/museglimmer.py` 237-243: the `GlimmerParser` of its
-/// `parser`, its `(EOT, END_TEXT)` `stop_texts` (239), and NO
-/// `marked_controls` of its own - the base class's empty tuple
-/// (`serve/models/__init__.py` 35) - so `Service.marks`
-/// (`serve/service.py` 136-147) is empty for every `MuseGlimmer` model).
-///
-/// The one leak is the same as [`qwen4_shape_model`]'s: ONE per configured
-/// model at start-up, reused for every request and reload.
-///
-/// # Errors
-///
-/// The refusals of [`qwen_shape_model`]: the Qwen kit's, minus its own
-/// dialect's words - the `MuseGlimmer` dialect reads no marked tag either, and
-/// the pre check is the dialect's call (`dialect_for`, `PK3a`: the arch
-/// `museglimmer` decides), not this kit's - every pre the tokenizer builds is
-/// a `MuseGlimmer` pre here, exactly as every pre is a Qwen pre there.
-///
-/// A wrapper over the families crate, until T2.6
-pub fn museglimmer_shape_model(
-    tokenizer: &BTreeMap<String, Vec<u8>>,
-    settings: KitSettings,
-) -> Result<ShapeModel<Bpe, GlimmerParser>, KitError> {
-    flowtilla_families::museglimmer::engines::basalt::shape_model(tokenizer, settings)
 }
 
 /// The chat render of a pack by the pack's family, as Python picks it

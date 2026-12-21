@@ -2114,7 +2114,7 @@ fn a_vision_dynamic_model_does_not_answer_the_no_vision_400() {
 /// and those single bytes would stop any reply carrying an `o` or an `e`,
 /// a collision the real pack's one-id control never has. The fake ENGINE
 /// never reads the pack; the binary's start-up does (`main.rs`'s Basalt arm
-/// builds the `deepseek41_shape_model` kit off it).
+/// builds the `flowtilla_families::deepseek41::engines::basalt::shape_model` kit off it).
 fn write_deepseek_pack(dir: &Path) {
     const EOS_ID: usize = 262;
     let meta = serde_json::to_vec(&json!({

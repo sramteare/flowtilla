@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use crate::qwen4::dialect::{effort_level, mark, EffortInput, Qwen4Parser};
+use crate::qwen4::dialect::{effort_level, mark, Qwen4Parser};
 use crate::qwen4::encoding::EncodeOptions;
 use crate::registry::{is_qwen4_template, QWEN4_PROTOCOL};
 use flowtilla_engine::basalt::render::RenderModel;
@@ -10,6 +10,7 @@ use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::parse::CALL_START;
 use serde_json::{Map, Value};
 
