@@ -38,6 +38,8 @@ impl Renderer for Ernie55Renderer {
             thinking,
             effort,
             preserve,
+            // ERNIE's `format_kwargs` is the base `{}` (no override in `serve/models/ernie55.py`).
+            response_format: _,
         } = *input;
         render(model, messages, tools, thinking, effort, preserve)
     }
