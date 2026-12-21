@@ -547,9 +547,7 @@ fn pfm_int_value(token: &[u8]) -> Option<i64> {
         if !byte.is_ascii_digit() {
             return None;
         }
-        value = value
-            .checked_mul(10)?
-            .checked_add(i64::from(byte - b'0'))?;
+        value = value.checked_mul(10)?.checked_add(i64::from(byte - b'0'))?;
         prev_digit = true;
     }
     if !prev_digit {
