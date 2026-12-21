@@ -34131,6 +34131,757 @@
   },
   {
    "deltas": [
+    "[TOOL_CALLS]f[ARGS]{\"a\": -0}"
+   ],
+   "feeds": [
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_start",
+       "text": ""
+      },
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": "{\"a\": -0}"
+      }
+     ],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "a": 0
+      },
+      "name": "f"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "neg_zero_args",
+   "rust_differs": "Python's json.loads reads -0 as the integer 0, so the call is a tool_call with 0; serde_json reads -0 as the float -0.0, so Rust's tool_call carries -0.0",
+   "state_after_finish": "content",
+   "stream_tools": true
+  },
+  {
+   "deltas": [
+    "[TOOL_CALLS]f[ARGS]{\"a\": -0}"
+   ],
+   "feeds": [
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "a": 0
+      },
+      "name": "f"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "neg_zero_args/nostream",
+   "rust_differs": "Python's json.loads reads -0 as the integer 0, so the call is a tool_call with 0; serde_json reads -0 as the float -0.0, so Rust's tool_call carries -0.0",
+   "state_after_finish": "content",
+   "stream_tools": false
+  },
+  {
+   "deltas": [
+    "[",
+    "T",
+    "O",
+    "O",
+    "L",
+    "_",
+    "C",
+    "A",
+    "L",
+    "L",
+    "S",
+    "]",
+    "f",
+    "[",
+    "A",
+    "R",
+    "G",
+    "S",
+    "]",
+    "{",
+    "\"",
+    "a",
+    "\"",
+    ":",
+    " ",
+    "-",
+    "0",
+    "}"
+   ],
+   "feeds": [
+    {
+     "buf": "[",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[T",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_C",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CA",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CAL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CALL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CALLS",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[A",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[AR",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[ARG",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[ARGS",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_start",
+       "text": ""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": "{"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": "\""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": "a"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": "\""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": ":"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": " "
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": "-"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": "0"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": "}"
+      }
+     ],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "a": 0
+      },
+      "name": "f"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "neg_zero_args/chars",
+   "rust_differs": "Python's json.loads reads -0 as the integer 0, so the call is a tool_call with 0; serde_json reads -0 as the float -0.0, so Rust's tool_call carries -0.0",
+   "state_after_finish": "content",
+   "stream_tools": true
+  },
+  {
+   "deltas": [
+    "[",
+    "T",
+    "O",
+    "O",
+    "L",
+    "_",
+    "C",
+    "A",
+    "L",
+    "L",
+    "S",
+    "]",
+    "f",
+    "[",
+    "A",
+    "R",
+    "G",
+    "S",
+    "]",
+    "{",
+    "\"",
+    "a",
+    "\"",
+    ":",
+    " ",
+    "-",
+    "0",
+    "}"
+   ],
+   "feeds": [
+    {
+     "buf": "[",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[T",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_C",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CA",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CAL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CALL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CALLS",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[A",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[AR",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[ARG",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[ARGS",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "a": 0
+      },
+      "name": "f"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "neg_zero_args/chars/nostream",
+   "rust_differs": "Python's json.loads reads -0 as the integer 0, so the call is a tool_call with 0; serde_json reads -0 as the float -0.0, so Rust's tool_call carries -0.0",
+   "state_after_finish": "content",
+   "stream_tools": false
+  },
+  {
+   "deltas": [
+    "[TO",
+    "OL_",
+    "CAL",
+    "LS]",
+    "f[A",
+    "RGS",
+    "]{\"",
+    "a\":",
+    " -0",
+    "}"
+   ],
+   "feeds": [
+    {
+     "buf": "[TO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CAL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[A",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[ARGS",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_start",
+       "text": ""
+      },
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": "{\""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": "a\":"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": " -0"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "f"
+       },
+       "kind": "tool_args",
+       "text": "}"
+      }
+     ],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "a": 0
+      },
+      "name": "f"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "neg_zero_args/chunks3",
+   "rust_differs": "Python's json.loads reads -0 as the integer 0, so the call is a tool_call with 0; serde_json reads -0 as the float -0.0, so Rust's tool_call carries -0.0",
+   "state_after_finish": "content",
+   "stream_tools": true
+  },
+  {
+   "deltas": [
+    "[TO",
+    "OL_",
+    "CAL",
+    "LS]",
+    "f[A",
+    "RGS",
+    "]{\"",
+    "a\":",
+    " -0",
+    "}"
+   ],
+   "feeds": [
+    {
+     "buf": "[TO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CAL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[A",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "f[ARGS",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "a": 0
+      },
+      "name": "f"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "neg_zero_args/chunks3/nostream",
+   "rust_differs": "Python's json.loads reads -0 as the integer 0, so the call is a tool_call with 0; serde_json reads -0 as the float -0.0, so Rust's tool_call carries -0.0",
+   "state_after_finish": "content",
+   "stream_tools": false
+  },
+  {
+   "deltas": [
     "[TOOL_CALLS]f[ARGS]{\"code\": \"[TOOL_CALLS]not_a_call\", \"x\": 1}[TOOL_CALLS]g[ARGS]{\"y\": 2}"
    ],
    "feeds": [

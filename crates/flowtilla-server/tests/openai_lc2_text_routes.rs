@@ -17,15 +17,17 @@
 //! raised behind them.
 
 #![allow(
+    clippy::disallowed_types,
     clippy::doc_markdown,
     clippy::expect_used,
+    clippy::option_option,
     clippy::too_many_lines,
     clippy::unwrap_used
 )]
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use flowtilla_engine::generate::{document_frame, ChatMessage, ContentPart, ReasoningSpec, ToolSpec};
 use flowtilla_router::api::ModelId;
@@ -56,6 +58,10 @@ fn no_port_body() -> Value {
 struct FakeText {
     tag: String,
     parse_special: AtomicU8,
+    /// The `response_format` of the last `render` ask: `None` before any
+    /// render, else what the route handed the port (`Some(None)` for plain
+    /// text).
+    seen_format: Mutex<Option<Option<Value>>>,
 }
 
 impl FakeText {
@@ -67,7 +73,14 @@ impl FakeText {
         Arc::new(Self {
             tag: tag.to_string(),
             parse_special: AtomicU8::new(0),
+            seen_format: Mutex::new(None),
         })
+    }
+
+    /// The `response_format` the port was last rendered with, or `None` if
+    /// it was never rendered at all.
+    fn seen_format(&self) -> Option<Option<Value>> {
+        self.seen_format.lock().expect("seen_format lock").clone()
     }
 
     /// The `parse_special` the port was last asked with, or `None` if it was
@@ -104,7 +117,9 @@ impl ModelText for FakeText {
         messages: &[ChatMessage],
         tools: &[ToolSpec],
         reasoning: &ReasoningSpec,
+        response_format: Option<&Value>,
     ) -> Result<String, String> {
+        *self.seen_format.lock().expect("seen_format lock") = Some(response_format.cloned());
         let contents: Vec<String> = messages
             .iter()
             .map(|message| {
@@ -310,4 +325,46 @@ async fn a_text_route_that_names_no_model_goes_to_the_shown_models_port() {
     let (status, answer) = server.post("/detokenize", json!({"tokens": [104, 105]})).await;
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer, json!({"content": "A:hi"}), "the shown model's port answers");
+}
+
+// t7: `response_format` on `/apply-template`, against the golden corpus
+// `tools/text_route_format_fixtures.py` generates: a bad format is the 400
+// `invalid_request_error` with Python's text (the bad `tool_choice` first,
+// where the request holds both), and a good one reaches `ModelText::render`.
+
+/// The text-route format corpus, read from the server crate's test data.
+fn text_route_format_corpus() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/text_route_format/corpus.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("bad json in {}: {e}", path.display()))
+}
+
+#[tokio::test]
+async fn apply_template_checks_the_response_format() {
+    let port = FakeText::new();
+    let server = one_model(Arc::clone(&port)).await;
+    let corpus = text_route_format_corpus();
+    for row in corpus["refusals"].as_array().expect("refusals") {
+        if row["route"].as_str() != Some("apply-template") {
+            continue;
+        }
+        let name = row["name"].as_str().unwrap_or("<unnamed>");
+        let (status, answer) = server.post("/apply-template", row["request"].clone()).await;
+        assert_eq!(status, 400, "{name}: {answer}");
+        assert_eq!(answer["error"]["type"], "invalid_request_error", "{name}: {answer}");
+        assert_eq!(answer["error"]["message"], row["error"], "{name}: {answer}");
+    }
+    for row in corpus["prompts"].as_array().expect("prompts") {
+        if row["route"].as_str() != Some("apply-template") {
+            continue;
+        }
+        let name = row["name"].as_str().unwrap_or("<unnamed>");
+        let (status, answer) = server.post("/apply-template", row["request"].clone()).await;
+        assert_eq!(status, 200, "{name}: {answer}");
+        assert_eq!(
+            port.seen_format(),
+            Some(Some(row["response_format"].clone())),
+            "{name}: the format reaches `ModelText::render`"
+        );
+    }
 }

@@ -918,6 +918,29 @@ rust = [
   "crates/flowtilla-server/src/startup/mod.rs",
 ]
 
+[goldens.response_format_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/mistral5/response_format_corpus.json",
+]
+args = []
+family = "render"
+python = [
+  "serve/api/responses.py::text_format",
+  "serve/api/structured.py::anthropic_format",
+  "serve/models/mistral5.py::Mistral5.format_kwargs",
+  "serve/models/mistral5.py::Mistral5Template.render_spans",
+  "serve/models/__init__.py::Dialect.format_kwargs",
+]
+rust = [
+  "crates/flowtilla-engine/src/generate.rs",
+  "crates/flowtilla-engine/src/basalt/render.rs",
+  "crates/flowtilla-api/src/openai/request.rs",
+  "crates/flowtilla-api/src/responses/request.rs",
+  "crates/flowtilla-api/src/anthropic/request.rs",
+  "crates/flowtilla-families/src/mistral5/engines/basalt.rs",
+]
+
 [goldens.router_view_fixtures]
 ref = "v0.7.1-70"
 outputs = [
@@ -1011,6 +1034,35 @@ rust = [
   "crates/flowtilla-engine/src/basalt/session/solo.rs",
   "crates/flowtilla-engine/src/basalt/session/text_prompt.rs",
   "crates/flowtilla-engine/src/basalt/wire.rs",
+]
+
+[goldens.text_route_format_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-server/tests/data/text_route_format/corpus.json"]
+args = ["--pack"]
+family = "api"
+python = [
+  "serve/api/structured.py::check_format",
+  "serve/api/structured.py::anthropic_format",
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::openai_to_messages",
+  "serve/handler_raw.py::RawRoutes._apply_template",
+  "serve/handler_raw.py::RawRoutes._count_tokens",
+  "serve/models/__init__.py::dialect_for",
+  "serve/models/mistral5.py::Mistral5.format_kwargs",
+  "serve/models/mistral5.py::Mistral5Template.render_spans",
+  "serve/prompt.py::PromptText",
+  "serve/prompt.py::PromptText.ids",
+  "serve/server.py::tokenizer_of",
+  "serve/tool_calls.py::forced_call",
+  "serve/util/text.py::stop_strings",
+]
+rust = [
+  "crates/flowtilla-api/src/openai/request.rs",
+  "crates/flowtilla-api/src/anthropic/request.rs",
+  "crates/flowtilla-server/src/model_text.rs",
+  "crates/flowtilla-server/src/routes/util.rs",
+  "crates/flowtilla-server/src/routes/messages.rs",
 ]
 
 [goldens.text_routes_fixtures]

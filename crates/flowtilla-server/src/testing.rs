@@ -247,7 +247,11 @@ impl TestServer {
             .map_err(|err| err.to_string())?;
         let port = listener.local_addr().map_err(|err| err.to_string())?.port();
         tokio::spawn(async move {
-            let _ = axum::serve::serve(listener, router).await;
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<crate::conn::ConnInfo>(),
+            )
+            .await;
         });
         Ok(Self {
             port,

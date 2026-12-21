@@ -23,6 +23,11 @@ flowtilla-models = { path = "../flowtilla-models" }
 flowtilla-families = { path = "../flowtilla-families" }
 flowtilla-router = { path = "../flowtilla-router" }
 flowtilla-api = { path = "../flowtilla-api" }
+# STABILITY: `conn.rs` duplicates the accepted socket to arm `TCP_USER_TIMEOUT`
+# on the two UI streams. 0.6.5 is the version already in `Cargo.lock`; `all`
+# is the feature socket2 0.6 gates `set_tcp_user_timeout`/`tcp_user_timeout`
+# behind (the `TCP_USER_TIMEOUT` setsockopt).
+socket2 = { version = "0.6.5", features = ["all"] }
 axum = "0.8"
 # Task LC5: `rt-multi-thread` for the binary's runtime, `signal` for the
 # SIGINT/SIGTERM shutdown (`tokio::signal::unix`).
