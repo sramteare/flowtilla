@@ -12,7 +12,7 @@ use crate::generate::GenRequest;
 use crate::outcome::EngineError;
 
 use super::session_run::{unlink_resolved, Bound, Task};
-use super::session_task::{not_sent_prompt_len, CtlOutcome, EncodeOutcome, SessionJob, NOT_SENT};
+use super::session_task::{not_sent_prompt_len, CtlOutcome, EncodeOutcome, SessionJob, SideOutcome, NOT_SENT};
 
 impl Task {
     /// The loop's exit over a closed engine (the `events` channel ended, or its request
@@ -80,6 +80,7 @@ impl Task {
         // first - `enc_eof` on the replies' `Closed` - this is the guard for
         // every exit that is not.)
         self.enc_eof();
+        self.side_eof();
     }
 
     /// Close and drain the request channel: a `SessionJob::Request` that was submitted but
@@ -111,6 +112,9 @@ impl Task {
                 // gone instead of waiting on a task that ended.
                 SessionJob::Encode(command) => {
                     let _ = command.reply.send(EncodeOutcome::Dead(NOT_SENT.to_string()));
+                }
+                SessionJob::Side(command) => {
+                    let _ = command.reply.send(SideOutcome::Dead("the engine ended".to_string()));
                 }
                 // Fix 1: the command's death wears the shape the task's own
                 // alive check answers (`ctl_take`: "the engine is not

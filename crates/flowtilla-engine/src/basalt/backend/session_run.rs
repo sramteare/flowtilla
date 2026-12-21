@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::backend::Ready;
 use crate::basalt::argv::Vision;
@@ -35,7 +35,8 @@ pub(super) use super::session_run_live::{Bound, Live, RequestSide, SinkStops};
 use super::session_run_mark::Mark;
 use super::session_run_side;
 use super::session_task::{
-    EncodeCommand, PendingCtl, PendingEnc, SessionHandle, SessionJob, SessionRequest, SilenceBounds, SinkMaker,
+    EncodeCommand, PendingCtl, PendingEnc, SessionHandle, SessionJob, SessionRequest, SideOutcome, SilenceBounds,
+    SinkMaker,
 };
 use super::sleep_book::SuspendState;
 
@@ -146,7 +147,12 @@ impl SessionTask {
             slot_ends,
         } = lines;
         let (tx, events) = mpsc::unbounded_channel();
-        for (which, rx) in [(Channel::Ctl, control), (Channel::Prompt, prompt), (Channel::Enc, enc)] {
+        for (which, rx) in [
+            (Channel::Ctl, control),
+            (Channel::Prompt, prompt),
+            (Channel::Enc, enc),
+            (Channel::Cache, cache),
+        ] {
             let tx = tx.clone();
             tokio::spawn(pump(rx, which, tx));
         }
@@ -155,7 +161,7 @@ impl SessionTask {
             tokio::spawn(pump(rx, Channel::Slot(index), tx));
         }
         tokio::spawn(session_run_side::side(
-            info, conv, trace, cache, fatal, figures, tm9, generation,
+            info, conv, trace, fatal, figures, tm9, generation,
         ));
         let (requests_tx, requests) = mpsc::unbounded_channel();
         let mut task = Task::new(handles, ready, can_stop, sinks, slot_ends, bounds, generation);
@@ -185,6 +191,7 @@ async fn pump(rx: mpsc::UnboundedReceiver<RoutedLine>, which: Channel, tx: mpsc:
             Channel::Ctl => Event::Ctl(line),
             Channel::Prompt => Event::Prompt(line),
             Channel::Enc => Event::Enc(line),
+            Channel::Cache => Event::Cache(line),
             Channel::Slot(index) => Event::Slot(index, line),
         };
         if tx.send(event).is_err() {
@@ -204,6 +211,7 @@ pub(super) enum Event {
     /// off the `Dest::Enc` queue Python's FIFO kept to itself (process.py:571,
     /// 930-965).
     Enc(RoutedLine),
+    Cache(RoutedLine),
     Closed(Channel),
     /// The background encode of a rendered prompt's ids finished (C1a round 3b): the ids (or the
     /// encode's error text) are in the cell the request's sink reads, and the request that PARKED
@@ -289,6 +297,7 @@ pub(super) enum Channel {
     Prompt,
     /// The encode replies' queue (`MV1b` slice 5).
     Enc,
+    Cache,
 }
 
 /// The session task: every live core, the board they share, and the routing that gives each core
@@ -316,6 +325,8 @@ pub(super) struct Task {
     /// [`enc_event`](super::session_run_enc)): Python's caller holding the FIFO
     /// and the control lines across `_encode` (process.py:930-965).
     pub(super) enc_pending: Option<PendingEnc>,
+    /// Engine answers carry no id: a call that timed out leaves its sender here, and the next Side replaces it. A late answer that arrives BEFORE the next send is dropped; one that arrives AFTER the next send is taken as the new call's answer. Python has the same window: `ProcessEngine.clear_cache` drains `cache_q` only of answers that came before its send. Parity, documented, not fixed.
+    pub(super) side_pending: Option<oneshot::Sender<SideOutcome>>,
     /// The encode jobs waiting for the lines to be free (`MV1b` slice 5):
     /// Python's service FIFO holds them until the encode's turn (process.py:934-940).
     pub(super) enc_q: VecDeque<EncodeCommand>,
@@ -437,6 +448,7 @@ impl Task {
             pending_ctl: VecDeque::new(),
             ctl_pending: None,
             enc_pending: None,
+            side_pending: None,
             enc_q: VecDeque::new(),
             prompt_q: VecDeque::new(),
             slot_owner: vec![None; batch],

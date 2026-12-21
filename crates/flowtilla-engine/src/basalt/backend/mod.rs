@@ -3,6 +3,7 @@
 //! Owned by LA4. Kept as a directory so further backend pieces (process
 //! supervision, stdin writer) can join without touching sibling modules.
 
+mod cache_clear;
 pub mod conv;
 mod conv_read;
 mod drop;
@@ -26,6 +27,7 @@ mod session_run_mark;
 mod session_run_media;
 mod session_run_passes;
 mod session_run_side;
+mod session_run_side_cmd;
 mod session_run_steps;
 mod session_run_steps_clock;
 mod session_run_steps_settle;
