@@ -11,7 +11,7 @@ The goldens are `crates/flowtilla-models/tests/data/vision/goldens.json`.
 What they pin:
 
 * the EXIF Orientation mapping of `serve/engine/vision.py::Vision._converted`
-  (`ImageOps.exif_transpose`), verified here losslessly with PNGs carrying an
+  (`ImageOps.exif_transpose`), verified here losslessly with PNG files carrying an
   eXIf chunk (JPEG is lossy, so the JPEG cases below check structure, not
   exact pixels);
 * the pixels of `Vision.normalize`'s conversion path
