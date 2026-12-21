@@ -120,6 +120,7 @@ pub fn shape_model(
         // The model's parser factory, `Ernie55.parser`
         // (`serve/models/ernie55.py::Ernie55.parser`): the `Ernie55Parser`.
         parser: Ernie55Parser::new,
+        forced_opening: dialect::forced_opening,
         caps: ShapeCaps {
             // The Basalt wire engine takes `stop_soon`; the
             // per-request grammar flag is overwritten by the sink mapping.

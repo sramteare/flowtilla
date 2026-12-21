@@ -25,7 +25,7 @@ use flowtilla_engine::shaping::{
     shaper_sinks, AnswerRoom, ShapeCaps, ShapeDialect, ShapeEncode, ShapeModel, ShaperSink,
 };
 use flowtilla_models::byte_tok::ByteTokenizer;
-use flowtilla_models::parse::OutputParser;
+use flowtilla_models::parse::{OutputParser, CALL_START};
 
 use crate::shaper_dialect::{marks, qwen_shape_dialect};
 
@@ -415,6 +415,15 @@ pub fn sink_with_cell(req: &GenRequest, cell: PromptIdsCell) -> ShaperSink<ByteT
     ShaperSink::for_request(&model(""), req, &facts)
 }
 
+/// The Qwen opening, exactly what `forced_call`'s `None` branch returns
+/// (`flowtilla_models::parse::forced_call`).
+fn qwen_forced_opening(name: Option<&str>) -> String {
+    match name {
+        Some(n) if !n.is_empty() => format!("{CALL_START}\n<function={n}>\n"),
+        _ => format!("{CALL_START}\n"),
+    }
+}
+
 /// The kit behind [`maker`].
 fn kit(ban: &str) -> ShapeModel<ByteTokenizer, OutputParser> {
     // `ShapeModel.tok` is a `&'static` borrow: the `Box::leak` the start-up wiring does.
@@ -427,6 +436,7 @@ fn kit(ban: &str) -> ShapeModel<ByteTokenizer, OutputParser> {
         },
         marks: marks(),
         parser: OutputParser::new,
+        forced_opening: qwen_forced_opening,
         caps: ShapeCaps {
             soft_stops: false,
             ban_allowed: true,

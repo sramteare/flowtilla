@@ -129,6 +129,7 @@ pub fn shape_model(
         // The model's parser factory, `Gemma4.parser`
         // (serve/models/gemma4.py 419-420): the `Gemma4Parser`.
         parser: Gemma4Parser::new,
+        forced_opening: dialect::forced_opening,
         caps: ShapeCaps {
             // The Basalt wire engine takes `stop_soon` (S1897); the
             // per-request grammar flag is overwritten by the sink mapping

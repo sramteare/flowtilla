@@ -109,6 +109,7 @@ pub fn shape_model(
         // The model's parser factory, `DeepSeek41.parser`
         // (serve/models/deepseek41.py 264-265): the `DeepseekParser`.
         parser: DeepseekParser::new,
+        forced_opening: dialect::forced_opening,
         caps: ShapeCaps {
             // The Basalt wire engine takes `stop_soon` (S1897); the
             // per-request grammar flag is overwritten by the sink mapping

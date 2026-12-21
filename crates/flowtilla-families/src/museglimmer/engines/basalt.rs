@@ -123,6 +123,7 @@ pub fn shape_model(
         // The model's parser factory, `MuseGlimmer.parser`
         // (serve/models/museglimmer.py 237-243): the `GlimmerParser`.
         parser: GlimmerParser::new,
+        forced_opening: dialect::forced_opening,
         caps: ShapeCaps {
             // The Basalt wire engine takes `stop_soon` (S1897); the
             // per-request grammar flag is overwritten by the sink mapping
