@@ -1,0 +1,2708 @@
+{
+ "anthropic": [
+  {
+   "name": "text_document_alone",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nDOC ALONE\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "data": "DOC ALONE",
+         "type": "text"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "text_document_beside_text",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "before",
+        "type": "text"
+       },
+       {
+        "text": "\n\n<document name=\"document\">\nDOC\n</document>\n\n",
+        "type": "text"
+       },
+       {
+        "text": "after",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "before",
+        "type": "text"
+       },
+       {
+        "source": {
+         "data": "DOC",
+         "type": "text"
+        },
+        "type": "document"
+       },
+       {
+        "text": "after",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "text_document_in_tool_result",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "caption",
+        "type": "text"
+       },
+       {
+        "text": "\n\n<document name=\"document\">\nDOC2\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "tool"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "content": [
+         {
+          "text": "caption",
+          "type": "text"
+         },
+         {
+          "source": {
+           "data": "DOC2",
+           "type": "text"
+          },
+          "type": "document"
+         }
+        ],
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "text_document_in_system",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "sys",
+        "type": "text"
+       },
+       {
+        "text": "\n\n<document name=\"document\">\nSDOC\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "system"
+     },
+     {
+      "content": [
+       {
+        "text": "hi",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": "hi",
+      "role": "user"
+     }
+    ],
+    "system": [
+     {
+      "text": "sys",
+      "type": "text"
+     },
+     {
+      "source": {
+       "data": "SDOC",
+       "type": "text"
+      },
+      "type": "document"
+     }
+    ]
+   }
+  },
+  {
+   "name": "content_document_with_image",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\n",
+        "type": "text"
+       },
+       {
+        "text": "cap",
+        "type": "text"
+       },
+       {
+        "type": "image",
+        "url": "data:image/png;base64,UE5HREFUQQ=="
+       },
+       {
+        "text": "\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "content": [
+          {
+           "text": "cap",
+           "type": "text"
+          },
+          {
+           "source": {
+            "data": "UE5HREFUQQ==",
+            "media_type": "image/png",
+            "type": "base64"
+           },
+           "type": "image"
+          }
+         ],
+         "type": "content"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_image_media",
+   "out": {
+    "error": "document 'document': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "data": "iVBORw==",
+         "media_type": "image/png",
+         "type": "base64"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "pdf_document",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\" pages=\"1\">\n[page 1]\nHello\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "data": "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA0NCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDEwMCA3MDAgVGQgKEhlbGxvKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMyOCAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjM5OAolJUVPRgo=",
+         "media_type": "application/pdf",
+         "type": "base64"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "rust_differs": "PDF documents are not read by this server yet (text documents are)",
+   "rust_error": "document 'document': PDF documents are not read by this server yet (text documents are)"
+  }
+ ],
+ "openai": [
+  {
+   "name": "file_document_alone",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"a.txt\">\nFILE ALONE\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {
+         "file_data": "data:text/plain;base64,RklMRSBBTE9ORQ==",
+         "filename": "a.txt"
+        },
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "file_document_beside_text",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "before",
+        "type": "text"
+       },
+       {
+        "text": "\n\n<document name=\"document\">\nFILE\n</document>\n\n",
+        "type": "text"
+       },
+       {
+        "text": "after",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "before",
+        "type": "text"
+       },
+       {
+        "file": {
+         "file_data": "data:text/plain;base64,RklMRQ=="
+        },
+        "type": "file"
+       },
+       {
+        "text": "after",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "file_document_in_tool_message",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nTOOLDOC\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "tool"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {
+         "file_data": "data:text/plain;base64,VE9PTERPQw=="
+        },
+        "type": "file"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "name": "file_document_percent_encoded",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nHello from percent\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {
+         "file_data": "data:text/plain,Hello%20from%20percent"
+        },
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_file_id",
+   "out": {
+    "error": "file: this server keeps no files, so a file_id cannot be read; send the file's bytes as file_data (a data: URL)"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {
+         "file_id": "file-1"
+        },
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "docx_document",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\n\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {
+         "file_data": "data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAARAAAAd29yZC9kb2N1bWVudC54bWw8eC8+UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDx4Lz5QSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAEQAAAAAAAAAAAAAAgAEAAAAAd29yZC9kb2N1bWVudC54bWxQSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAEwAAAAAAAAAAAAAAgAEzAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLBQYAAAAAAgACAIAAAABoAAAAAAA="
+        },
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "rust_differs": "Office documents are not read by this port",
+   "rust_error": "document 'document': Word (.docx) documents are not read by this server yet (text documents are)"
+  },
+  {
+   "name": "file_url_document",
+   "out": {
+    "error": "document 'report.txt': image source refused by server policy: the client's address is unknown, so an http(s) URL needs --image-url-host HOST on the server. A data: URL always works."
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {
+         "file_url": "https://example.com/report.txt"
+        },
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "rust_differs": "URL documents are not fetched by this port",
+   "rust_error": "document 'report.txt': documents named by URL or path are not read by this server yet; send the file's bytes"
+  }
+ ],
+ "parts": [
+  {
+   "content": [
+    {
+     "type": "file"
+    }
+   ],
+   "name": "file_without_file_object",
+   "out": {
+    "error": "a file part needs a \"file\" object with file_data"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": "notes.txt",
+     "type": "file"
+    }
+   ],
+   "name": "file_with_non_object_file",
+   "out": {
+    "error": "a file part needs a \"file\" object with file_data"
+   }
+  },
+  {
+   "content": [
+    {
+     "type": "input_file"
+    }
+   ],
+   "name": "input_file_without_any_field",
+   "out": {
+    "error": "a input_file part needs file_data (a data: URL with the file's bytes) or file_url"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {},
+     "type": "file"
+    }
+   ],
+   "name": "file_with_empty_file_object",
+   "out": {
+    "error": "a file part needs file_data (a data: URL with the file's bytes) or file_url"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_id": "file-123"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_with_file_id",
+   "out": {
+    "error": "file: this server keeps no files, so a file_id cannot be read; send the file's bytes as file_data (a data: URL)"
+   }
+  },
+  {
+   "content": [
+    {
+     "file_id": "file-123",
+     "type": "input_file"
+    }
+   ],
+   "name": "input_file_with_file_id",
+   "out": {
+    "error": "input_file: this server keeps no files, so a file_id cannot be read; send the file's bytes as file_data (a data: URL)"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:text/plain;base64,SGVsbG8=",
+      "filename": "hello.txt"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_base64_data_url",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"hello.txt\">\nHello\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:text/plain,Hello%20World%0ASecond%20line"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_percent_encoded_data_url",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nHello World\nSecond line\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:text/plain;charset=utf-8,Hello%20there"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_percent_encoded_charset",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nHello there\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "SGVsbG8gYmFyZQ=="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_bare_base64",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nHello bare\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "aGVs\nbG8=\r\n"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_line_wrapped_base64",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nhello\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "aGVs bG8="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_line_wrapped_base64_spaces",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nhello\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "!!!not-base64!!!"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_invalid_base64",
+   "out": {
+    "error": "file file_data is not valid base64"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "QQ"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_unpadded_base64",
+   "out": {
+    "error": "file file_data is not valid base64"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": 123
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_non_string",
+   "out": {
+    "error": "file: file_data must be a string"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "",
+      "file_id": "file-9"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_empty_then_file_id",
+   "out": {
+    "error": "file: this server keeps no files, so a file_id cannot be read; send the file's bytes as file_data (a data: URL)"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": ""
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_empty_only",
+   "out": {
+    "error": "a file part needs file_data (a data: URL with the file's bytes) or file_url"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "DATA:TEXT/PLAIN;BASE64,c2hvdXQ="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_uppercase_data_url",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nshout\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:text/plain;Base64,Y2FzZQ=="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_base64_param_case",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\ncase\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:;base64,ZW1wdHkgbWVkaWE="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_empty_media_base64",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nempty media\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_url": "https://example.com/report.txt"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_url_https",
+   "out": {
+    "error": "document 'report.txt': image source refused by server policy: the client's address is unknown, so an http(s) URL needs --image-url-host HOST on the server. A data: URL always works."
+   },
+   "rust_differs": "URL documents are not fetched by this port",
+   "rust_error": "document 'report.txt': documents named by URL or path are not read by this server yet; send the file's bytes"
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_url": "https://example.com/x.bin",
+      "filename": "named.txt"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_url_with_filename",
+   "out": {
+    "error": "document 'named.txt': image source refused by server policy: the client's address is unknown, so an http(s) URL needs --image-url-host HOST on the server. A data: URL always works."
+   },
+   "rust_differs": "URL documents are not fetched by this port",
+   "rust_error": "document 'named.txt': documents named by URL or path are not read by this server yet; send the file's bytes"
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_url": "/tmp/docs/report.txt"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_url_local_path",
+   "out": {
+    "error": "document 'report.txt': image source refused by server policy: the client's address is unknown, so a file path needs --image-dir on the server. A data: URL always works."
+   },
+   "rust_differs": "path documents are not read by this port",
+   "rust_error": "document 'report.txt': documents named by URL or path are not read by this server yet; send the file's bytes"
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_url": ""
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_url_empty_string",
+   "out": {
+    "error": "a file part needs file_data (a data: URL with the file's bytes) or file_url"
+   }
+  },
+  {
+   "content": [
+    {
+     "file_url": "https://example.com/x.txt",
+     "type": "input_file"
+    }
+   ],
+   "name": "input_file_file_url",
+   "out": {
+    "error": "document 'x.txt': image source refused by server policy: the client's address is unknown, so an http(s) URL needs --image-url-host HOST on the server. A data: URL always works."
+   },
+   "rust_differs": "URL documents are not fetched by this port",
+   "rust_error": "document 'x.txt': documents named by URL or path are not read by this server yet; send the file's bytes"
+  },
+  {
+   "content": [
+    {
+     "file_data": "data:text/plain;base64,aW5wdXQgaGVsbG8=",
+     "filename": "notes.txt",
+     "type": "input_file"
+    }
+   ],
+   "name": "input_file_data_url",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"notes.txt\">\ninput hello\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file_data": "ZmxhdA==",
+     "type": "input_file"
+    }
+   ],
+   "name": "input_file_bare_base64",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nflat\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file_data": 42,
+     "type": "input_file"
+    }
+   ],
+   "name": "input_file_non_string_file_data",
+   "out": {
+    "error": "input_file: file_data must be a string"
+   }
+  },
+  {
+   "content": [
+    {
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_no_source",
+   "out": {
+    "error": "a document block needs a source object"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": "text",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_non_object_source",
+   "out": {
+    "error": "a document block needs a source object"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "aGVsbG8gd29ybGQ=",
+      "media_type": "text/plain",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_text_plain",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nhello world\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "d2l0aCBjaGFyc2V0",
+      "media_type": "text/plain; charset=utf-8",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_text_charset",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nwith charset\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "IyBUaXRsZQ==",
+      "media_type": "TEXT/MARKDOWN",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_uppercase_markdown",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\n# Title\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "eyJhIjogMX0=",
+      "media_type": "application/json",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_json",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\n{\"a\": 1}\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "IyEvYmluL3NoCmVjaG8gaGk=",
+      "media_type": "application/x-sh",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_shell",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\n#!/bin/sh\necho hi\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "bm8gbWVkaWE=",
+      "media_type": "",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_empty_media",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nno media\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "bm8gbWVkaWEgZmllbGQ=",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_missing_media",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nno media field\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "bnVsbCBtZWRpYQ==",
+      "media_type": null,
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_null_media",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nnull media\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "b2N0ZXQgdGV4dA==",
+      "media_type": "application/octet-stream",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_octet_stream",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\noctet text\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "iVBORw0KGgpmYWtl",
+      "media_type": "image/png",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_image_png",
+   "out": {
+    "error": "document 'document': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "aGVsbG8=",
+      "media_type": "application/zip",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_zip_media",
+   "out": {
+    "error": "document 'document': media type 'application/zip' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "eA==",
+      "media_type": 42,
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_non_string_media",
+   "out": {
+    "error": "a document's source.media_type must be a string"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "77u/SGVsbG8gQk9N",
+      "media_type": "text/plain",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_bom",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nHello BOM\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "//5IZWxsbw==",
+      "media_type": "text/plain",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_non_utf8",
+   "out": {
+    "error": "document 'document' is not UTF-8 text"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "/w==",
+      "media_type": "application/octet-stream",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_octet_non_utf8",
+   "out": {
+    "error": "document 'document' is not UTF-8 text"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "!!!",
+      "media_type": "text/plain",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_invalid_base64",
+   "out": {
+    "error": "document source.data is not valid base64"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": 42,
+      "media_type": "text/plain",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_non_string_data",
+   "out": {
+    "error": "document source.data must be a base64 string"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "media_type": "text/plain",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_missing_data",
+   "out": {
+    "error": "document source.data must be a base64 string"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "Hello text",
+      "type": "text"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_text_string",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nHello text\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": 123,
+      "type": "text"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_text_non_string",
+   "out": {
+    "error": "a text document's source.data must be a string"
+   }
+  },
+  {
+   "content": [
+    {
+     "pages": "1",
+     "source": {
+      "data": "pages ignored",
+      "type": "text"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_text_with_pages_ignored",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\npages ignored\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "content": "line1\r\nline2   \n\n\n\nline3",
+      "type": "content"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_content_string",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nline1\r\nline2   \n\n\n\nline3\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "content": [
+       {
+        "text": "cap",
+        "type": "text"
+       },
+       {
+        "source": {
+         "data": "UE5HREFUQQ==",
+         "media_type": "image/png",
+         "type": "base64"
+        },
+        "type": "image"
+       }
+      ],
+      "type": "content"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_content_list_text_and_image",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\n",
+      "type": "text"
+     },
+     {
+      "text": "cap",
+      "type": "text"
+     },
+     {
+      "source": {
+       "data": "UE5HREFUQQ==",
+       "media_type": "image/png",
+       "type": "base64"
+      },
+      "type": "image"
+     },
+     {
+      "text": "\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "content": [
+       {
+        "type": "text"
+       }
+      ],
+      "type": "content"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_content_text_missing_text",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\n",
+      "type": "text"
+     },
+     {
+      "text": "",
+      "type": "text"
+     },
+     {
+      "text": "\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "content": [
+       {
+        "text": 42,
+        "type": "text"
+       }
+      ],
+      "type": "content"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_content_text_non_string",
+   "out": {
+    "error": "a content document's text block must have a string text"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "content": [
+       {
+        "source": "x",
+        "type": "video"
+       }
+      ],
+      "type": "content"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_content_bad_block",
+   "out": {
+    "error": "a content document holds text and image blocks only"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "content": [
+       "hello"
+      ],
+      "type": "content"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_content_non_object_block",
+   "out": {
+    "error": "a content document holds text and image blocks only"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "content": 42,
+      "type": "content"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_content_non_list",
+   "out": {
+    "error": "a content document's source.content must be a string or a list of blocks"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "content": [],
+      "type": "content"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_content_empty_list",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\n",
+      "type": "text"
+     },
+     {
+      "text": "\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "file_id": "file-1",
+      "type": "file"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_file_source",
+   "out": {
+    "error": "document: this server keeps no files, so a file_id cannot be read; send the file's bytes as a base64 source"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "type": "url",
+      "url": "https://example.com/report.pdf"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_url_with_url",
+   "out": {
+    "error": "document 'report.pdf': image source refused by server policy: the client's address is unknown, so an http(s) URL needs --image-url-host HOST on the server. A data: URL always works."
+   },
+   "rust_differs": "URL documents are not fetched by this port",
+   "rust_error": "document 'report.pdf': documents named by URL or path are not read by this server yet; send the file's bytes"
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "type": "url",
+      "url": "https://example.com/other.pdf"
+     },
+     "title": "titled.pdf",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_url_with_title",
+   "out": {
+    "error": "document 'titled.pdf': image source refused by server policy: the client's address is unknown, so an http(s) URL needs --image-url-host HOST on the server. A data: URL always works."
+   },
+   "rust_differs": "URL documents are not fetched by this port",
+   "rust_error": "document 'titled.pdf': documents named by URL or path are not read by this server yet; send the file's bytes"
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "type": "url"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_url_without_url",
+   "out": {
+    "error": "a url document needs source.url"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "type": "url",
+      "url": ""
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_url_empty_url",
+   "out": {
+    "error": "a url document needs source.url"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "type": "url",
+      "url": 42
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_url_non_string_url",
+   "out": {
+    "error": "a url document needs source.url"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "type": "bogus"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_unknown_source_type",
+   "out": {
+    "error": "document source type 'bogus' is not supported (base64, text and content are)"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "type": 42
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_unknown_source_type_non_string",
+   "out": {
+    "error": "document source type 42 is not supported (base64, text and content are)"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "titled",
+      "type": "text"
+     },
+     "title": "My Report",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_given",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"My Report\">\ntitled\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "untitled",
+      "type": "text"
+     },
+     "title": "",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_empty",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nuntitled\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "untitled",
+      "type": "text"
+     },
+     "title": 42,
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_non_string",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nuntitled\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "quoted",
+      "type": "text"
+     },
+     "title": "it's",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_with_single_quote",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"it's\">\nquoted\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "quoted",
+      "type": "text"
+     },
+     "title": "say \"hi\"",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_with_double_quote",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"say 'hi'\">\nquoted\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "quoted",
+      "type": "text"
+     },
+     "title": "both ' and \"x\"",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_with_both_quotes",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"both ' and 'x'\">\nquoted\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "ctrl",
+      "type": "text"
+     },
+     "title": "a\u0001\u0002b\u007fc",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_with_control_chars",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"a b c\">\nctrl\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "context": "See below",
+     "source": {
+      "data": "with context",
+      "type": "text"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_context_given",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\n<context>See below</context>\nwith context\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "context": "",
+     "source": {
+      "data": "no context",
+      "type": "text"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_context_empty",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nno context\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "context": 42,
+     "source": {
+      "data": "no context",
+      "type": "text"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_context_non_string",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nno context\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "context": "C",
+     "source": {
+      "data": "both",
+      "type": "text"
+     },
+     "title": "T",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_and_context",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"T\">\n<context>C</context>\nboth\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "pages": "1",
+     "source": {
+      "data": "bm90IGEgcGRm",
+      "media_type": "text/plain",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_text_with_pages",
+   "out": {
+    "error": "document 'document': pages are named in PDF documents only"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:text/plain;base64,bm90IGEgcGRm",
+      "pages": "1"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_text_with_pages",
+   "out": {
+    "error": "document 'document': pages are named in PDF documents only"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA0NCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDEwMCA3MDAgVGQgKEhlbGxvKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMyOCAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjM5OAolJUVPRgo=",
+      "media_type": "application/pdf",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "pdf_application_pdf",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\" pages=\"1\">\n[page 1]\nHello\n</document>",
+      "type": "text"
+     }
+    ]
+   },
+   "rust_differs": "PDF documents are not read by this server yet (text documents are)",
+   "rust_error": "document 'document': PDF documents are not read by this server yet (text documents are)"
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA0NCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDEwMCA3MDAgVGQgKEhlbGxvKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMyOCAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjM5OAolJUVPRgo=",
+      "media_type": "",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "pdf_empty_media",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\" pages=\"1\">\n[page 1]\nHello\n</document>",
+      "type": "text"
+     }
+    ]
+   },
+   "rust_differs": "PDF documents are not read by this server yet (text documents are)",
+   "rust_error": "document 'document': PDF documents are not read by this server yet (text documents are)"
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA0NCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDEwMCA3MDAgVGQgKEhlbGxvKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMyOCAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjM5OAolJUVPRgo=",
+      "media_type": "application/octet-stream",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "pdf_octet_stream_media",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\" pages=\"1\">\n[page 1]\nHello\n</document>",
+      "type": "text"
+     }
+    ]
+   },
+   "rust_differs": "PDF documents are not read by this server yet (text documents are)",
+   "rust_error": "document 'document': PDF documents are not read by this server yet (text documents are)"
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "ICAKJVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA0NCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDEwMCA3MDAgVGQgKEhlbGxvKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMyOCAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjM5OAolJUVPRgo=",
+      "media_type": "",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "pdf_leading_whitespace_empty_media",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\" pages=\"1\">\n[page 1]\nHello\n</document>",
+      "type": "text"
+     }
+    ]
+   },
+   "rust_differs": "PDF documents are not read by this server yet (text documents are)",
+   "rust_error": "document 'document': PDF documents are not read by this server yet (text documents are)"
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "aGVsbG8gbm90IGEgcGRm",
+      "media_type": "application/pdf",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "pdf_non_pdf_bytes_application_pdf",
+   "out": {
+    "error": "document 'document' is not a PDF (it does not start with %PDF-)"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAARAAAAd29yZC9kb2N1bWVudC54bWw8eC8+UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDx4Lz5QSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAEQAAAAAAAAAAAAAAgAEAAAAAd29yZC9kb2N1bWVudC54bWxQSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAEwAAAAAAAAAAAAAAgAEzAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLBQYAAAAAAgACAIAAAABoAAAAAAA="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "docx_zip_word_media",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\n\n</document>",
+      "type": "text"
+     }
+    ]
+   },
+   "rust_differs": "Office documents are not read by this port",
+   "rust_error": "document 'document': Word (.docx) documents are not read by this server yet (text documents are)"
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:;base64,UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAARAAAAd29yZC9kb2N1bWVudC54bWw8eC8+UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDx4Lz5QSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAEQAAAAAAAAAAAAAAgAEAAAAAd29yZC9kb2N1bWVudC54bWxQSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAEwAAAAAAAAAAAAAAgAEzAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLBQYAAAAAAgACAIAAAABoAAAAAAA="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "docx_zip_empty_media",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\n\n</document>",
+      "type": "text"
+     }
+    ]
+   },
+   "rust_differs": "Office documents are not read by this port",
+   "rust_error": "document 'document': Word (.docx) documents are not read by this server yet (text documents are)"
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:application/vnd.openxmlformats-officedocument.presentationml.presentation;base64,UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAAUAAAAcHB0L3ByZXNlbnRhdGlvbi54bWw8eC8+UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAAfAAAAcHB0L19yZWxzL3ByZXNlbnRhdGlvbi54bWwucmVsczx4Lz5QSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAFAAAAAAAAAAAAAAAgAEAAAAAcHB0L3ByZXNlbnRhdGlvbi54bWxQSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAHwAAAAAAAAAAAAAAgAE2AAAAcHB0L19yZWxzL3ByZXNlbnRhdGlvbi54bWwucmVsc1BLBQYAAAAAAgACAI8AAAB3AAAAAAA="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "pptx_zip_powerpoint_media",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\" slides=\"0\">\n\n</document>",
+      "type": "text"
+     }
+    ]
+   },
+   "rust_differs": "Office documents are not read by this port",
+   "rust_error": "document 'document': PowerPoint (.pptx) documents are not read by this server yet (text documents are)"
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:application/octet-stream;base64,UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAAPAAAAeGwvd29ya2Jvb2sueG1sPHgvPlBLAwQUAAAAAAAAACEAK4QmEgQAAAAEAAAAGgAAAHhsL19yZWxzL3dvcmtib29rLnhtbC5yZWxzPHgvPlBLAQIUAxQAAAAAAAAAIQArhCYSBAAAAAQAAAAPAAAAAAAAAAAAAACAAQAAAAB4bC93b3JrYm9vay54bWxQSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAGgAAAAAAAAAAAAAAgAExAAAAeGwvX3JlbHMvd29ya2Jvb2sueG1sLnJlbHNQSwUGAAAAAAIAAgCFAAAAbQAAAAAA"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "xlsx_zip_octet_media",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\" sheets=\"0\">\n\n</document>",
+      "type": "text"
+     }
+    ]
+   },
+   "rust_differs": "Office documents are not read by this port",
+   "rust_error": "document 'document': Excel (.xlsx) documents are not read by this server yet (text documents are)"
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,aGVsbG8="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "non_zip_word_media",
+   "out": {
+    "error": "document 'document' is not a Word (.docx) file"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,UEsDBBQAAAAAAAAAIQCsKpPYAgAAAAIAAAAHAAAAZm9vLnR4dGhpUEsBAhQDFAAAAAAAAAAhAKwqk9gCAAAAAgAAAAcAAAAAAAAAAAAAAIABAAAAAGZvby50eHRQSwUGAAAAAAEAAQA1AAAAJwAAAAAA"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "zip_without_kind_word_media",
+   "out": {
+    "error": "document 'document' is not a Word (.docx) file"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:application/octet-stream;base64,UEsDBFBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwECUEsBAlBLAQJQSwEC"
+     },
+     "type": "file"
+    }
+   ],
+   "name": "office_too_many_entries",
+   "out": {
+    "error": "an Office archive has too many entries (more than 10000)"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:application/octet-stream;base64,UEsDBCB3b3JkL2RvY3VtZW50LnhtbCBub3QgYSB6aXA="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "pk_bytes_naming_word_part",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nPK\u0003\u0004 word/document.xml not a zip\n</document>",
+      "type": "text"
+     }
+    ]
+   },
+   "rust_differs": "Office kind is found by a byte check, not by opening the zip",
+   "rust_error": "document 'document': Word (.docx) documents are not read by this server yet (text documents are)"
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "\n\n  hello   \r\n\r\n\r\n\r\nworld\t \n\n",
+      "type": "text"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "clean_text_source",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nhello\n\nworld\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "YQ0KYg1jAGQgICAKCgoKbmV4dAoK",
+      "media_type": "text/plain",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "clean_base64_text",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\na\nb\ncd\n\nnext\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:text/plain;base64,ICBzcGFjZWQgIA0KDQoNCmVuZCAgCg=="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "clean_file_data_text",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nspaced\n\nend\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "DOC",
+      "type": "text"
+     },
+     "type": "document"
+    },
+    {
+     "text": "after",
+     "type": "text"
+    }
+   ],
+   "name": "padding_document_first",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nDOC\n</document>\n\n",
+      "type": "text"
+     },
+     {
+      "text": "after",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "text": "before",
+     "type": "text"
+    },
+    {
+     "source": {
+      "data": "DOC",
+      "type": "text"
+     },
+     "type": "document"
+    },
+    {
+     "text": "after",
+     "type": "text"
+    }
+   ],
+   "name": "padding_document_middle",
+   "out": {
+    "items": [
+     {
+      "text": "before",
+      "type": "text"
+     },
+     {
+      "text": "\n\n<document name=\"document\">\nDOC\n</document>\n\n",
+      "type": "text"
+     },
+     {
+      "text": "after",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "text": "before",
+     "type": "text"
+    },
+    {
+     "source": {
+      "data": "DOC",
+      "type": "text"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "padding_document_last",
+   "out": {
+    "items": [
+     {
+      "text": "before",
+      "type": "text"
+     },
+     {
+      "text": "\n\n<document name=\"document\">\nDOC\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "DOC",
+      "type": "text"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "padding_document_alone",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nDOC\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "ONE",
+      "type": "text"
+     },
+     "type": "document"
+    },
+    {
+     "source": {
+      "data": "TWO",
+      "type": "text"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "padding_two_documents_side_by_side",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nONE\n</document>\n\n",
+      "type": "text"
+     },
+     {
+      "text": "\n\n<document name=\"document\">\nTWO\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "text": "before",
+     "type": "text"
+    },
+    {
+     "source": {
+      "content": [
+       {
+        "text": "cap",
+        "type": "text"
+       }
+      ],
+      "type": "content"
+     },
+     "type": "document"
+    },
+    {
+     "text": "after",
+     "type": "text"
+    }
+   ],
+   "name": "padding_content_document_middle",
+   "out": {
+    "items": [
+     {
+      "text": "before",
+      "type": "text"
+     },
+     {
+      "text": "\n\n<document name=\"document\">\n",
+      "type": "text"
+     },
+     {
+      "text": "cap",
+      "type": "text"
+     },
+     {
+      "text": "\n</document>\n\n",
+      "type": "text"
+     },
+     {
+      "text": "after",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [],
+   "name": "empty_content",
+   "out": {
+    "items": []
+   }
+  },
+  {
+   "content": [
+    {
+     "text": "a",
+     "type": "text"
+    },
+    {
+     "text": "b",
+     "type": "text"
+    }
+   ],
+   "name": "only_text_parts",
+   "out": {
+    "items": [
+     {
+      "text": "a",
+      "type": "text"
+     },
+     {
+      "text": "b",
+      "type": "text"
+     }
+    ]
+   }
+  }
+ ],
+ "responses": [
+  {
+   "name": "input_file_alone",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nRESP ALONE\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "data:text/plain;base64,UkVTUCBBTE9ORQ==",
+        "type": "input_file"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   }
+  },
+  {
+   "name": "input_file_beside_text",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "before",
+        "type": "text"
+       },
+       {
+        "text": "\n\n<document name=\"document\">\nRESP\n</document>\n\n",
+        "type": "text"
+       },
+       {
+        "text": "after",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "text": "before",
+        "type": "input_text"
+       },
+       {
+        "file_data": "data:text/plain;base64,UkVTUA==",
+        "type": "input_file"
+       },
+       {
+        "text": "after",
+        "type": "input_text"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   }
+  },
+  {
+   "name": "input_file_in_tool_output",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nOUTDOC\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "tool"
+     }
+    ]
+   },
+   "req": {
+    "input": [
+     {
+      "call_id": "c1",
+      "output": {
+       "file_data": "data:text/plain;base64,T1VURE9D",
+       "type": "input_file"
+      },
+      "type": "function_call_output"
+     }
+    ]
+   }
+  },
+  {
+   "name": "input_file_percent_encoded",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nHello Responses\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "data:text/plain,Hello%20Responses",
+        "type": "input_file"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_file_id",
+   "out": {
+    "code": "unsupported_parameter",
+    "error": "only files given as file_data (a data: URL with the file's bytes) or file_url are read; this server keeps no files",
+    "param": "input[0].content[0].file_id"
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_id": "file-1",
+        "type": "input_file"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   }
+  },
+  {
+   "name": "docx_input_file",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\n\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAARAAAAd29yZC9kb2N1bWVudC54bWw8eC8+UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDx4Lz5QSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAEQAAAAAAAAAAAAAAgAEAAAAAd29yZC9kb2N1bWVudC54bWxQSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAEwAAAAAAAAAAAAAAgAEzAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLBQYAAAAAAgACAIAAAABoAAAAAAA=",
+        "type": "input_file"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   },
+   "rust_differs": "Office documents are not read by this port",
+   "rust_error": "document 'document': Word (.docx) documents are not read by this server yet (text documents are)"
+  },
+  {
+   "name": "file_url_input_file",
+   "out": {
+    "code": null,
+    "error": "document 'x.txt': image source refused by server policy: the client's address is unknown, so an http(s) URL needs --image-url-host HOST on the server. A data: URL always works.",
+    "param": null
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_url": "https://example.com/x.txt",
+        "type": "input_file"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   },
+   "rust_differs": "URL documents are not fetched by this port",
+   "rust_error": "document 'x.txt': documents named by URL or path are not read by this server yet; send the file's bytes"
+  }
+ ]
+}
