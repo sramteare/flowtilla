@@ -3200,7 +3200,10 @@ pub fn py_json_dumps_compact(value: &Value) -> String {
 /// order, ints as ints, floats as Python's `repr`, which
 /// `serde_json::to_string` does not produce. The writer behind the Mistral 5
 /// prompt's tools, settings and call arguments
-/// (`serve/models/mistral5.py::Mistral5Template.render_spans`).
+/// (`serve/models/mistral5.py::Mistral5Template.render_spans`), the ERNIE 5.5
+/// renderer's tool list and non-string parameter values
+/// (`serve/models/ernie55.py::_json`), and the ERNIE 5.5 parser's decoded
+/// argument value (`serve/models/ernie55.py::Ernie55Parser._call`).
 #[must_use]
 pub fn py_json_dumps_value(value: &Value) -> String {
     py_dumps(value, false)
@@ -3213,16 +3216,6 @@ fn py_dumps(value: &Value, ensure_ascii: bool) -> String {
     let mut out = String::new();
     py_dump_into(value, ensure_ascii, ", ", ": ", &mut out);
     out
-}
-
-/// Python `json.dumps(value, ensure_ascii=False)` with Python's default
-/// separators (`", "` and `": "`): the value as JSON the way Python's writer
-/// spells it (the ERNIE 5.5 renderer's tool list and non-string parameter
-/// values, `serve/models/ernie55.py::_json`, and the parser's decoded
-/// argument value, `serve/models/ernie55.py::Ernie55Parser._call`).
-#[must_use]
-pub fn py_json_dumps_text_value(value: &Value) -> String {
-    py_dumps(value, false)
 }
 
 fn py_dump_into(value: &Value, ensure_ascii: bool, item_sep: &str, key_sep: &str, out: &mut String) {

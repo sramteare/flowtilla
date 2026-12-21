@@ -708,12 +708,12 @@ reason = "the stop driver takes the router stop, both signals, the drain gate, t
 [[allow]]
 path = "crates/flowtilla-server/src/main.rs"
 lints = ["clippy::too_many_lines"]
-reason = "EU8: the launch-flag probe threads its cache and the config path through start-up's three long steps (run, checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"
+reason = "the two long functions left in this file: `run`, handing EU8's `config_path` to `checked_books`, and `stop_after_first`, whose stop select loop stays in one driver with its inputs (including the settle drain and its bound)"
 
 [[allow]]
 path = "crates/flowtilla-server/src/launch.rs"
 lints = ["clippy::too_many_lines"]
-reason = "EU8 (moved from main.rs by T3.1): the launch-flag probe threads its cache and the config path through start-up's two long steps (checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"
+reason = "EU8: the launch-flag probe threads its cache and the config path through start-up's two long steps (checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"
 
 [[allow]]
 path = "crates/flowtilla-api/src/openai/request.rs"
