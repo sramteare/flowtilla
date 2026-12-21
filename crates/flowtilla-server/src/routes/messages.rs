@@ -152,8 +152,9 @@ pub(crate) async fn count_tokens(State(shared): State<Shared>, req: Request) -> 
     // over `serve/handler_raw.py::_count_tokens`), after the port lookup
     // above - the turn Python takes first (`serve/handler_raw.py::_count_tokens`,
     // `self._take_turn()`) - and before the count is ever taken. This route
-    // picks no replica, so the encoder's video state is not known;
-    // `video_encoder` is `None` and that check skips.
+    // picks no replica, so the encoder's video state comes through the model's
+    // replica (`EngineFacts::model_video_state`); where no replica or watch
+    // holds, `video_encoder` is `None` and that check skips.
     if messages.iter().any(|message| {
         message
             .content
@@ -165,7 +166,7 @@ pub(crate) async fn count_tokens(State(shared): State<Shared>, req: Request) -> 
             &request,
             shared.cfg.engine_facts.vision(model),
             shared.cfg.engine_facts.reads_video(model),
-            None,
+            media::video_encoder_of(shared.cfg.engine_facts.model_video_state(model)),
         ) {
             return bad_request(&message);
         }
