@@ -6,12 +6,14 @@
 const BTControls = (() => {
   const t = (k, p) => BTI18N.t(k, p);
   const esc = (s) => BTConsoleKit.esc(s);
+  let opener = null;
 
   const allowed = () => {
     const key = BTLock.key();
     const host = location.hostname;
     const ok = (typeof key === "string" && key.length > 0) ||
-      host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+      host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]" ||
+      /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
     return { ok, why: ok ? "" : t("ctl.needsKey") };
   };
 
@@ -76,6 +78,8 @@ const BTControls = (() => {
       document.removeEventListener("keydown", onKeydown);
       listening = false;
     }
+    if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
+    opener = null;
   };
 
   const onKeydown = (event) => {
@@ -134,6 +138,7 @@ const BTControls = (() => {
   };
 
   const ask = ({ title, effect, calls }) => {
+    opener = document.activeElement;
     ensureDialog();
     runId += 1;
     pendingCalls = calls;

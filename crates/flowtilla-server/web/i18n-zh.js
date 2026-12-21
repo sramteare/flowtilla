@@ -398,6 +398,7 @@ window.BASALT_LOCALES.zh = {
   "ctl.noRunning": "No request of {model} is generating now.",
   "ctl.vramEffect": "Set the VRAM reserve to {v} on every engine.",
   "ctl.cacheEffect": "Empty the conversation cache of every running engine; the next turns read their prompts again.",
+  "ctl.vramBad": "Type a whole number of MiB, or leave the field empty for the start's value.",
   "topbar.sleepModel": "休眠",
   "topbar.wakeModel": "唤醒",
   "ui.goingToSleep": "正在休眠…",

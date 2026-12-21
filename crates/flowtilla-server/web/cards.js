@@ -64,13 +64,18 @@
                 const data = await response.json();
                 const requests = data && Array.isArray(data.requests) ? data.requests : [];
                 ids = requests
-                  .filter(r => r && r.model === model && r.state === "generating" && r.id != null)
+                  .filter(r => r && r.model === model && (r.state === "generating" || r.state === "queued") && r.id != null)
                   .map(r => String(r.id));
               } catch (_) {}
               BTControls.ask({ title: t("ctl.titleAnswer", { model }), effect: ids.length ? t("ctl.answerEffect", { n: ids.length, model }) : t("ctl.noRunning", { model }), calls: ids.map(id => ({ path: "v1/answer_now", body: { request_id: id }, label: id })) });
             })();
           } else if (el.dataset.ctl === "vram") {
-            const raw = (document.getElementById("cd-vram") || {}).value;
+            const input = document.getElementById("cd-vram");
+            if (input && input.validity && input.validity.badInput) {
+              BTControls.ask({ title: t("ctl.titleVram"), effect: t("ctl.vramBad"), calls: [] });
+              return;
+            }
+            const raw = input ? input.value : "";
             const v = typeof raw === "string" ? raw.trim() : "";
             const body = { reserve_mib: v === "" ? null : Number(v) };
             BTControls.ask({ title: t("ctl.titleVram"), effect: t("ctl.vramEffect", { v: v === "" ? t("ctl.vramStart") : `${v} MiB` }), calls: [{ path: "v1/vram", body, label: "VRAM" }] });
