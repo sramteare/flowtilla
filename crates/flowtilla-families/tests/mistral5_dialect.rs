@@ -260,6 +260,44 @@ fn forced_opening_matches_the_golden() {
 }
 
 #[test]
+fn kit_forced_opening_matches_the_golden() {
+    let corpus = read_corpus();
+    let Some(cases) = corpus["forced_opening"].as_array() else {
+        panic!("forced_opening is not an array");
+    };
+    assert!(!cases.is_empty(), "the golden holds no forced_opening cases");
+    let settings = KitSettings {
+        thinking_loop_tokens: 64,
+        reasoning_budget_tokens: None,
+        answer_room: AnswerRoom::Auto,
+    };
+    let Ok(kit) = shape_model(&base_sections(), settings) else {
+        panic!("shape_model over lc5b_tok refused");
+    };
+    let mut fails: Vec<String> = Vec::new();
+    for case in cases {
+        let input = if case["input"].is_null() {
+            None
+        } else {
+            case["input"].as_str()
+        };
+        let got = (kit.forced_opening)(input);
+        if got != case["output"].as_str().unwrap_or_default() {
+            fails.push(format!(
+                "kit.forced_opening({}): got {got:?}, want {}",
+                case["input"], case["output"]
+            ));
+        }
+    }
+    assert!(
+        fails.is_empty(),
+        "{} kit forced_opening mismatch(es):\n{}",
+        fails.len(),
+        fails.join("\n")
+    );
+}
+
+#[test]
 fn literal_tags_matches_the_golden() {
     let corpus = read_corpus();
     let Some(cases) = corpus["literal_tags"].as_array() else {

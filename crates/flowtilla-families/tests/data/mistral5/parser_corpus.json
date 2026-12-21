@@ -50718,6 +50718,2908 @@
    "name": "nonascii_name_args/chunks3/nostream",
    "state_after_finish": "content",
    "stream_tools": false
+  },
+  {
+   "deltas": [
+    "<tool_call>\n<function=get_weather>\n<arg_key>city</arg_key>\n<arg_value>Paris</arg_value>\n</function>\n</tool_call>"
+   ],
+   "feeds": [
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "<tool_call>\n<function=get_weather>\n<arg_key>city</arg_key>\n<arg_value>Paris</arg_value>\n</function>\n</tool_call>"
+      }
+     ],
+     "state": "content"
+    }
+   ],
+   "finish": [],
+   "name": "forced_xml_reply",
+   "state_after_finish": "content",
+   "stream_tools": true
+  },
+  {
+   "deltas": [
+    "<",
+    "t",
+    "o",
+    "o",
+    "l",
+    "_",
+    "c",
+    "a",
+    "l",
+    "l",
+    ">",
+    "\n",
+    "<",
+    "f",
+    "u",
+    "n",
+    "c",
+    "t",
+    "i",
+    "o",
+    "n",
+    "=",
+    "g",
+    "e",
+    "t",
+    "_",
+    "w",
+    "e",
+    "a",
+    "t",
+    "h",
+    "e",
+    "r",
+    ">",
+    "\n",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "c",
+    "i",
+    "t",
+    "y",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "\n",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "P",
+    "a",
+    "r",
+    "i",
+    "s",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "\n",
+    "<",
+    "/",
+    "f",
+    "u",
+    "n",
+    "c",
+    "t",
+    "i",
+    "o",
+    "n",
+    ">",
+    "\n",
+    "<",
+    "/",
+    "t",
+    "o",
+    "o",
+    "l",
+    "_",
+    "c",
+    "a",
+    "l",
+    "l",
+    ">"
+   ],
+   "feeds": [
+    {
+     "buf": "<",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "<t"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "o"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "o"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "l"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "_"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "c"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "l"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "l"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "\n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "<",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "<f"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "u"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "c"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "t"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "i"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "o"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "="
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "g"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "e"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "t"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "_"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "w"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "e"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "t"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "h"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "e"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "r"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "\n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "<",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "<a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "r"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "g"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "_"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "k"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "e"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "y"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "c"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "i"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "t"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "y"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "<",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "</",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "</a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "r"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "g"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "_"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "k"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "e"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "y"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "\n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "<",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "<a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "r"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "g"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "_"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "v"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "l"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "u"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "e"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "P"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "r"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "i"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "s"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "<",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "</",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "</a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "r"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "g"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "_"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "v"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "l"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "u"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "e"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "\n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "<",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "</",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "</f"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "u"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "c"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "t"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "i"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "o"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "\n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "<",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "</",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "</t"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "o"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "o"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "l"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "_"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "c"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "l"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "l"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">"
+      }
+     ],
+     "state": "content"
+    }
+   ],
+   "finish": [],
+   "name": "forced_xml_reply/chars",
+   "state_after_finish": "content",
+   "stream_tools": true
+  },
+  {
+   "deltas": [
+    "<to",
+    "ol_",
+    "cal",
+    "l>\n",
+    "<fu",
+    "nct",
+    "ion",
+    "=ge",
+    "t_w",
+    "eat",
+    "her",
+    ">\n<",
+    "arg",
+    "_ke",
+    "y>c",
+    "ity",
+    "</a",
+    "rg_",
+    "key",
+    ">\n<",
+    "arg",
+    "_va",
+    "lue",
+    ">Pa",
+    "ris",
+    "</a",
+    "rg_",
+    "val",
+    "ue>",
+    "\n</",
+    "fun",
+    "cti",
+    "on>",
+    "\n</",
+    "too",
+    "l_c",
+    "all",
+    ">"
+   ],
+   "feeds": [
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "<to"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "ol_"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "cal"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "l>\n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "<fu"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "nct"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "ion"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "=ge"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "t_w"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "eat"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "her"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "<",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">\n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "<arg"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "_ke"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "y>c"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "ity"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "</a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "rg_"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "key"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "<",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">\n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "<arg"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "_va"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "lue"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">Pa"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "ris"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "</a"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "rg_"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "val"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "ue>"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "</",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "\n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "</fun"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "cti"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "on>"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "</",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "\n"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "</too"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "l_c"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": "all"
+      }
+     ],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": null,
+       "kind": "content",
+       "text": ">"
+      }
+     ],
+     "state": "content"
+    }
+   ],
+   "finish": [],
+   "name": "forced_xml_reply/chunks3",
+   "state_after_finish": "content",
+   "stream_tools": true
+  },
+  {
+   "deltas": [
+    "[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\"}"
+   ],
+   "feeds": [
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_start",
+       "text": ""
+      },
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "{\"city\": \"Paris\"}"
+      }
+     ],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "forced_opening_args",
+   "state_after_finish": "content",
+   "stream_tools": true
+  },
+  {
+   "deltas": [
+    "[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\"}"
+   ],
+   "feeds": [
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "forced_opening_args/nostream",
+   "state_after_finish": "content",
+   "stream_tools": false
+  },
+  {
+   "deltas": [
+    "[",
+    "T",
+    "O",
+    "O",
+    "L",
+    "_",
+    "C",
+    "A",
+    "L",
+    "L",
+    "S",
+    "]",
+    "g",
+    "e",
+    "t",
+    "_",
+    "w",
+    "e",
+    "a",
+    "t",
+    "h",
+    "e",
+    "r",
+    "[",
+    "A",
+    "R",
+    "G",
+    "S",
+    "]",
+    "{",
+    "\"",
+    "c",
+    "i",
+    "t",
+    "y",
+    "\"",
+    ":",
+    " ",
+    "\"",
+    "P",
+    "a",
+    "r",
+    "i",
+    "s",
+    "\"",
+    "}"
+   ],
+   "feeds": [
+    {
+     "buf": "[",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[T",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_C",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CA",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CAL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CALL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CALLS",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "g",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "ge",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_w",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_we",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_wea",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weat",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weath",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weathe",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[A",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[AR",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[ARG",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[ARGS",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_start",
+       "text": ""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "{"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "\""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "c"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "i"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "t"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "y"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "\""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": ":"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": " "
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "\""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "P"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "a"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "r"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "i"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "s"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "\""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "}"
+      }
+     ],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "forced_opening_args/chars",
+   "state_after_finish": "content",
+   "stream_tools": true
+  },
+  {
+   "deltas": [
+    "[",
+    "T",
+    "O",
+    "O",
+    "L",
+    "_",
+    "C",
+    "A",
+    "L",
+    "L",
+    "S",
+    "]",
+    "g",
+    "e",
+    "t",
+    "_",
+    "w",
+    "e",
+    "a",
+    "t",
+    "h",
+    "e",
+    "r",
+    "[",
+    "A",
+    "R",
+    "G",
+    "S",
+    "]",
+    "{",
+    "\"",
+    "c",
+    "i",
+    "t",
+    "y",
+    "\"",
+    ":",
+    " ",
+    "\"",
+    "P",
+    "a",
+    "r",
+    "i",
+    "s",
+    "\"",
+    "}"
+   ],
+   "feeds": [
+    {
+     "buf": "[",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[T",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_C",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CA",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CAL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CALL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CALLS",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "g",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "ge",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_w",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_we",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_wea",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weat",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weath",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weathe",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[A",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[AR",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[ARG",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[ARGS",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "forced_opening_args/chars/nostream",
+   "state_after_finish": "content",
+   "stream_tools": false
+  },
+  {
+   "deltas": [
+    "[TO",
+    "OL_",
+    "CAL",
+    "LS]",
+    "get",
+    "_we",
+    "ath",
+    "er[",
+    "ARG",
+    "S]{",
+    "\"ci",
+    "ty\"",
+    ": \"",
+    "Par",
+    "is\"",
+    "}"
+   ],
+   "feeds": [
+    {
+     "buf": "[TO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CAL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_we",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weath",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[ARG",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_start",
+       "text": ""
+      },
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "{"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "\"ci"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "ty\""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": ": \""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "Par"
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "is\""
+      }
+     ],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [
+      {
+       "call": {
+        "arguments": {},
+        "name": "get_weather"
+       },
+       "kind": "tool_args",
+       "text": "}"
+      }
+     ],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "forced_opening_args/chunks3",
+   "state_after_finish": "content",
+   "stream_tools": true
+  },
+  {
+   "deltas": [
+    "[TO",
+    "OL_",
+    "CAL",
+    "LS]",
+    "get",
+    "_we",
+    "ath",
+    "er[",
+    "ARG",
+    "S]{",
+    "\"ci",
+    "ty\"",
+    ": \"",
+    "Par",
+    "is\"",
+    "}"
+   ],
+   "feeds": [
+    {
+     "buf": "[TO",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "[TOOL_CAL",
+     "events": [],
+     "state": "content"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_we",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weath",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "get_weather[ARG",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    },
+    {
+     "buf": "",
+     "events": [],
+     "state": "call"
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "name": "forced_opening_args/chunks3/nostream",
+   "state_after_finish": "content",
+   "stream_tools": false
   }
  ],
  "header": {

@@ -191,6 +191,32 @@ outputs = [
 args = []
 family = "models"
 
+[goldens.forced_call_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-families/tests/data/forced_call_corpus.json"]
+args = []
+family = "render"
+python = [
+  "serve/tool_calls.py::forced_call",
+  "serve/models/deepseek41.py::DeepSeek41.forced_opening",
+  "serve/models/ernie55.py::Ernie55.forced_opening",
+  "serve/models/gemma4.py::Gemma4.forced_opening",
+  "serve/models/mistral5.py::Mistral5.forced_opening",
+  "serve/models/museglimmer.py::MuseGlimmer.forced_opening",
+  "serve/models/qwen.py::Qwen.forced_opening",
+]
+rust = [
+  "crates/flowtilla-models/src/parse.rs",
+  "crates/flowtilla-engine/src/shaping/sink/config.rs",
+  "crates/flowtilla-families/src/deepseek41/engines/basalt.rs",
+  "crates/flowtilla-families/src/ernie55/engines/basalt.rs",
+  "crates/flowtilla-families/src/gemma4/engines/basalt.rs",
+  "crates/flowtilla-families/src/mistral5/engines/basalt.rs",
+  "crates/flowtilla-families/src/museglimmer/engines/basalt.rs",
+  "crates/flowtilla-families/src/qwen/engines/basalt.rs",
+  "crates/flowtilla-families/src/qwen4/engines/basalt.rs",
+]
+
 [goldens.gemma4_fixtures]
 ref = "v0.10.0"
 outputs = [
