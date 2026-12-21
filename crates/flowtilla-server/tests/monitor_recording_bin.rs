@@ -435,6 +435,24 @@ impl Rig {
         serde_json::from_slice(&reply.body).expect("the monitor detail is JSON")
     }
 
+    /// Poll `GET /api/monitor` (bounded, on the condition) until at least
+    /// `count` requests are listed and every listed one has `finished_at`.
+    fn wait_finished(&self, count: usize) -> Value {
+        loop {
+            let listed = self.monitor();
+            let requests = listed["requests"].as_array().cloned().unwrap_or_default();
+            if requests.len() >= count && requests.iter().all(|row| row["finished_at"].is_number()) {
+                return listed;
+            }
+            assert!(
+                Instant::now() < self.deadline,
+                "GET /api/monitor never listed {count} finished request(s): {listed} {}",
+                self.boot.tails()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Poll `GET /api/monitor` (bounded, on the condition) until one request
     /// is listed; the hub handles the feed after the client reads the answer.
     fn wait_one(&self) -> Value {
@@ -590,4 +608,169 @@ fn no_monitor_keeps_the_rings_empty() {
 fn capacity_is_100_per_model() {
     let rig = Rig::new("capacity", &[], &[]);
     assert_eq!(rig.monitor(), json!({"requests": [], "in_flight": 0, "capacity": 100}));
+}
+
+/// (7) A streamed chat refused by body validation (`max_tokens` below -1)
+/// is recorded as an error with the 400 and the full error message: the
+/// monitor began after the model resolved, before validation.
+#[test]
+fn streamed_chat_refused_by_validation_is_recorded_as_error() {
+    let rig = Rig::new("streamed_bad_value", &[], &[]);
+    let body =
+        json!({"model": ALIAS, "messages": [{"role": "user", "content": "hi"}], "max_tokens": -2, "stream": true});
+    let reply = rig.post("/v1/chat/completions", &body);
+    assert_eq!(
+        reply.status,
+        400,
+        "the bad value answers 400: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert!(
+        String::from_utf8_lossy(&reply.body).contains("\"message\": \"max_tokens: expected an integer >= -1, not -2\""),
+        "the 400 names the bad value: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let listed = rig.wait_finished(1);
+    let row = &listed["requests"][0];
+    assert_eq!(row["path"], json!("/v1/chat/completions"));
+    assert_eq!(row["state"], json!("error"));
+    assert_eq!(row["http_status"], json!(400));
+    assert_eq!(row["stream"], json!(true));
+    assert_eq!(
+        row["error"],
+        json!({"message": "max_tokens: expected an integer >= -1, not -2"})
+    );
+    let detail = rig.monitor_detail(row["id"].as_str().expect("the record has an id"));
+    assert_eq!(
+        detail["error"],
+        json!({"message": "max_tokens: expected an integer >= -1, not -2"})
+    );
+    assert_eq!(detail["state"], json!("error"));
+    assert_eq!(detail["http_status"], json!(400));
+    assert!(
+        detail["response"]
+            .as_str()
+            .expect("response is text")
+            .contains("max_tokens: expected an integer >= -1, not -2"),
+        "the recorded response carries the full message: {detail}"
+    );
+}
+
+/// (8) No queue-refusal setup exists in this rig: the queue is unbounded
+/// and `control_wait` has no config knob (3600 s default), so filling the
+/// slots with the tee's `--hold-gen` only queues a third request. This
+/// instead records a streamed refusal that goes through the grant and the
+/// engine-start check: an image on a model started without image input is
+/// refused 400 before headers, and its record is an error, not a
+/// completed 200.
+#[test]
+fn streamed_chat_refused_after_grant_is_recorded_as_error() {
+    let rig = Rig::new("streamed_image_refused", &[], &[]);
+    let body = json!({
+        "model": ALIAS,
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "hi"},
+            {"type": "image_url", "image_url": {"url": "https://example.invalid/x.png"}}
+        ]}],
+        "max_tokens": 55,
+        "stream": true
+    });
+    let reply = rig.post("/v1/chat/completions", &body);
+    assert_eq!(
+        reply.status,
+        400,
+        "the image refusal answers 400: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert!(
+        String::from_utf8_lossy(&reply.body)
+            .contains("this server was started without image input (--vision), so it cannot read images"),
+        "the 400 names the image fault: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let listed = rig.wait_finished(1);
+    let row = &listed["requests"][0];
+    assert_eq!(row["state"], json!("error"));
+    assert_eq!(row["http_status"], json!(400));
+    assert_eq!(
+        row["error"],
+        json!({"message": "this server was started without image input (--vision), so it cannot read images"})
+    );
+}
+
+/// (9) A client that disconnects mid-stream: the record still ends,
+/// with `finished_at` set and a state other than `queued`.
+#[test]
+fn disconnect_mid_stream_ends_the_record() {
+    let rig = Rig::new("disconnect", &[], &[]);
+    // Hold the engine's GEN chunks so the reply cannot finish before the
+    // client drops; the hold is released after the drop.
+    let hold = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/monitor_recording_bin/disconnect/hold");
+    fs::write(&hold, b"").expect("the hold file creates");
+    let port = rig.boot.port;
+    let body = serde_json::to_vec(&chat_body("hi")).expect("the body is JSON");
+    let handle = std::thread::spawn(move || {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let Ok(mut socket) = TcpStream::connect_timeout(&addr, Duration::from_secs(30)) else {
+            return;
+        };
+        let _ = socket.set_read_timeout(Some(Duration::from_secs(30)));
+        let _ = socket.write_all(&wire("POST", "/v1/chat/completions", &body));
+        // Read the headers, then drop the socket mid-stream.
+        let mut buf = [0_u8; 4096];
+        let _ = socket.read(&mut buf);
+        drop(socket);
+    });
+    // Bounded wait for the record to begin, then release the engine.
+    let _ = rig.wait_one();
+    let _ = fs::remove_file(&hold);
+    handle.join().expect("the client thread joins");
+    let listed = rig.wait_finished(1);
+    let row = &listed["requests"][0];
+    assert!(row["finished_at"].is_number(), "the disconnected record ends: {row}");
+    assert_ne!(row["state"], json!("queued"), "the record is not left queued: {row}");
+    assert_ne!(row["state"], json!("running"), "the record is not left running: {row}");
+}
+
+/// (10) A streamed `/v1/responses` request is recorded with its path and
+/// its output text.
+#[test]
+fn streamed_responses_is_recorded() {
+    let rig = Rig::new("streamed_responses", &[], &[]);
+    let body = json!({"model": ALIAS, "input": "hi", "stream": true, "max_output_tokens": 55});
+    let reply = rig.post("/v1/responses", &body);
+    assert_eq!(
+        reply.status,
+        200,
+        "the stream answers 200: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let listed = rig.wait_finished(1);
+    let row = &listed["requests"][0];
+    assert_eq!(row["path"], json!("/v1/responses"));
+    assert_eq!(row["state"], json!("completed"));
+    assert_eq!(row["http_status"], json!(200));
+    let detail = rig.monitor_detail(row["id"].as_str().expect("the record has an id"));
+    assert_eq!(detail["output"], json!("ok, done."));
+}
+
+/// (11) A streamed chat's record carries the engine's timings: the fake
+/// engine's DONE line reports prompt_ms 5.0 and a non-zero generate_ms,
+/// and the finish fallback fills them where the finish chunk has none.
+#[test]
+fn streamed_chat_record_has_timings() {
+    let rig = Rig::new("streamed_timings", &[], &[]);
+    let body = chat_body("hi");
+    let reply = rig.post("/v1/chat/completions", &body);
+    assert_eq!(reply.status, 200, "the stream answers 200");
+    let listed = rig.wait_finished(1);
+    let row = &listed["requests"][0];
+    let detail = rig.monitor_detail(row["id"].as_str().expect("the record has an id"));
+    let timings = detail["timings"].as_object().expect("timings is an object");
+    assert!(!timings.is_empty(), "timings are non-empty: {detail}");
+    assert_eq!(detail["timings"]["prompt_ms"], json!(5.0));
+    let generate_ms = detail["timings"]["generate_ms"]
+        .as_f64()
+        .expect("generate_ms is a number");
+    assert!(generate_ms > 0.0, "generate_ms is positive: {detail}");
 }

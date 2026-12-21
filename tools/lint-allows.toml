@@ -267,12 +267,12 @@ reason = "Facts: vision, video, autoload and fit_max_tokens are four separate en
 [[allow]]
 path = "crates/flowtilla-server/src/routes/turn.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
-reason = "the crate's unit tests live in this file's `#[cfg(test)] mod tests`: tests may unwrap and expect, and one reply table is long"
+reason = "only the file's `#[cfg(test)] mod tests` / `writer_tests` modules carry these: tests may unwrap and expect, and the scripted reply tables are long; production `generate` was factored into `await_grant` so it needs no too_many_lines allow"
 
 [[allow]]
 path = "crates/flowtilla-server/src/routes/turn.rs"
 lints = ["clippy::too_many_arguments"]
-reason = "start_generation is the one engine call under the lease both generation shapes drive; its eight inputs are the join, the grant, the engine request, the answer's format, the arrival instant and the live handle"
+reason = "three distinct many-input functions: `start_generation` (shared, turn, replica, model, engine request, format, arrival instant, live handle, monitor finisher), `grant_and_start` (shared, ask, format, reply waiter, arrival instant, live handle, answer-now flag, monitor finisher) and `grant_stream` (shared, ask, format, frames, beat, first-word sender, arrival instant, monitor finisher)"
 
 [[allow]]
 path = "crates/flowtilla-server/tests/monitor_recording_bin.rs"
