@@ -130,6 +130,26 @@ lints = ["clippy::struct_excessive_bools"]
 reason = "InfoFacts' switches are each their own INFO word, not states"
 
 [[allow]]
+path = "crates/flowtilla-families/src/mistral5/parser.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "Mistral5Parser's five bools are the Python parser's five flags (stream_tools, name_done, in-string, escape, lead), each its own"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/mistral5_parser.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/mistral5_render.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/mistral5_tokenizer.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
+
+[[allow]]
 path = "crates/flowtilla-hw/src/card_stats.rs"
 lints = ["clippy::disallowed_types"]
 reason = "KeptCards' std Mutex guards only the kept card list; no await is held under it; its only caller is the card_stats sampler on TM7's own thread"
