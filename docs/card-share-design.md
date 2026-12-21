@@ -131,7 +131,7 @@ One new reading, `choice::shares(core, a, b) -> bool` (rules 1-5), and `conflict
   engine pids hold per card. Crossing above the budget logs
   `[server] card-share: {model} holds {used} MiB on card {c}, over its budget {budget} MiB` once, and dropping back
   logs a "back within its budget" line. While the option is on, every `/v1/cards` row carries
-  `"over_budget": [model, ...]`; with it off the rows are unchanged. The router does not end an engine mid-turn: the
+  `"over_budget": [model, ...]` and `"usage": [{"model", "budget_mib", "used_mib"}, ...]` (every resident on the card, its budget and what its pids hold there, null when unknown); with it off the rows are unchanged. The router does not end an engine mid-turn: the
   next load that needs the room swaps per rule 5.
 
 ## Engine flags each model needs

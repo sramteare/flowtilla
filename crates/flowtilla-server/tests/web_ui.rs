@@ -60,12 +60,14 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
     assert!(text.contains("web/logs.js"));
     assert!(text.contains("web/overview.js"));
     assert!(text.contains("web/timeline.js"));
+    assert!(text.contains("web/cards.js"));
 
     for (path, ctype, body_file) in [
         ("/web/app.js", "text/javascript; charset=utf-8", "app.js"),
         ("/web/logs.js", "text/javascript; charset=utf-8", "logs.js"),
         ("/web/overview.js", "text/javascript; charset=utf-8", "overview.js"),
         ("/web/timeline.js", "text/javascript; charset=utf-8", "timeline.js"),
+        ("/web/cards.js", "text/javascript; charset=utf-8", "cards.js"),
         ("/web/app.css", "text/css; charset=utf-8", "app.css"),
     ] {
         let (status, headers, body) = web_get(path).await;
@@ -92,7 +94,7 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
         Some("text/html; charset=utf-8")
     );
     assert_eq!(timeline_body, disk, "/timeline answers index.html's bytes");
-    for path in ["/api-monitor/", "/timeline/"] {
+    for path in ["/api-monitor/", "/timeline/", "/cards", "/cards/"] {
         let (status, _, body) = web_get(path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(body, disk, "{path} answers index.html's bytes");
@@ -101,7 +103,7 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
     let normalizer = "history.replaceState(null, \"\", q + location.search + location.hash)";
     assert!(text.contains(normalizer));
     assert!(
-        text.contains(r"/^\/(api-monitor|timeline)$/"),
+        text.contains(r"/^\/(api-monitor|timeline|cards)$/"),
         "only the two top-level view paths are normalized"
     );
     let normalizer_offset = text.find(normalizer).expect("path normalizer");

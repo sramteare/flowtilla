@@ -22,8 +22,8 @@ use flowtilla_router::bounds::{QUEUE_DEADLINE, WORKER_BACKOFF_S};
 use flowtilla_router::choice;
 use flowtilla_router::core::state::{Config, Placement};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, Hold, HoldState, ModelId, OpKind, OpResult, ReplicaId, ReplicaState, SwapNote, Turn, TurnId,
-    TurnKind, TurnState,
+    Card, CardUsage, Effect, Event, Hold, HoldState, ModelId, OpKind, OpResult, ReplicaId, ReplicaState, SwapNote,
+    Turn, TurnId, TurnKind, TurnState,
 };
 use flowtilla_router::driver::Driver;
 
@@ -841,6 +841,15 @@ fn over_budget_logs_once_and_the_cards_row_names_the_model() {
     let rows = cards_view(&mut driver);
     assert_eq!(rows.len(), 1, "one card");
     assert_eq!(rows[0].over_budget, vec!["A".to_string()]);
+    assert_eq!(
+        rows[0].usage,
+        vec![CardUsage {
+            model: "A".to_string(),
+            budget_mib: Some(50_000),
+            used_mib: Some(50_001)
+        }],
+        "the row carries A's budget and its measured VRAM (W2)"
+    );
     let _ = a;
 
     // A second identical snapshot logs nothing new.
@@ -877,6 +886,24 @@ fn over_budget_logs_once_and_the_cards_row_names_the_model() {
     );
     assert_eq!(cards_view(&mut driver)[0].over_budget, Vec::<String>::new());
     driver.assert_invariants();
+}
+
+#[test]
+fn usage_says_null_for_an_unknown_budget_or_reading() {
+    let mut driver = share_driver(0);
+    let (_a, _replica) = resident_on(&mut driver, "A", 0, None);
+    // a reading whose process list is unknown: used_mib stays None, never zero
+    sample(&mut driver, Some(90_000), Some(100_000));
+    let rows = cards_view(&mut driver);
+    assert_eq!(
+        rows[0].usage,
+        vec![CardUsage {
+            model: "A".to_string(),
+            budget_mib: None,
+            used_mib: None
+        }],
+        "no budget and no process list read as null, never zero"
+    );
 }
 
 #[test]
@@ -932,6 +959,10 @@ fn over_budget_is_silent_while_card_share_is_off() {
     );
     assert!(!logs(driver.effects_since(mark)).contains("over its budget"));
     assert_eq!(cards_view(&mut driver)[0].over_budget, Vec::<String>::new());
+    assert!(
+        cards_view(&mut driver)[0].usage.is_empty(),
+        "no usage while card-share is off"
+    );
     let _ = a;
 }
 
