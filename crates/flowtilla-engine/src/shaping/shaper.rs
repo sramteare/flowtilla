@@ -48,6 +48,11 @@ pub struct ShapeDialect {
     /// Python spells it `no_think` + `_lead`; the `typos` checker reads the
     /// joined name as a misspelling, so the port writes it apart.
     pub no_think_lead: String,
+    /// Python `Dialect.none_effort` (`serve/models/__init__.py::Dialect`):
+    /// the template has its own `none` level that still opens a short
+    /// thinking block, so thinking off does not ban the block
+    /// (`serve/service_prompt.py::ServicePrompt.thinking_on`).
+    pub none_effort: bool,
 }
 
 impl ShapeDialect {
@@ -60,6 +65,7 @@ impl ShapeDialect {
             reasoning_ban: spec.reasoning_ban.to_string(),
             forced_call_ends_reply: spec.forced_call_ends_reply,
             no_think_lead: spec.nothink_lead.to_string(),
+            none_effort: false,
         }
     }
 }
