@@ -551,8 +551,8 @@ fn boot_real_pack(tag: &str, pack: &Path, alias: &str, golden: &Value) {
         .as_str()
         .unwrap_or_else(|| panic!("the golden names a dialect"))
     {
-        // `packs.json` names the engine's `DialectKind`; the start-up log
-        // prints the registry family's `spec().name`.
+        // `packs.json` names the dialect by its Python name; the start-up
+        // log prints the registry family's `spec().name`.
         "DeepSeek41" => "deepseek41",
         "Qwen4" => "qwen4",
         "Qwen" => "qwen",

@@ -242,7 +242,7 @@ fn python_truthy(value: Option<&serde_json::Value>) -> bool {
 /// (`flowtilla-engine/src/basalt/pack/file.rs:224-229`), so this answers the
 /// "no encoder" msg for it.
 ///
-/// Called ONLY for [`DialectKind::MuseGlimmer`]: Python's `DeepSeek41` is
+/// Called ONLY for Muse Glimmer: Python's `DeepSeek41` is
 /// in-engine too (`deepseek41_dialect::IN_ENGINE_VISION`), but its check is NOT
 /// ported here and `DeepSeek41`'s behaviour stays exactly as it was.
 ///

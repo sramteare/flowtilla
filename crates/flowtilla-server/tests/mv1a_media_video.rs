@@ -832,7 +832,7 @@ async fn a_video_refusal_after_the_beat_rides_the_after_beat_frame() {
 // 8: MV1b slice 1 - the video facts the start-up wiring fills.
 
 /// A model whose dialect reads no video (`reads_video` `Some(false)`, the fill
-/// of a `DialectKind` whose `video_pad` is `""` - DeepSeek41's, the port of
+/// of a `DialectSpec` whose `video_pad` is `""` - DeepSeek41's, the port of
 /// `serve/service.py` 1451-1452's `not self.dialect.video_pad`): every video is
 /// refused with the model's own words, on every route, collected and streamed -
 /// and the vision fault still answers first, as the check's order has it.

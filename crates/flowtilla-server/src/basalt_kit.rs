@@ -63,8 +63,8 @@ pub fn qwen4_shape_model(
 /// Open a pack, read its info, and select its family through the registry:
 /// the template is the pack's `chat_template.jinja` from `info.tokenizer` as
 /// UTF-8 when it has one (a non-UTF-8 section decides as if there were none,
-/// and the render gate in [`flowtilla_families::registry::render_model`]
-/// refuses it), then `registry::dialect_for(arch, template, chat_protocol)`
+/// and the render gate in `DynFamily::render_model` refuses it), then
+/// `registry::dialect_for(arch, template, chat_protocol)`
 /// answers. Only the header, the index and the small `meta` and tokenizer
 /// sections are read - never the tensors.
 fn selected_pack(pack: &Path) -> Option<(flowtilla_families::registry::Selected, PackInfo)> {
@@ -98,7 +98,7 @@ pub fn qwen4_render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
     if selected.family.spec().name != "qwen4" {
         return None;
     }
-    flowtilla_families::registry::render_model(selected.family, tok, &info.tokenizer)
+    selected.family.render_model(tok, &info.tokenizer)
 }
 
 /// Build the plain Qwen shaping kit of one configured model from its pack's
@@ -219,21 +219,21 @@ pub fn museglimmer_shape_model(
 /// (`serve/server.py::dialect_for`): the registry selects the family from
 /// the pack's arch, `chat_template.jinja` (when it has one, as UTF-8) and
 /// chat protocol, and the selected family's render is built from the
-/// tokenizer sections already read (`info.tokenizer`). Qwen4 and DeepSeek41
+/// tokenizer sections already read (`info.tokenizer`). Qwen4 and `DeepSeek41`
 /// ignore the pack's template, but a present non-UTF-8 template gives no
-/// render for every family; Qwen, Gemma4 and MuseGlimmer render over the
+/// render for every family; Qwen, Gemma4 and `MuseGlimmer` render over the
 /// pack's own template, so a template-less pack of theirs gets no render
 /// either. A pack this cannot read gets no render, so its message lists
 /// stay refused.
 ///
-/// rust_differs: Python falls back to the bundled `serve/chat_template.jinja`
+/// `rust_differs`: Python falls back to the bundled `serve/chat_template.jinja`
 /// for a pack without its own template (`serve/server.py::dialect_for`); this
 /// port has no copy of it, so such a pack's message lists stay refused until
 /// the plan row that vendors the template lands.
 #[must_use]
 pub fn render_of(pack: &Path, tok: &'static Bpe) -> Option<RenderModel> {
     let (selected, info) = selected_pack(pack)?;
-    flowtilla_families::registry::render_model(selected.family, tok, &info.tokenizer)
+    selected.family.render_model(tok, &info.tokenizer)
 }
 
 /// One model's selection, built once at start-up by [`select_and_build`].

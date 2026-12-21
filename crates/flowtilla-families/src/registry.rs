@@ -1,11 +1,11 @@
 //! The family registry: Python's `dialect_for`, in its order.
 
-use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
-use flowtilla_engine::basalt::pack::{py_repr, PackError};
-use flowtilla_engine::basalt::render::RenderModel;
-use flowtilla_engine::family::{Claim, DynFamily, Family};
-use flowtilla_models::bpe::Bpe;
+use flowtilla_engine::basalt::pack::PackError;
+use flowtilla_engine::family::{Claim, DynFamily};
+use flowtilla_models::jinja::ChatTemplate;
+use serde_json::{json, Value};
 
 use crate::deepseek41::engines::basalt::DEEPSEEK41;
 use crate::gemma4::engines::basalt::GEMMA4;
@@ -66,38 +66,60 @@ pub fn dialect_for(arch: Option<&str>, template: Option<&str>, protocol: Option<
     })
 }
 
-/// The selected family's render over the pack's tokenizer sections, on the
-/// caller's already-leaked tokenizer. `DynFamily` does not expose
-/// `Family::render_model`, so the registry dispatches on the family's spec
-/// (each family's `Family` impl answers its own `SPEC` static) to the
-/// concrete impl that owns it.
-///
-/// A `chat_template.jinja` section that is present but not UTF-8 gives no
-/// render for every family, as the blanket `DynFamily::build` answers;
-/// families that ignore the template still refuse it here.
+/// The protocol value that names Qwen4's chat (basalt @ 0db0a4faa `serve/models/qwen4.py` 16
+/// `QWEN4_PROTOCOL`).
+pub(crate) const QWEN4_PROTOCOL: &str = "qwen4";
+
+/// A template that writes thinking off as `<think></think>` (Qwen4's; Qwen3.5's writes it with
+/// newlines, which the check refuses): render `[{"role": "user", "content": "x"}]` with
+/// `enable_thinking` false through [`ChatTemplate`] - whose `render` mirrors Python's
+/// `ChatTemplate.render` (basalt @ 0db0a4faa `serve/frontend.py` 68-71), `add_generation_prompt`
+/// true being its default - and look at the ending. A template that cannot render this is not
+/// Qwen4's (basalt @ 0db0a4faa `serve/models/qwen4.py` 136-142 catches every exception).
 #[must_use]
-pub fn render_model(
-    family: &dyn DynFamily,
-    tok: &'static Bpe,
-    sections: &BTreeMap<String, Vec<u8>>,
-) -> Option<RenderModel> {
-    if sections
-        .get("chat_template.jinja")
-        .is_some_and(|bytes| std::str::from_utf8(bytes).is_err())
-    {
-        return None;
+pub fn is_qwen4_template(source: &str) -> bool {
+    let Ok(template) = ChatTemplate::new(source) else {
+        return false;
+    };
+    let messages = json!([{"role": "user", "content": "x"}]);
+    let mut kwargs = serde_json::Map::new();
+    kwargs.insert("enable_thinking".to_string(), Value::Bool(false));
+    match template.render(&messages, None, true, &kwargs) {
+        Ok(prompt) => prompt.ends_with("<think></think>"),
+        Err(_) => false,
     }
-    if std::ptr::eq(family.spec(), &raw const crate::deepseek41::SPEC) {
-        Family::render_model(&DEEPSEEK41, tok, sections)
-    } else if std::ptr::eq(family.spec(), &raw const crate::gemma4::SPEC) {
-        Family::render_model(&GEMMA4, tok, sections)
-    } else if std::ptr::eq(family.spec(), &raw const crate::museglimmer::SPEC) {
-        Family::render_model(&MUSEGLIMMER, tok, sections)
-    } else if std::ptr::eq(family.spec(), &raw const crate::qwen4::SPEC) {
-        Family::render_model(&QWEN4, tok, sections)
-    } else if std::ptr::eq(family.spec(), &raw const crate::qwen::SPEC) {
-        Family::render_model(&QWEN, tok, sections)
+}
+
+/// Python's `repr` of a string, as `f"no dialect for architecture {arch!r}"` writes it
+/// (basalt @ 0db0a4faa `serve/models/__init__.py` 118): single quotes, unless the text holds a
+/// single quote and no double quote, then double quotes; the backslash and the chosen quote
+/// escaped, the control characters by name, everything else as it is (Python also escapes
+/// unprintable non-ASCII as `\xNN`/`\uXXXX`/`\UNNNNNNNN`; an architecture never carries one).
+#[must_use]
+pub fn py_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
     } else {
-        None
+        '\''
+    };
+    let mut out = String::new();
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            _ if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => out.push(c),
+        }
     }
+    out.push(quote);
+    out
 }
