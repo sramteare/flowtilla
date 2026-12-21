@@ -536,4 +536,4 @@ Test dependencies
   `third_on_card` reads residents from their standing cards and never picks, but `cards_of`, `free_of` and `load_of`
   still can. Fix: read a resident's standing cards (active placement, else replica cards) in those readers, or
   thread a visited set through the pick. Test: two residents with stale picks and held active placements on one card.
-  — open
+  — done (residents with an active placement are read on its cards in `cards_of`; tests/cards_of_recursion.rs)
