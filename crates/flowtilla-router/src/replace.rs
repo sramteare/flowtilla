@@ -86,6 +86,12 @@ pub fn after_event(core: &mut Core, now: Instant) -> Vec<Effect> {
                             "[server] {grower}: drain cancelled: the idle unload of {evictee} did not end it"
                         ),
                     });
+                } else if !core
+                    .replacing
+                    .get(&grower)
+                    .is_some_and(|kind| *kind == ReplaceKind::Drain)
+                {
+                    core.last_shrink_at = Some(now);
                 }
                 core.grow_evicting = None;
             }
@@ -736,7 +742,10 @@ fn drain_check(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
                     core.replacing.insert(model, ReplaceKind::Drain);
                 }
             } else if let Some(first) = victims.first().copied() {
-                evict_one(core, model, first, standing, target, now, effects);
+                if !evict_one(core, model, first, standing, target, now, effects) {
+                    cancel_drain(core, model, "the idle unload could not be opened", effects);
+                    core.last_shrink_at = Some(now);
+                }
             }
         }
     }

@@ -501,6 +501,10 @@ fn a_request_for_the_second_resident_between_evictions_cancels() {
     let op = started_unload_op(&driver, r1).expect("R1's unload is open");
     driver.complete_op(op, Ok(OpResult::Done));
     assert!(logged(&driver, "drain cancelled"));
+    assert!(
+        driver.core().last_shrink_at.is_some(),
+        "a wasted eviction starts the cooldown"
+    );
     assert!(!unload_started(&driver, r2));
     assert_eq!(active(&driver, g), Some(g_placements[1]));
     request_ended(&mut driver, tr);
