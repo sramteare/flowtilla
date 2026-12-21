@@ -632,3 +632,9 @@ Test dependencies
   arguments, serialised as Python's `json.dumps` spells them. Then shrink the ERNIE deviation lists and add the same
   cases to the other families' goldens. Not stability work; after checkpoint 12.
   — open
+
+## Profile `caps` keys unread (2026-12-21, T3.2)
+- The openai_child profile's `caps` keys `vision`, `tools`, `logprobs`, `grammar` (`crates/flowtilla-config/src/profile.rs`)
+  are parsed but nothing reads them since T3.2 deleted the engine `Capabilities` fields they fed (production never read
+  those). Config-schema lane: delete the keys (with a deprecation warning for files that set them), or give them a reader.
+  — open

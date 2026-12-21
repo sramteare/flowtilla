@@ -1351,14 +1351,6 @@ impl FakeBackendBuilder {
         self
     }
 
-    /// The model has a vision sidecar (`FakeEncoder`,
-    /// `serve/tests/test_router.py`).
-    #[must_use]
-    pub fn vision(mut self, yes: bool) -> Self {
-        self.cfg.capabilities.vision = yes;
-        self
-    }
-
     /// The slots the READY answers carry (`serve/engine/slots.py`).
     #[must_use]
     pub fn slots(mut self, slots: u32) -> Self {
