@@ -372,10 +372,10 @@ function drawWeights(eng, wmap) {
 /* ---- tabs: Requests | Stats | Slots | Hardware | Logs (keys 1-5 and L; #tab=req|stats|slots|hw|logs opens one) ---- */
 const TABS = ["req", "stats", "hw", "logs"];
 const fromHash = (/tab=(\w+)/.exec(location.hash) || [])[1];
-let tab = (t => TABS.includes(t) ? t : "req")(fromHash || storeGet("basalt.tab3"));
+let tab = (t => TABS.includes(t) ? t : "req")(fromHash || storeGet("flowtilla.tab3"));
 function setTab(t) {
   if (!TABS.includes(t)) return;
-  tab = t; storeSet("basalt.tab3", tab);
+  tab = t; storeSet("flowtilla.tab3", tab);
   draw(); drawPanes();
 }
 $("#tabs").addEventListener("click", e => { const b = e.target.closest("button[data-t]"); if (b) setTab(b.dataset.t); });

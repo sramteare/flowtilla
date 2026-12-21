@@ -220,6 +220,8 @@ window.BASALT_LOCALES.fr = {
   "chat.buddyTipReads": "Je consulte la doc et votre configuration, donc mes suggestions utilisent des clés qui existent.",
   "chat.empty": "Envoyez un message pour essayer le modèle chargé.",
   "chat.placeholder": "Écrire au modèle",
+  "chat.placeholderTo": "Message {model}",
+  "chat.emptyTo": "Send a message to {model}.",
   "chat.message": "Message",
   "chat.send": "Envoyer",
   "chat.stop": "Arrêter",

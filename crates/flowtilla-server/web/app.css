@@ -113,6 +113,7 @@ td, th, .v, .num { font-family: var(--font-mono); font-variant-numeric: tabular-
 .top .nav a { font: 500 14px/1 var(--font-sans); color: var(--fg-3); padding: 8px 0; }
 .top .nav a:hover { color: var(--fg); }
 .top .nav a[aria-current="page"] { color: var(--fg); font-weight: 650; }
+.top .nav .ni { display: none; }
 .top .cnt { margin-left: 6px; font: 400 12px/1 var(--font-mono); font-weight: 400; color: var(--fg-3); }
 .top .nav a[aria-current="page"] .cnt { color: var(--fg-2); }
 .top .dd { position: relative; flex: none; min-width: 0; }
@@ -1173,3 +1174,13 @@ html[dir="rtl"] #chat .st { unicode-bidi: plaintext; text-align: right; }
 .dlg .dlg-r { margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--ink-800); font: 400 var(--fs-meta)/1.5 var(--font-mono); color: var(--fg); white-space: pre-wrap; word-break: break-word; }
 .dlg .dlg-b { display: flex; justify-content: flex-end; gap: 8px; }
 
+
+/* ---------- the phone bottom bar (decided Q6): under 640 px the nav sits fixed at the bottom, an icon above each label ---------- */
+@media (max-width: 640px) {
+  body { padding-bottom: calc(58px + env(safe-area-inset-bottom)); }
+  .top .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; order: 0; flex: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; min-width: 0; height: calc(58px + env(safe-area-inset-bottom)); padding: 4px 4px env(safe-area-inset-bottom); overflow: visible; background: var(--bg); border-top: 1px solid var(--line); }
+  .top .nav a, .top .nav .chatnav { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; padding: 4px 0; font: 500 11px/1 var(--font-sans); }
+  .top .nav a > span, .top .nav .chatnav > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .top .nav .ni { display: block; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .top .nav a .cnt { display: none; }
+}

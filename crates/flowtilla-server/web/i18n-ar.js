@@ -220,6 +220,8 @@ window.BASALT_LOCALES.ar = {
   "chat.buddyTipReads": "أراجع الوثائق وإعداداتك، فلا أقترح إلا خيارات موجودة فعلًا.",
   "chat.empty": "أرسل رسالة لتجرّب النموذج المحمّل.",
   "chat.placeholder": "اكتب رسالة إلى النموذج",
+  "chat.placeholderTo": "Message {model}",
+  "chat.emptyTo": "Send a message to {model}.",
   "chat.message": "رسالة",
   "chat.send": "إرسال",
   "chat.stop": "إيقاف",

@@ -220,6 +220,8 @@ window.BASALT_LOCALES.zh = {
   "chat.buddyTipReads": "我会对照文档和你的配置文件，确保推荐的都是真实存在的配置项。",
   "chat.empty": "发条消息试试已加载的模型。",
   "chat.placeholder": "给模型发消息",
+  "chat.placeholderTo": "Message {model}",
+  "chat.emptyTo": "Send a message to {model}.",
   "chat.message": "消息",
   "chat.send": "发送",
   "chat.stop": "停止",
