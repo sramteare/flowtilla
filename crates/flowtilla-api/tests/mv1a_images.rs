@@ -3,24 +3,26 @@
 //! [`ContentPart::Image`] exactly as the Python's frontend does, in prompt order, with every
 //! refusal in the Python's own words and status.
 //!
-//! Python: basalt @ 0db0a4faa `serve/frontend.py` 105-107 (`IMAGE_PARTS`, `VIDEO_PARTS`,
-//! `VIDEO_OPTIONS`), 164-166 (`_has_image`), 169-179 (`_image_source`), 182-215 (`_video_source`,
-//! `_video_item`), 217-241 (`_parts_of`), 678-744 (`openai_to_messages`), 774-837
-//! (`anthropic_to_messages`); `serve/api/responses.py` 56-107 (`_content`), 152-158
-//! (`_tool_output`), 161-250 (`input_messages`).
+//! Python: `serve/frontend.py::IMAGE_PARTS`, `serve/frontend.py::VIDEO_PARTS`,
+//! `serve/frontend.py::VIDEO_OPTIONS`, `serve/frontend.py::_has_image`,
+//! `serve/frontend.py::_image_source`, `serve/frontend.py::_video_source`,
+//! `serve/frontend.py::_video_item`, `serve/frontend.py::_parts_of`,
+//! `serve/frontend.py::openai_to_messages`, `serve/frontend.py::anthropic_to_messages`;
+//! `serve/api/responses.py::_content`, `serve/api/responses.py::_tool_output`,
+//! `serve/api/responses.py::input_messages`.
 //!
 //! The corpus is `tests/data/mv1a/images_corpus.jsonl`, generated from the Python by
-//! `$BASALT/.venv/bin/python -I crates/flowtilla-api/tests/data/mv1a/gen_mv1a_corpus.py --basalt
-//! $BASALT`; never edit it by hand (its README says the same). Its records are what Python
+//! `BASALT_REF=<checkout> $BASALT_REF/.venv/bin/python -I tools/mv1a_fixtures.py`
+//! (or via `tools/goldens/run.py`); never edit it by hand (its README says the same). Its records are what Python
 //! produced and nothing re-derived: a message dict exactly as the translator returned it, and a
 //! refusal as the exception raised carried it - so the comparison below takes its shape from the
 //! record: every key the recorded message holds is compared against the engine's own value for
-//! that key, a key the translator did not return (the popped `tool_call_id`, basalt @ 0db0a4faa
-//! `serve/frontend.py` 658-661, `serve/api/responses.py` 271-274) is not compared, and a refusal
+//! that key, a key the translator did not return (the popped `tool_call_id`,
+//! `serve/frontend.py::_order_chat_tool_results`, `serve/api/responses.py::_order_tool_results`) is not compared, and a refusal
 //! record built from a `ResponsesError` compares every attribute it holds while one built from a
 //! plain `ValueError` compares the exception's own name - the Rust seams refuse with the
 //! ValueError-equivalent, so the record must say `ValueError` - and its message. The per-route
-//! HTTP envelope of a `ValueError` (the 400 `invalid_request_error`, serve/handler.py 863-867) is
+//! HTTP envelope of a `ValueError` (the 400 `invalid_request_error`, `serve/handler.py::Handler.do_POST`) is
 //! pinned by the route goldens of LD1/LD5/LD6, not here.
 //!
 //! Video parts are in scope now that IR-13 has landed: a body that carries a video part translates
@@ -35,7 +37,7 @@ use flowtilla_api::responses::request::{responses_request, ResponsesError};
 use flowtilla_engine::generate::{document_frame, ChatMessage, ContentPart, Prompt, Role, ToolCall};
 use serde_json::{json, Map, Value};
 
-/// The golden corpus, generated from the Python by `gen_mv1a_corpus.py`.
+/// The golden corpus, generated from the Python by `tools/mv1a_fixtures.py`.
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/mv1a/images_corpus.jsonl");
 
 // ---- the corpus records -----------------------------------------------------------------------------------------
@@ -102,13 +104,13 @@ fn cases() -> Vec<Case> {
 /// image's source, or a video's source with its `fps`/`max_frames`.
 ///
 /// The image and video sources are kept as the raw recorded `Value`, not a
-/// string: the Python writes whatever `_image_source` / `_video_source` (basalt @
-/// 0db0a4faa `serve/frontend.py` 169-179, 182-215) answered - `url or path or ""`
+/// string: the Python writes whatever `serve/frontend.py::_image_source` /
+/// `serve/frontend.py::_video_source` answered - `url or path or ""`
 /// passes a number or a bool through untouched - and only a `Value::String` can
 /// be the engine's [`ContentPart::Image`] or [`ContentPart::Video`] url, so a
 /// non-string source shows as a difference instead of vanishing into an empty
 /// string. A video's `fps`/`max_frames` are the raw copied JSON values too
-/// (`_video_item`'s `item[key] = h[key]`, 239-241): `None` is the key absent,
+/// (`serve/frontend.py::_video_item`'s `item[key] = h[key]`): `None` is the key absent,
 /// which is how a JSON `null` comes out, and a present value compares as JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Canon {
@@ -123,8 +125,8 @@ enum Canon {
 
 /// Merge consecutive text and drop empty text, so a joined string and the parts that joined into
 /// it compare equal - the normalization `responses_ld3_request.rs` uses for the same reason:
-/// `_parts_of` (basalt @ 0db0a4faa `serve/frontend.py` 217-241) answers a content without media as
-/// the one string `_text_of` (86-102) joins, while the engine carries the parts, and an image or a
+/// `serve/frontend.py::_parts_of` answers a content without media as
+/// the one string `serve/frontend.py::_text_of` joins, while the engine carries the parts, and an image or a
 /// video never joins into text and is never dropped, so the order and byte-content of every url
 /// still compare. The one normalization of this file, and both sides come through it.
 fn normalize(parts: Vec<Canon>) -> Vec<Canon> {
@@ -143,12 +145,13 @@ fn normalize(parts: Vec<Canon>) -> Vec<Canon> {
 }
 
 /// The recorded content of a Python message as canonical pieces, or the reason the record is not
-/// one. The generator records it as the translator returned it: the string `_text_of` joined
-/// (basalt @ 0db0a4faa `serve/frontend.py` 86-102) or the list of items `_parts_of` built (217-241,
-/// and `serve/api/responses.py` 107 passes `_content`'s parts through it too), and every item that
-/// list holds is `{"type": "text", "text": <string>}` (`part.get("text") or ""`, frontend 235),
-/// `{"type": "image", "source": ...}` (230) or `{"type": "video", "source": ..., "fps"?,
-/// "max_frames"?}` (216-241) - `fps`/`max_frames` present only when the part carried a non-null
+/// one. The generator records it as the translator returned it: the string `serve/frontend.py::_text_of` joined
+/// or the list of items `serve/frontend.py::_parts_of` built (and `serve/api/responses.py::_content`
+/// passes its parts through it too), and every item that
+/// list holds is `{"type": "text", "text": <string>}` (`serve/frontend.py::_parts_of`'s
+/// `part.get("text") or ""`), `{"type": "image", "source": ...}` (`serve/frontend.py::_parts_of`)
+/// or `{"type": "video", "source": ..., "fps"?, "max_frames"?}` (`serve/frontend.py::_video_item`),
+/// with `fps`/`max_frames` present only when the part carried a non-null
 /// value, so a key the record omits and a JSON `null` both canonicalise to `None`. A content that
 /// is neither a string nor a list, a part kind beyond these three (the translators answer only
 /// these for a content that carries media), or a text part whose text is not a string is therefore
@@ -230,10 +233,10 @@ fn messages_of(input: &Prompt) -> &[ChatMessage] {
 
 /// What one api's translation answered: the engine's messages, or the refusal in the shape the
 /// seam itself gives. The chat and messages seams refuse with a message alone - the 400
-/// `invalid_request_error` the route wraps it in (basalt @ 0db0a4faa `serve/handler.py` 863-867)
+/// `invalid_request_error` the route wraps it in (`serve/handler.py::Handler.do_POST`)
 /// is the route's, pinned by the route goldens of LD1/LD5/LD6, and is claimed nowhere here; the
-/// Responses seam refuses with its own error, carrying its status, kind, param and code (basalt @
-/// 0db0a4faa `serve/api/responses.py` 36-44).
+/// Responses seam refuses with its own error, carrying its status, kind, param and code
+/// (`serve/api/responses.py::ResponsesError`).
 enum Outcome {
     Messages(Vec<ChatMessage>),
     Refused { message: String },
@@ -278,14 +281,14 @@ fn differs<T: PartialEq + core::fmt::Debug>(out: &mut Vec<Diff>, what: &str, got
 }
 
 /// The engine's tool calls in the shape the record holds: the call dict as the translator returned
-/// it, `{"function": {"name", "arguments"}}` - `_order_chat_tool_results` (basalt @ 0db0a4faa
-/// `serve/frontend.py` 658-661) and `_order_tool_results` (`serve/api/responses.py` 271-274) pop
+/// it, `{"function": {"name", "arguments"}}` - `serve/frontend.py::_order_chat_tool_results`
+/// and `serve/api/responses.py::_order_tool_results` pop
 /// `_call_id` off every call before the translation returns, so the returned call carries no id and
 /// the engine's own id is not compared here (LD1 and LD3 pin the call ids, as the tool turn's
 /// `tool_call_id` is not). `arguments`: the record holds the value the translator parsed (its
-/// `json.loads`, `serve/frontend.py` 697-703) and the engine carries the JSON text, so the text is
+/// `json.loads`, `serve/frontend.py::openai_to_messages`) and the engine carries the JSON text, so the text is
 /// parsed back for the comparison. Text that parses to no object would mean the record holds
-/// `_checked_tool_call`'s `{"arguments": <raw>}` wrap (`serve/frontend.py` 670-674) - the grid
+/// `serve/frontend.py::_checked_tool_call`'s `{"arguments": <raw>}` wrap - the grid
 /// sends no such call, so a nameable failure, not a guess, if one ever arrives.
 fn rust_tool_calls(calls: &[ToolCall]) -> Value {
     Value::Array(
@@ -357,12 +360,11 @@ fn check_messages(name: &str, expected: &[Value], got: &[ChatMessage], out: &mut
 }
 
 /// The refusal against the recorded one - what the Python's exception itself carried, in its exact
-/// words. A record built from a `ResponsesError` holds the attributes the object carries (basalt @
-/// 0db0a4faa `serve/api/responses.py` 36-44): status, kind, param, code and message, and every one
+/// words. A record built from a `serve/api/responses.py::ResponsesError` holds the attributes the object carries: status, kind, param, code and message, and every one
 /// of them compares against the Rust error's own. A record built from any other `ValueError` holds
 /// that exception's type name and message: the Rust seams refuse with values, not Python
 /// exceptions, and the per-route HTTP envelope of a `ValueError` (the 400 `invalid_request_error`
-/// the chat and messages routes wrap it in, `serve/handler.py` 863-867) is pinned by the route
+/// the chat and messages routes wrap it in, `serve/handler.py::Handler.do_POST`) is pinned by the route
 /// goldens of LD1/LD5/LD6, not here - so that record compares that Rust refused, the exception's
 /// own name (`is_value_error`: the Rust refusal is the ValueError-equivalent, so the record must
 /// name a ValueError) and the message, and nothing else.
@@ -453,11 +455,10 @@ fn check_refusal(name: &str, expected: &Value, got: &Outcome, out: &mut Vec<Diff
 }
 
 /// Whether a recorded exception name is one the Rust refusal answers. The Rust seams refuse with
-/// plain values and the routes wrap them exactly as the handler wraps a `ValueError` (basalt @
-/// 0db0a4faa `serve/handler.py` 863-867), so `ValueError` is the name; a `ValueError` SUBCLASS the
+/// plain values and the routes wrap them exactly as the handler wraps a `ValueError` (`serve/handler.py::Handler.do_POST`), so `ValueError` is the name; a `ValueError` SUBCLASS the
 /// generator's `except ValueError` arm could record joins this list once its Rust-side answer has
-/// been confirmed here - `ResponsesError` is such a subclass (basalt @ 0db0a4faa
-/// `serve/api/responses.py` 36) yet the generator catches it in its own arm and records its
+/// been confirmed here - `serve/api/responses.py::ResponsesError` is such a subclass
+/// yet the generator catches it in its own arm and records its
 /// attributes, so nothing comes through under that name.
 fn is_value_error(exception: &str) -> bool {
     exception == "ValueError"
@@ -573,20 +574,20 @@ fn the_responses_corpus_translates_images_as_the_python_does() {
     assert!(failures.is_empty(), "responses:\n{}", failures.join("\n"));
 }
 
-/// The corpus's `declared_equivalence` text, the same words `gen_mv1a_corpus.py` writes.
+/// The corpus's `declared_equivalence` text, the same words `tools/mv1a_fixtures.py` writes.
 const DECLARED_EQUIVALENCE: &str = "a non-string source: Python keeps the raw value and load_image refuses it with \
-                                    USAGE (basalt @ 0db0a4faa serve/engine/image_source.py 577); Rust answers \"\", \
+                                    USAGE (serve/engine/image_source.py::load_image); Rust answers \"\", \
                                     which the pre-dispatch check refuses with the same USAGE (MV1a step 3)";
 
 /// The cases the corpus marks `declared_equivalence`: the ten whose image source is a raw number
 /// or bool, which the frozen [`ContentPart::Image`] (a `String`) can never carry - the Python's
-/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-179) passes the raw truthy value through
+/// `serve/frontend.py::_image_source` passes the raw truthy value through
 /// and the engine's `load_image` refuses it with the USAGE, while Rust answers `""` and MV1a step
 /// 3's pre-dispatch check refuses with the same USAGE: the two answers are equivalent at the
 /// engine, so no file can clear these marks. The base64 half of the old `rust_differs` list is
 /// fixed - `image_source` formats a present `media_type`/`data` with Python's `str()`, as the
 /// f-string does - so the fixable `rust_differs` mark must now be empty. A case may only join
-/// either list with its mark in `gen_mv1a_corpus.py`, so one can never be added silently.
+/// either list with its mark in `tools/mv1a_fixtures.py`, so one can never be added silently.
 #[test]
 fn the_corpus_marks_the_declared_equivalences() {
     let cases = cases();
@@ -678,14 +679,14 @@ fn the_marked_cases_answer_what_rust_answers_today() {
     assert!(
         failures.is_empty(),
         "these marked cases no longer answer what Rust answers today - look the marks in \
-         gen_mv1a_corpus.py over:\n{}",
+         tools/mv1a_fixtures.py over:\n{}",
         failures.join("\n")
     );
 }
 
 /// Every refusal of the Responses grid names its param: the part the Python blames, down the
 /// `input[i].content[j]` / `input[i].output[j]` / `instructions[j]` path
-/// (basalt @ 0db0a4faa `serve/api/responses.py` 56-107). The corpus records it and the comparison
+/// (`serve/api/responses.py::_content`). The corpus records it and the comparison
 /// above checks it; this pins that the grid really covers the three positions.
 #[test]
 fn the_responses_refusals_name_their_param() {
@@ -703,8 +704,8 @@ fn the_responses_refusals_name_their_param() {
 
 /// A refusal's exact message, straight from the seam, for the three spellings the task names: the
 /// Responses `file_id` image, and the two text refusals that sit beside an image part in the chat
-/// and messages routes (basalt @ 0db0a4faa `serve/api/responses.py` 89-97,
-/// `serve/frontend.py` 236-239).
+/// and messages routes (`serve/api/responses.py::_content`,
+/// `serve/frontend.py::_parts_of`).
 #[test]
 fn the_image_refusals_answer_in_the_pythons_words() {
     let refused = |body: Value| match responses_request(&obj(body), None, &ChatDefaults::default(), false) {
