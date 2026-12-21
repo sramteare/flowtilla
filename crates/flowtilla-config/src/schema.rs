@@ -97,6 +97,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "lazy"
         | "mock-engine"
         | "open"
+        | "replace-drain"
         | "request-lines"
         | "totals-reset" => OptKind::Switch,
         "grammar" | "no-grammar" | "no-kv-pool" => OptKind::BoolOpt,
@@ -136,6 +137,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "reasoning-budget-tokens"
         | "reasoning-effort"
         | "repetition-penalty"
+        | "replace-drain-wait-s"
         | "replace-grace"
         | "seed"
         | "session-headers"

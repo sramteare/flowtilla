@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use flowtilla_config::placements::GpuMode;
 use flowtilla_hw::hardware::Snapshot;
 
-use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB};
+use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB, REPLACE_DRAIN_WAIT};
 use crate::core::types::{
     Card, Cards, Effect, Generation, HeldSettle, Hold, HoldId, IdSource, LoadKind, ModelId, Need, Op, OpId, Outcome,
     PlacementId, RamNeeds, ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId,
@@ -19,6 +19,7 @@ use crate::core::types::{
 };
 
 /// The configuration values the rules read (R1.1, R3.1, R4.7).
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// Whether a model whose cards are all free loads beside the others (T3,
@@ -50,6 +51,16 @@ pub struct Config {
     /// been idle this long (grow); `None` is off. Phase 6 step 7, the
     /// reload-based first piece.
     pub replace_grace: Option<Duration>,
+    /// Drain a busy resident model (running or queued turns) to re-place it on
+    /// a more preferred placement instead of waiting for it to stand idle for
+    /// `replace_grace` (P6.7 extension; no Python counterpart). Needs
+    /// `replace_grace` set and `co_resident` on. `false` is the grow-only
+    /// behaviour.
+    pub replace_drain: bool,
+    /// How long a drain may hold a busy model's new turns before it gives up
+    /// (`--replace-drain-wait-s`; P6.7 extension, no Python counterpart).
+    /// Defaults to [`REPLACE_DRAIN_WAIT`](crate::bounds::REPLACE_DRAIN_WAIT).
+    pub replace_drain_wait: Duration,
     /// Two models with vram budgets may share a card (docs/card-share-design.md); needs `co_resident`.
     pub card_share: bool,
     /// The MiB held back from a card's total when two budgeted models share it
@@ -73,6 +84,11 @@ pub enum ReplaceKind {
     /// The model moves to a placement with FEWER cards because a newcomer (another
     /// model's load or a reserve) takes one of its cards (see `replace::shrink_mark`).
     Shrink,
+    /// P6.7 extension: the model is busy, so no new turn is granted to it
+    /// while its running turns finish; once `running_by` reaches zero the
+    /// entry becomes [`Grow`](Self::Grow) and the grow ending opens. The
+    /// model's queued turns stay queued throughout.
+    Drain,
 }
 
 impl Default for Config {
@@ -86,6 +102,8 @@ impl Default for Config {
             idle_unload: None,
             min_free_vram_mib: 0,
             replace_grace: None,
+            replace_drain: false,
+            replace_drain_wait: REPLACE_DRAIN_WAIT,
             card_share: false,
             card_share_reserve_mib: 0,
             swap_fewest_tokens: false,
@@ -510,6 +528,15 @@ pub struct Core {
     /// and that get a preload once Cold; empty unless `Config::replace_grace`
     /// is set.
     pub replacing: BTreeMap<ModelId, ReplaceKind>,
+    /// When each model's drain began (P6.7 extension), read by the drain's
+    /// wait bound; an entry stands only while [`replacing`](Self::replacing)
+    /// holds the model as [`ReplaceKind::Drain`].
+    pub drain_since: BTreeMap<ModelId, Instant>,
+    /// Models whose drain gave up at its wait bound (P6.7 extension): a
+    /// drain does not restart for them while they stay busy and resident.
+    /// A model leaves when it goes idle (no running and no queued turns)
+    /// or stops being resident.
+    pub drain_gave_up: BTreeSet<ModelId>,
     /// When a counted turn of the model last left, read by the re-place's idle
     /// clock (Phase 6 step 7).
     pub last_turn_end: BTreeMap<ModelId, Instant>,
@@ -671,6 +698,8 @@ impl Core {
             swap: None,
             unloading: None,
             replacing: BTreeMap::new(),
+            drain_since: BTreeMap::new(),
+            drain_gave_up: BTreeSet::new(),
             last_turn_end: BTreeMap::new(),
             choice: BTreeMap::new(),
             round: BTreeMap::new(),
