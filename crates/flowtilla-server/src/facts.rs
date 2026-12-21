@@ -126,7 +126,7 @@ pub struct ModelFacts {
     pub reads_video: Option<bool>,
 
     /// Whether the model's `--fit-max-tokens` is on (Python's per-model
-    /// `fit_max_tokens`, basalt @ 0db0a4faa `serve/server.py` 501).
+    /// `fit_max_tokens`, basalt @ 0db0a4faa `serve/server.py::build_model`).
     pub fit_max_tokens: bool,
 }
 
@@ -299,11 +299,11 @@ impl EngineFacts {
         }
     }
 
-    /// The production builder's per-model vision map, which main.rs fills with
-    /// each Basalt model's `vision is not None`; replaces the vision of every
-    /// model in `models` (absent models get `None`, so the static-facts
-    /// fallback resumes) and adds an entry for each model only the new map
-    /// has, keeping every other per-model field, the live table and the
+    /// Replaces the vision of every model in `models` (production fills
+    /// `models` through `with_models` in `launch.rs`; this setter replaces
+    /// one field per model). Absent models get `None`, so the static-facts
+    /// fallback resumes, and an entry is added for each model only the new
+    /// map has, keeping every other per-model field, the live table and the
     /// static facts as they are.
     #[must_use]
     pub fn with_vision(self, vision: std::collections::BTreeMap<flowtilla_router::api::ModelId, bool>) -> Self {
@@ -320,11 +320,11 @@ impl EngineFacts {
         }
     }
 
-    /// The production builder's per-model caps map, which main.rs fills with
-    /// each served Basalt model's `RenderModel` caps (non-empty only where the
-    /// dialect's caps are ported); replaces the render caps of every model
-    /// in `models` (absent models get the empty map) and adds an entry for
-    /// each model only the new map has, keeping every other per-model field,
+    /// Replaces the render caps of every model in `models` (production fills
+    /// `models` through `with_models` in `launch.rs`; this setter replaces
+    /// one field per model). Absent models get the empty map, and an entry
+    /// is added for each model only the new map has (non-empty only where
+    /// the dialect's caps are ported), keeping every other per-model field,
     /// the live table and the static facts as they are.
     #[must_use]
     pub fn with_render_caps(
@@ -347,11 +347,11 @@ impl EngineFacts {
         }
     }
 
-    /// The production builder's per-model "reads video" map (`MV1b` slice 1),
-    /// which main.rs fills with each Basalt model's dialect `video_pad`
-    /// non-empty; replaces the reads-video of every model in `models`
-    /// (absent models get `None`) and adds an entry for each model only
-    /// the new map has, keeping every other table as it is.
+    /// Replaces the reads-video of every model in `models` (`MV1b` slice 1;
+    /// production fills `models` through `with_models` in `launch.rs`; this
+    /// setter replaces one field per model). Absent models get `None`, and
+    /// an entry is added for each model only the new map has, keeping every
+    /// other table as it is.
     #[must_use]
     pub fn with_reads_video(
         self,
@@ -399,13 +399,13 @@ impl EngineFacts {
         }
     }
 
-    /// The production builder's per-model replica map (`MV1b` slice 7), which
-    /// main.rs fills with each booked model's replica; replaces the replica
-    /// of every model in `models` (absent models get `None`) and adds an
-    /// entry for each model only the new map has, keeping every other table
-    /// as it is. The map has one reader - [`EngineFacts::model_video_state`] -
-    /// and no public accessor: the routes read the replica through it, never
-    /// the id itself.
+    /// Replaces the replica of every model in `models` (`MV1b` slice 7;
+    /// production fills `models` through `with_models` in `launch.rs`; this
+    /// setter replaces one field per model). Absent models get `None`, and
+    /// an entry is added for each model only the new map has, keeping every
+    /// other table as it is. The replica has one reader -
+    /// [`EngineFacts::model_video_state`] - and no public accessor: the
+    /// routes read the replica through it, never the id itself.
     #[must_use]
     pub fn with_replicas(
         self,
@@ -480,9 +480,9 @@ impl EngineFacts {
     }
 
     /// The state [`EngineFacts::video_state`] answers, for the model's
-    /// replica, for routes that pick no replica (`count_tokens`): the
-    /// `replica_of` lookup to that replica's `VIDEO ` line watch, `None` when
-    /// either map has no entry for the model or its replica.
+    /// replica, for routes that pick no replica (`count_tokens`): the model's
+    /// `ModelFacts.replica` to that replica's `VIDEO ` line watch, `None` when
+    /// the model has no `replica` or its replica has no watch.
     // The double Option is the record's own shape: the table's `None` (no watch
     // for the replica) over the watch's `Option<String>` (the engine has not
     // said yet).

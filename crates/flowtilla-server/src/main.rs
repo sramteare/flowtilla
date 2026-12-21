@@ -3872,8 +3872,8 @@ mod tests {
         Ok(())
     }
 
-    /// ENGINE-FACTS P2a's fit set: `checked_books` hands
-    /// `EngineFacts::from_table` the models whose merged words carry
+    /// ENGINE-FACTS P2a's fit set: `checked_books` sets
+    /// `ModelFacts.fit_max_tokens` (through `with_models`) for the models whose merged words carry
     /// `--fit-max-tokens` (a per-model switch, basalt @ 0db0a4faa
     /// serve/config.py:785-786, which the Python carries to
     /// `Service.fit_max_tokens` at serve/server.py:501) and leaves the others
