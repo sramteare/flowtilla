@@ -70,6 +70,20 @@ impl BatchCore {
         if matches!(input, I::Cancel) {
             self.events.cancel = true;
         }
+        // An admit drain (phase `admit`) leaves the slot's lines in `slot_early`
+        // for the release the drained BADM opens, as in AdmitRead; a solo drain
+        // has no slot stream to read them.
+        if matches!(
+            self.state,
+            BatchState::DrainCtl {
+                drain_for: DrainFor::Admit,
+                ..
+            }
+        ) {
+            if let I::Slot(line) = &input {
+                self.buffer_early_slot(line.clone());
+            }
+        }
         let (end, drain_for) = match &mut self.state {
             BatchState::DrainCtl { drain, drain_for } => (drain.step(now, input, &mut self.tally), *drain_for),
             BatchState::Holding { .. }
@@ -276,7 +290,7 @@ impl BatchCore {
                     };
                     let out_len = i64::try_from(self.out.len()).unwrap_or(i64::MAX);
                     let stream = gen0.filter(|g| out_len > *g).map(|g| self.size() + out_len - g); // P1851
-                    self.enter_slot_release(slot, stream, now, out);
+                    self.enter_slot_release(slot, stream, now, board, out);
                     return;
                 }
                 board.busy[slot] = false; // P1863-1865

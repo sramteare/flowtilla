@@ -103,6 +103,19 @@ pub struct BatchCore {
     pub(super) in_admit_try: Option<Now>,
     /// `phase` (P1487): what the engine is doing with the request; the ends read it (P1847-1864).
     pub(super) phase: Phase,
+    /// Slot lines (`BT`/`BP`/`BDONE`) for `admit_slot` that reached this core after the
+    /// `BGEN` went out but before the state that reads the slot (`SlotStream` /
+    /// `SlotRelease`). Python's reader puts every slot line in that slot's queue
+    /// (`serve/engine/process_run.py::EngineRun.read_output`), the admission drains the
+    /// slot queue right before every `BGEN`
+    /// (`serve/engine/process_batch.py::EngineBatch._generate_batched`), and the stream
+    /// reads the same queue
+    /// (`serve/engine/process_batch.py::EngineBatch._generate_batched`): a line arriving
+    /// before `BADM` waits in the queue and
+    /// is read by the stream. This buffer is the Rust queue for that window; it is
+    /// cleared at every `BGEN` (the drain) and replayed, in order, on entering the
+    /// reading state.
+    pub(super) slot_early: std::collections::VecDeque<super::super::wire::EngineLine>,
     /// `slot`: the slot this request claimed or was handed (P1607, P1560); its end frees it
     /// (P1863-1866, `end_run`).
     pub(super) admit_slot: Option<usize>,
@@ -164,6 +177,7 @@ impl BatchCore {
             place: None,
             in_admit_try: None,
             phase: Phase::None,
+            slot_early: std::collections::VecDeque::new(),
             admit_slot: None,
             attach_back: AttachBack::Solo,
             events: PollEvents::default(),

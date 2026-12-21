@@ -34,7 +34,14 @@ impl BatchCore {
     /// `wait_s` is `BDONE_WAIT_S` here (P1852), so `wait_s > 0` always holds.  The
     /// engine-`starting` and `born != gen` guards (P1195-P1197) return `None` at once in
     /// Python; the engine generation is not modelled (run 4 report), so it never holds.
-    pub(super) fn enter_slot_release(&mut self, slot: usize, stream: Option<i64>, now: Now, out: &mut Vec<Output>) {
+    pub(super) fn enter_slot_release(
+        &mut self,
+        slot: usize,
+        stream: Option<i64>,
+        now: Now,
+        board: &mut SlotBoard,
+        out: &mut Vec<Output>,
+    ) {
         out.push(bstop(slot)); // P1200-P1203
         self.state = BatchState::SlotRelease(SlotRelease {
             slot,
@@ -47,6 +54,15 @@ impl BatchCore {
                 None // P1254-P1255: no end, the cancel stops it
             },
         });
+        // Replay lines buffered before the BADM (see `slot_early`) through the
+        // release drain itself. Stop feeding once the drain has ended (a replayed
+        // BDONE): what is left is dropped, and the buffer is empty either way.
+        while let Some(line) = self.slot_early.pop_front() {
+            if !matches!(self.state, BatchState::SlotRelease(_)) {
+                continue;
+            }
+            self.step_slot_release(now, &I::Slot(line), board, out);
+        }
     }
 
     /// One input to the request's drain (P1209-P1240, the `stop_ev` being the cancel of
