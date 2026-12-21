@@ -34,7 +34,9 @@ use crate::actor::backend::{
     map_engine_error, map_park_outcome, op_overrun, BoxedFuture, CatchPanic, Hooks, ReplicaBackend,
 };
 use crate::actor::channel::{Msg, RegCmd, ReplyOwner};
-use crate::bounds::{HOLDER_BEAT, MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, PERSIST_WAIT, PID_PROBE_WAIT};
+use crate::bounds::{
+    end_wait, HOLDER_BEAT, MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, PERSIST_WAIT, PID_PROBE_WAIT,
+};
 use crate::core::state::Core;
 use crate::core::transitions::{carried_placement, replica_generation};
 use crate::core::types::{
@@ -1539,11 +1541,15 @@ impl Actor {
     }
 
     /// One shutdown group of engines, ended one after the other and each
-    /// bounded by the engine's own shutdown ladder ([`OP_DRAIN_WAIT`], the sum
-    /// of `QUIT_S`, `TERM_S` and `KILL_S` in `flowtilla_engine::bounds`): an
-    /// engine that overruns its own ladder is not waited past, and the
-    /// shutdown carries on without it - F11 closes every engine, and one that
-    /// cannot end is the operator's story, not a hang.
+    /// bounded by that engine's own shutdown ladder: `QUIT_S` + `TERM_S` +
+    /// `KILL_S` in `flowtilla_engine::bounds` ([`crate::bounds::OP_DRAIN_WAIT`]),
+    /// or `QUIT_DISK_S` + `TERM_S` + `KILL_S` when the replica's launch
+    /// (its [`Actor::launch_spec`]) has a disk conversation tier - the
+    /// `quit_s` pick of `serve/engine/process.py::ProcessEngine.close` -
+    /// so a disk-tier engine's `QUIT` write is not cut short. An engine
+    /// that overruns its own ladder is not waited past, and the shutdown
+    /// carries on without it - F11 closes every engine, and one that cannot
+    /// end is the operator's story, not a hang.
     ///
     /// The replicas whose engine did *not* end well come back, so
     /// [`Actor::stop_engines`] can end their processes by the hard kill.
@@ -1556,9 +1562,14 @@ impl Actor {
         let mut left = Vec::new();
         for replica in replicas {
             let Some(backend) = self.backends.get(replica).cloned() else {
+                // No backend can close this engine, so it is left for
+                // `stop_engines` to kill by pid - skipping it here would
+                // leave the process outliving the router.
+                left.push(*replica);
                 continue;
             };
-            match timeout(OP_DRAIN_WAIT, end(backend)).await {
+            let bound = end_wait(launch_has_disk_tier(&self.launch_spec(*replica).engine_words));
+            match timeout(bound, end(backend)).await {
                 Ok(Ok(())) => tracing::info!("the {what} engine of {replica:?} ended on the shutdown's word"),
                 Ok(Err(error)) => {
                     tracing::warn!("ending the {what} engine of {replica:?} did not end well: {error}");
@@ -1573,6 +1584,21 @@ impl Actor {
         left
     }
 }
+
+/// Whether a launch's engine words have a disk conversation tier: the
+/// `quit_s` pick of `serve/engine/process.py::ProcessEngine.close`, as
+/// `flowtilla_engine`'s `Bounds::production` reads it - the word after the
+/// last `--conversation-cache-disk-mib` is present, non-empty and not
+/// `"0"` (a string comparison, so `"000"` counts).
+fn launch_has_disk_tier(words: &[String]) -> bool {
+    words
+        .iter()
+        .rposition(|word| word == "--conversation-cache-disk-mib")
+        .and_then(|at| words.get(at + 1))
+        .filter(|value| !value.is_empty())
+        .is_some_and(|value| value != "0")
+}
+
 /// Everything one op future needs, moved into it.
 struct OpEnv {
     backend: Arc<dyn ReplicaBackend>,

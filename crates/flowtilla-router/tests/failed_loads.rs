@@ -1166,6 +1166,12 @@ fn a_reply_that_reaches_its_cap_during_a_stop_keeps_length() {
 }
 
 /// Python: tests/test_parking.py::Parking::test_stopping_ends_the_loaded_model_before_the_parked_ones
+///
+/// adapted: Python's `serve/router.py::Router.stop` kills nothing - the
+/// actor closes the engines through their backends, loaded first and parked
+/// after (`serve/server.py::main`'s stop path), so `Event::Stop` emits no
+/// kill for either engine's pid. The loaded-first order is pinned at the
+/// actor level, not by a kill order here.
 #[test]
 fn stopping_ends_the_loaded_model_before_the_parked_ones() {
     let mut driver = driver_with_cache(9 * 1024);
@@ -1198,11 +1204,16 @@ fn stopping_ends_the_loaded_model_before_the_parked_ones() {
 
     let effects = driver.step(Event::Stop);
 
-    assert_eq!(
-        kills(&effects),
-        vec![22, 11],
-        "the loaded model ends first, so the parked one gets its VRAM back to exit"
+    let killed = kills(&effects);
+    assert!(
+        !killed.contains(&22),
+        "the loaded model's pid is not killed by the stop: {killed:?}"
     );
+    assert!(
+        !killed.contains(&11),
+        "the parked model's pid is not killed by the stop: {killed:?}"
+    );
+    assert!(driver.core().stopping);
     driver.assert_invariants();
 }
 

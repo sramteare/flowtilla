@@ -7,10 +7,13 @@
 //! engine's `use` of a placement, which ends the placement it leaves (rule
 //! R1.8's `Service.use`), and what a death or a failed load does to the
 //! placement it stood on (rule F7). It adds no `Effect` variant: ending a
-//! placement's processes is [`Effect::Kill`] for each pid of its engine's
-//! process tree (rule R1.2: the tree is what the router started), which is the
-//! effect `run_effect` already knows how to run, and the books move with the
-//! observed [`Event::ProcessExited`] like any other ending (M5, design.md §4.1).
+//! non-`Resident` placement's processes is [`Effect::Kill`] for each pid of
+//! its engine's process tree (rule R1.2: the tree is what the router
+//! started), which is the effect `run_effect` already knows how to run,
+//! and the books move with the observed [`Event::ProcessExited`] like any
+//! other ending (M5, design.md §4.1). A `Resident` replica's ending is
+//! instead an `Unload` op through [`crate::schedule::fail::open_unload`]
+//! (the `QUIT` ladder), whose `OpDone` moves it `Cold`.
 
 use std::time::Instant;
 
@@ -178,7 +181,7 @@ pub fn place(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
     let moved = core.models.get(&model).and_then(|entry| entry.active);
     if moved != standing {
         if let Some(placement) = moved {
-            effects.extend(use_placement(core, model, placement));
+            effects.extend(use_placement(core, model, placement, now));
         }
     }
     effects
@@ -187,14 +190,23 @@ pub fn place(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
 /// `Service.use(placement)` (R1.8, `serve/service.py` L693-708): the model
 /// moves to this placement's engine, and the placement it leaves is ended -
 /// engine and encoder together, which at the Core are the pids of the engine's
-/// process tree (R1.2). The ending is the actor's: the engine's state, and with
-/// it the load-ability of the model, moves with the exit the Kill is reported
-/// back as (rule F7's dead-engine step; the router would not do this while
-/// loaded, as the Python's comment says).
+/// process tree (R1.2).
 ///
-/// The books move now: `active` and the engine's cards are the placement's, and
-/// `residents` stand (the model is still resident, only on another placement).
-pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId) -> Vec<Effect> {
+/// A `Resident` replica's ending is not a kill: the Python's comment says
+/// this never happens while the engine is loaded, but nothing enforced
+/// that, and a `QUIT` write (minutes with a disk conversation tier) must
+/// not be cut by a signal. So a `Resident` replica's ending opens through
+/// the one door for an unload ([`crate::schedule::fail::open_unload`]):
+/// the replica moves to `Unloading` and the actor runs the backend's
+/// `unload` (`QUIT` and wait, then terminate, then kill), and its
+/// `OpDone` moves it `Cold` as every other ending does. No kill is
+/// emitted for it. Non-`Resident` replicas keep today's behaviour: the
+/// pids of their state and process tree are killed, and the books move
+/// with the exit reported back as (rule F7's dead-engine step).
+///
+/// The books move now: `active` and the engine's cards are the placement's,
+/// and `residents` stand until a `Resident` replica's ending answers.
+pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId, now: Instant) -> Vec<Effect> {
     let Some(entry) = core.models.get(&model) else {
         return Vec::new();
     };
@@ -206,6 +218,16 @@ pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId) ->
     let mut effects = Vec::new();
     let mut seen: Vec<u32> = Vec::new();
     for replica in &replicas {
+        if core
+            .replicas
+            .get(replica)
+            .is_some_and(|one| matches!(one.state, ReplicaState::Resident { .. }))
+        {
+            // The QUIT ladder, not a kill: the ending is an op in flight
+            // (`Unloading`), and its answer moves the replica `Cold`.
+            crate::schedule::fail::open_unload(core, *replica, now, &mut effects);
+            continue;
+        }
         if let Some(one) = core.replicas.get(replica) {
             if let Some(pid) = replica_pid(&one.state) {
                 if !seen.contains(&pid) {

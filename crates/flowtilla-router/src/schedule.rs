@@ -606,11 +606,18 @@ fn unload_resident(core: &mut Core, model: ModelId, targeted: Option<ReplicaId>,
 /// fails with the stopping error and every pick goes.
 ///
 /// Rule F11, `docs/design-rules-scheduling.md` §4 (`Router.stop`,
-/// `serve/router.py` L756-786). The engines are the actor's to end, so the last
-/// step is one [`Effect::Kill`] per replica in [`crate::park::evict::stop_order`]:
-/// the loaded models first, so a parked copy gets its VRAM back to exit. Running
-/// requests are not failed here - the engine's end answers them (task 12b), and a
-/// reply that already reached its cap keeps `finish_reason: length` (task 6).
+/// `serve/router.py::Router.stop`). Python's `Router.stop` kills nothing: it
+/// fails the queue, and `serve/server.py::main`'s stop path then calls each
+/// engine's `close()` (`serve/engine/process.py::ProcessEngine.close`), which
+/// sends `QUIT` and waits its ladder before terminating or killing. The Rust
+/// actor's `stop_engines` does that closing through each backend, so this
+/// emits no kill for an engine in a state `stop_engines` ends through its
+/// backend (`Resident`, `Parked`, `Asleep`); `stop_engines` already kills
+/// what is left (mid-op states and engines that did not end). The remaining
+/// kills below are only for replicas in other states in
+/// [`crate::park::evict::stop_order`]. Running requests are not failed
+/// here: the engine's end answers them (task 12b), and a reply that
+/// already reached its cap keeps `finish_reason: length` (task 6).
 pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
     core.stopping = true;
@@ -653,8 +660,18 @@ pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
     for model in picks {
         choice::end_choice(core, model);
     }
-    // F11: the engines stop, the loaded ones first (`serve/router.py` L775-783).
+    // F11: the engines stop, the loaded ones first (`serve/router.py::Router.stop`).
+    // Python's stop kills nothing - the actor's `stop_engines` closes each
+    // `Resident` / `Parked` / `Asleep` engine through its backend (`QUIT` and
+    // wait, then terminate, then kill), so no kill is emitted for those.
+    // `stop_engines` kills what is left, so only other states keep a kill here.
     for replica in crate::park::evict::stop_order(core) {
+        if matches!(
+            core.replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. } | ReplicaState::Parked { .. } | ReplicaState::Asleep { .. })
+        ) {
+            continue;
+        }
         // A parked engine's process is not in its state (R1.2 keeps the tree while
         // the process is alive, `Parked` included), so the books are read after the
         // state: the stop ends every engine it can name, parked ones last.
@@ -2412,7 +2429,7 @@ fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<E
     let moved = core.models.get(&head).and_then(|entry| entry.active);
     if moved != standing {
         if let Some(placement) = moved {
-            effects.extend(crate::placements::use_placement(core, head, placement));
+            effects.extend(crate::placements::use_placement(core, head, placement, now));
         }
     }
     let olds = olds(core, head);

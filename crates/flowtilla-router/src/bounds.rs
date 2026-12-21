@@ -275,6 +275,42 @@ pub const OP_DRAIN_WAIT: Duration = Duration::from_secs(
     flowtilla_engine::bounds::QUIT_S + flowtilla_engine::bounds::TERM_S + flowtilla_engine::bounds::KILL_S,
 );
 
+/// The bound of one engine's own shutdown ladder when its launch has a
+/// disk conversation tier: `QUIT_DISK_S` + `TERM_S` + `KILL_S`
+/// (`serve/engine/process.py::ProcessEngine.close`). The plain ladder
+/// ([`OP_DRAIN_WAIT`]) is the same sum with `QUIT_S` in place of
+/// `QUIT_DISK_S`; a disk-tier engine may need minutes to write its
+/// conversations on `QUIT`, so bounding its end by the plain ladder cuts
+/// the write short.
+pub const DISK_END_WAIT: Duration = Duration::from_secs(
+    flowtilla_engine::bounds::QUIT_DISK_S + flowtilla_engine::bounds::TERM_S + flowtilla_engine::bounds::KILL_S,
+);
+
+/// The bound of one engine's end in the shutdown's sequence: its own
+/// ladder, the disk-tier one when `disk_tier` and the plain one otherwise.
+#[must_use]
+pub const fn end_wait(disk_tier: bool) -> Duration {
+    if disk_tier {
+        DISK_END_WAIT
+    } else {
+        OP_DRAIN_WAIT
+    }
+}
+
+/// The bound [`crate::actor::RouterHandle::stop`] puts on the whole stop
+/// for a router with `engine_count` engines: the effect-task drain
+/// ([`OP_DRAIN_WAIT`]), then each engine's ladder run one after another
+/// (the Python closes them in sequence, `serve/server.py::main`'s stop
+/// path), each at the worst-case disk-tier ladder, plus the 10 s belt
+/// below. Python closes them in sequence, so a fixed bound sized for one
+/// engine would cut a second disk-tier engine's write short.
+#[must_use]
+pub fn stop_wait_for(engine_count: usize) -> Duration {
+    OP_DRAIN_WAIT
+        .saturating_add(DISK_END_WAIT.saturating_mul(u32::try_from(engine_count).unwrap_or(u32::MAX)))
+        .saturating_add(Duration::from_secs(10))
+}
+
 /// The slack [`crate::actor::RouterHandle::stop`] adds to [`OP_DRAIN_WAIT`]
 /// before it gives up on the actor task itself: the actor's own bound is the
 /// drain wait,
@@ -286,6 +322,10 @@ pub const OP_DRAIN_WAIT: Duration = Duration::from_secs(
 /// [`QUEUE_BEAT_S`], the Python's longest keep-alive beat, `serve/service.py`
 /// L69) - long enough that a healthy actor is never cut off, short enough that
 /// a wedged one does not hold the shutdown host.
+///
+/// Kept for callers that bound a single drain; [`crate::actor::RouterHandle::stop`]
+/// itself uses [`stop_wait_for`] over its engine count, since the engines'
+/// ladders run one after another after the drain.
 pub const STOP_WAIT: Duration = OP_DRAIN_WAIT.saturating_add(Duration::from_secs(10));
 
 /// The bound of one machine reading (`Effect::ReadRam`): the actor reads the
