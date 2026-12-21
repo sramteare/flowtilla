@@ -59,10 +59,9 @@ function chatFrames(onData) {
     }
   };
 }
-/* ---- Salty: a short system prompt and three read-only tools the model calls. live_state is built here from the console's
-   state object (the snapshot below, every configured model's status and rate) plus what the server was started with from
-   /api/salty/config (the --config file and the command line); search_docs and read_doc ask /api/docs/search and
-   /api/docs/read. With Salty off a request carries no system message and no tools. ---- */
+/* ---- The Assistant: a short system prompt and one read-only tool the model calls. live_state is built here from the console's
+   state object (the snapshot below, every configured model's status and rate). With the Assistant off a request carries no system
+   message and no tools. ---- */
 const chatOk = v => typeof v === "number" && Number.isFinite(v);
 const chatPos = v => chatOk(v) && v > 0;
 const chatTxt = v => typeof v === "string" && v.trim() !== "" && v !== "undefined" && v !== "null" ? v.trim() : "";
@@ -197,28 +196,24 @@ function chatSnapshot(v) {
   }
   return L.filter(Boolean).join("\n");
 }
-const SALTY_PROMPT = [
+const ASSIST_PROMPT = [
   "You are the assistant built into Flowtilla's web console. Flowtilla is an LLM inference server.",
   "Be friendly and a little playful, without emoji.",
-  "Use your tools. Call live_state before answering anything about this server, its model or its speed. Call search_docs and read_doc before explaining a feature or suggesting configuration, and do not answer those from memory.",
-  "Suggest config changes as a JSON snippet of the model entry, using only keys you saw in the docs or in the server's config file and command line, which live_state shows.",
+  "Use your tool. Call live_state before answering anything about this server, its model or its speed.",
   "If the tools do not show it, say you do not know.",
-  "For questions about yourself, the chat, the Benchmark or the Requests page, read console.md.",
   "You get at most 6 rounds of tool calls per question. Plan them: call several tools in one round when you can. When the budget runs out you will be told, and then you answer from what you have.",
   "Keep answers short."].join("\n\n");
-const SALTY_TOOLS = [
-  { type: "function", function: { name: "live_state", description: "The live state of this server: version, GPUs and VRAM, every configured model with its status, cards, slots, own decode speed and recent requests, the combined decode speed, the model the chat talks to, the shown model's context, slots, decode and prefill speed, last prompt and expert tier shares, the last Benchmark, and the whole config file and command line the server was started with.", parameters: { type: "object", properties: {} } } },
-  { type: "function", function: { name: "search_docs", description: "Search Flowtilla's documentation. Returns the top sections as path#heading with a short snippet.", parameters: { type: "object", properties: { query: { type: "string", description: "Words to search for" } }, required: ["query"] } } },
-  { type: "function", function: { name: "read_doc", description: "Read one documentation page, or only the section under a heading.", parameters: { type: "object", properties: { path: { type: "string", description: "Page path relative to docs/, for example configuration/gpus.md" }, section: { type: "string", description: "Heading text of one section" } }, required: ["path"] } } }];
-const SALTY_MAX_ROUNDS = 6;
+const ASSIST_TOOLS = [
+  { type: "function", function: { name: "live_state", description: "The live state of this server: version, GPUs and VRAM, every configured model with its status, cards, slots, own decode speed and recent requests, the combined decode speed, the model the chat talks to, the shown model's context, slots, decode and prefill speed, last prompt and expert tier shares, the last Benchmark.", parameters: { type: "object", properties: {} } } }];
+const ASSIST_MAX_ROUNDS = 6;
 // sent as the last message of the request after the final tool round, which offers no tools: the model answers from what it has
-const SALTY_LAST_ROUND = "Tool budget used up. Answer the question now from the tool results above, without calling any tools. If something is still unknown, say so.";
-// what the request offers: nothing with Salty off
-const chatTools = on => on ? SALTY_TOOLS : undefined;
+const ASSIST_LAST_ROUND = "Tool budget used up. Answer the question now from the tool results above, without calling any tools. If something is still unknown, say so.";
+// what the request offers: nothing with the Assistant off
+const chatTools = on => on ? ASSIST_TOOLS : undefined;
 // the conversation as sent. Off: user and assistant text only, so no tool call or result is ever orphaned. On: the one system
 // message, then every turn in OpenAI format; a call without all its results (a stopped round) is sent as plain text.
 function chatMessages(msgs, on) {
-  const out = on ? [{ role: "system", content: SALTY_PROMPT }] : [];
+  const out = on ? [{ role: "system", content: ASSIST_PROMPT }] : [];
   let allowedToolIds = null;
   for (let i = 0; i < msgs.length; i++) {
     const m = msgs[i];
@@ -259,13 +254,13 @@ function chatToolDeltas(acc, parts) {
 }
 const chatCalls = acc => acc.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` }));
 // the tool loop: one streamed response per round; while it ends in tool_calls, run them and ask again, at most `max` rounds
-async function chatRun({ msgs, on, stream, exec, max = SALTY_MAX_ROUNDS, capText, failText, change }) {
+async function chatRun({ msgs, on, stream, exec, max = ASSIST_MAX_ROUNDS, capText, failText, change }) {
   for (let round = 0; ; round++) {
     const m = { role: "assistant", content: "", reasoning: "", stats: null };
     msgs.push(m);
     let res;
     const last = on && round >= max, sent = chatMessages(msgs.slice(0, -1), on);
-    if (last) sent.push({ role: "system", content: SALTY_LAST_ROUND });
+    if (last) sent.push({ role: "system", content: ASSIST_LAST_ROUND });
     try { res = await stream(m, sent, last); }
     catch (e) {
       if (e && e.name === "AbortError") m.stopped = true; else m.error = failText ? failText(e) : String(e && e.message || e);
@@ -288,21 +283,13 @@ async function chatRun({ msgs, on, stream, exec, max = SALTY_MAX_ROUNDS, capText
   }
 }
 // the tool results, as text for the model
-// `cfg`: /api/salty/config's answer (the config file as written and the command line, no secrets), or { error }
-function chatLiveState(snapshot, cfg) {
-  cfg = cfg || {};
-  const word = w => /[\s"']/.test(w) ? JSON.stringify(w) : w;
-  const cli = Array.isArray(cfg.command_line) ? `Command line: ${cfg.command_line.length ? cfg.command_line.map(w => word(String(w))).join(" ") : "(no flags)"}` : "";
-  const c = cfg.config && typeof cfg.config === "object" ? `Config file${chatTxt(cfg.config_path) ? ` ${cfg.config_path}` : ""}, as written:\n${JSON.stringify(cfg.config)}`
-    : cli ? "Started without a config file." : `Server settings: not available (${chatTxt(cfg.error) || "unknown"})`;
-  return [snapshot, c, cli].filter(Boolean).join("\n\n");
-}
-const chatSearchText = r => (r && r.results && r.results.length) ? r.results.map(x => `${x.path}#${x.heading}\n${x.snippet}`).join("\n\n") : "No matching documentation sections.";
+// the live_state tool's result: the console's snapshot as text
+function chatLiveState(snapshot) { return String(snapshot ?? ""); }
 const chatToolArgs = c => { try { const a = JSON.parse(c.function.arguments || "{}"); return a && typeof a === "object" ? a : {}; } catch (_) { return null; } };
 const chatClip = (s, n) => { s = String(s ?? ""); return s.length > n ? `${s.slice(0, n)}...` : s; };
 const chatTokens = text => Math.ceil(String(text || "").length / 4);
 if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens, chatTools, chatToolDeltas, chatCalls, chatRun,
-  chatLiveState, chatSearchText, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND };
+  chatLiveState, chatToolArgs, chatClip, ASSIST_PROMPT, ASSIST_TOOLS, ASSIST_MAX_ROUNDS, ASSIST_LAST_ROUND };
 
 const BTChat = typeof document === "undefined" ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p);
@@ -315,7 +302,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   S.ctx = S.ctx === true;
   S.open = false;                                 // a load or refresh never opens the drawer
   const save = () => put(KEY, JSON.stringify(S));
-  let root, log, ta, ctl = null, streaming = false, streamingSalty = false;
+  let root, log, ta, ctl = null, streaming = false, streamingAssist = false;
   let sending = "";       // the model a reply under way goes to: every round of it names this one, whatever loads meanwhile
   let picking = false;    // the header's model menu is open
   // with several loaded, the models the chat can talk to: every loaded one, asleep included (a request wakes it), none parked in RAM
@@ -432,8 +419,8 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     // the answer is the body of the last round that called no tools; with tools, everything before it folds into one Working block
     const ans = asst.length && !(S.msgs[asst[asst.length - 1]].tool_calls || []).length ? asst[asst.length - 1] : -1;
     let h = "", st = "", tail = null, work = "";
-    // a live Salty turn shows only "Working" until its answer text starts, so it never flashes Thinking first
-    if (live && streamingSalty && (ans < 0 || !chatSplit(S.msgs[ans]).body)) {
+    // a live Assistant turn shows only "Working" until its answer text starts, so it never flashes Thinking first
+    if (live && streamingAssist && (ans < 0 || !chatSplit(S.msgs[ans]).body)) {
       // the row names what is happening now: a tool still waiting for its result, else Thinking
       const m = S.msgs[asst[asst.length - 1]];
       const pending = (m && m.tool_calls || []).find(c => !S.msgs.some(x => x.role === "tool" && x.tool_call_id === c.id));
@@ -523,45 +510,22 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   }
   const key = () => (typeof BTLock !== "undefined" && BTLock ? BTLock.key() : get("basalt.key")) || "";
   const auth = () => key() ? { Authorization: `Bearer ${key()}` } : {};
-  // Salty needs the docs the server ships: without them its toggle is off and says why
-  let docsErr = "";
-  function probeDocs() {
-    fetch("api/docs/search?q=basalt", { headers: auth() }).then(async r => {
-      docsErr = r.status === 503 ? await r.json().then(j => (j.error || {}).message || "docs not found", () => "docs not found") : "";
-      if (root) chrome();
-    }, () => {});
-  }
-  const on = () => S.ctx && !docsErr;
-  async function getJson(url, signal) {
-    const r = await fetch(url, { headers: auth(), signal });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error((j.error || {}).message || `HTTP ${r.status}`), { http: true });
-    return j;
-  }
-  // run one tool call: live_state here, the docs tools against the server; a failure is the result the model reads
+  const on = () => S.ctx;
+  // run one tool call: live_state here; a failure is the result the model reads
   async function runTool(c, signal) {
     const a = chatToolArgs(c);
     try {
       if (a === null) return "Error: the arguments were not valid JSON";
-      if (c.function.name === "live_state") {
-        const cfg = await getJson("api/salty/config", signal).catch(e => { if (e.name === "AbortError") throw e; return { error: e.message }; });
-        return chatLiveState(snapshot(), cfg);
-      }
-      if (c.function.name === "search_docs") {
-        const asked = [...S.msgs].reverse().find(m => m.role === "user");      // the model's query plus the user's latest message
-        const q = `${String(a.query ?? "")} ${asked ? String(asked.content ?? "") : ""}`.trim();
-        return chatSearchText(await getJson(`api/docs/search?q=${encodeURIComponent(q)}`, signal));
-      }
-      if (c.function.name === "read_doc") return (await getJson(`api/docs/read?path=${encodeURIComponent(String(a.path ?? ""))}${a.section ? `&section=${encodeURIComponent(String(a.section))}` : ""}`, signal)).content;
+      if (c.function.name === "live_state") return chatLiveState(snapshot());
       return `Error: unknown tool ${c.function.name}`;
     } catch (e) {
       if (e.name === "AbortError") throw e;
       return `Error: ${e.message}`;
     }
   }
-  const saltyTokens = chatTokens(SALTY_PROMPT) + chatTokens(JSON.stringify(SALTY_TOOLS));
+  const assistTokens = chatTokens(ASSIST_PROMPT) + chatTokens(JSON.stringify(ASSIST_TOOLS));
   const kfmt = n => n >= 1e6 ? `${+(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}K` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n);
-  // Salty the ninja, at the drawer's foot while Salty is on and the chat is empty: a tip, the next one on a click; the first
+  // the buddy, at the drawer's foot while the Assistant is on and the chat is empty: a tip, the next one on a click; the first
   // message sends him away (he fades out)
   const TIPS = ["chat.buddyHello", "chat.buddyTipSlow", "chat.buddyTipKv", "chat.buddyTipReads"];
   let tip = 0;
@@ -576,23 +540,23 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     const el = root && root.querySelector(".cu"); if (!el) return;
     const max = chatSnapshotInput(BTBar.snapshot(), null, "").ctx;
     let used = S.msgs.reduce((a, m) => a + chatTokens(m.content) + (m.tool_calls || []).reduce((n, c) => n + chatTokens(c.function.arguments), 0), 0) + chatTokens(S.draft || "");
-    if (on()) used += saltyTokens;
+    if (on()) used += assistTokens;
     el.textContent = max ? `~${kfmt(used)} / ${kfmt(max)}` : used ? `~${kfmt(used)}` : "";
   }
   const clock = () => { const d = new Date(), p = x => String(x).padStart(2, "0"); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
   const snapshot = () => chatSnapshot(chatSnapshotInput(BTBar.snapshot(), get("basalt.bench"), clock(), sending || target()));
   function chrome() {
-    buddy();                                          // Salty switched on or off: the ninja comes and goes with it
+    buddy();                                          // the Assistant switched on or off: the buddy comes and goes with it
     const th = root.querySelector("[data-think]"), tl = t(S.think ? "chat.thinkOn" : "chat.thinkOff");
     th.title = tl; th.setAttribute("aria-label", tl);
     th.setAttribute("aria-pressed", String(S.think));
     root.querySelector("[data-send]").textContent = t(streaming ? "chat.stop" : "chat.send");
     root.querySelector("[data-send]").classList.toggle("q", streaming);
-    const cx = root.querySelector("[data-ctx]"), cl = docsErr ? t("chat.ctxNoDocs", { reason: docsErr }) : t(S.ctx ? "chat.ctxOn" : "chat.ctxOff");
-    cx.title = cl; cx.setAttribute("aria-label", cl); cx.setAttribute("aria-pressed", String(on())); cx.disabled = !!docsErr;
+    const cx = root.querySelector("[data-ctx]"), cl = t(S.ctx ? "chat.ctxOn" : "chat.ctxOff");
+    cx.title = cl; cx.setAttribute("aria-label", cl); cx.setAttribute("aria-pressed", String(on()));
     const line = root.querySelector(".cx");
     line.hidden = !on();
-    line.textContent = on() ? t("chat.ctxLine", { n: `~${saltyTokens >= 1000 ? `${(saltyTokens / 1000).toFixed(1)}k` : saltyTokens}` }) : "";
+    line.textContent = on() ? t("chat.ctxLine", { n: `~${assistTokens >= 1000 ? `${(assistTokens / 1000).toFixed(1)}k` : assistTokens}` }) : "";
     header();
     usage();
   }
@@ -680,14 +644,14 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     S.msgs.push({ role: "user", content: text });
     ta.value = ""; S.draft = ""; resize();
     streaming = true; ctl = new AbortController();
-    const signal = ctl.signal, salty = on();
-    streamingSalty = salty;
+    const signal = ctl.signal, assist = on();
+    streamingAssist = assist;
     chrome(); draw();
-    await chatRun({ msgs: S.msgs, on: salty, max: SALTY_MAX_ROUNDS,
-      stream: (m, messages, last) => { draw(); return streamOnce(m, messages, signal, last ? undefined : chatTools(salty)); },
+    await chatRun({ msgs: S.msgs, on: assist, max: ASSIST_MAX_ROUNDS,
+      stream: (m, messages, last) => { draw(); return streamOnce(m, messages, signal, last ? undefined : chatTools(assist)); },
       exec: c => runTool(c, signal), change: () => draw(),
       capText: t("chat.toolsCap"), failText: e => t("chat.failed", { error: e.message }) });
-    streaming = false; streamingSalty = false; ctl = null;
+    streaming = false; streamingAssist = false; ctl = null;
     save(); chrome(); draw();
   }
 
@@ -695,7 +659,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   function setOpen(v) {
     S.open = !!v; picking = false; root.classList.toggle("open", S.open); root.inert = !S.open; save();
     if (typeof BTBar !== "undefined") BTBar.refresh();
-    if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); }
+    if (S.open) { chrome(); draw(); setTimeout(() => ta.focus(), 0); }
   }
   function newChat() { ctl?.abort(); S.msgs = []; S.draft = ""; ta.value = ""; resize(); save(); chrome(); draw(); ta.focus(); }
 
@@ -726,7 +690,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       else if (b.hasAttribute("data-close")) setOpen(false);
       else if (b.hasAttribute("data-new")) newChat();
       else if (b.hasAttribute("data-think")) { S.think = !S.think; save(); chrome(); }
-      else if (b.hasAttribute("data-ctx")) { if (!docsErr) { S.ctx = !S.ctx; save(); chrome(); } }
+      else if (b.hasAttribute("data-ctx")) { S.ctx = !S.ctx; save(); chrome(); }
       else if (b.dataset.tl != null) { const m = S.msgs[+b.dataset.tl]; if (m) { m.open = !m.open; save(); draw(false); } }
       else if (b.dataset.th != null) { const m = S.msgs[+b.dataset.th]; if (m) { m.open = !m.open; save(); draw(false); } }
       else if (b.dataset.wk != null) { const m = S.msgs[+b.dataset.wk]; if (m) { m.wopen = !m.wopen; save(); draw(false); } }
@@ -749,7 +713,6 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     // a click anywhere but the menu shuts it (the path was taken at dispatch: the button the click redrew still counts as inside)
     document.addEventListener("click", e => { if (picking && !e.composedPath().includes(root.querySelector(".pk"))) { picking = false; header(); } });
     resize();
-    probeDocs();
   }
   // a language switch: the drawer's words (data-i18n) were re-applied by BTI18N; the controls and the turns redraw from the state
   // held here, so the draft, the messages, the scroll and a reply still streaming stay as they are

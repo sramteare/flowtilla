@@ -62,6 +62,15 @@ pub struct ServerArgs {
     /// seconds a drain may hold a busy model's new turns before it gives up (default 300, under 900)
     #[arg(long, allow_hyphen_values = true)]
     pub replace_drain_wait_s: Option<f64>,
+    /// evict an idle model to make room for a growing model (needs --replace-drain, --replace-grace above 0 and --co-resident)
+    #[arg(long)]
+    pub grow_evict_idle: bool,
+    /// seconds idle before grow-eviction (default 120, under 3600)
+    #[arg(long, allow_hyphen_values = true)]
+    pub grow_evict_idle_s: Option<f64>,
+    /// seconds after a shrink or swap during which no grow-evict starts (default 600, under 3600)
+    #[arg(long, allow_hyphen_values = true)]
+    pub grow_evict_cooldown_s: Option<f64>,
     /// the swap victim rule: "ported" (the default) or "fewest-tokens"
     #[arg(long, allow_hyphen_values = true)]
     pub swap_policy: Option<String>,
@@ -80,6 +89,9 @@ pub struct ServerArgs {
     /// seconds the first stop signal waits for running turn requests to finish before the router stop cuts them (Python has no such option: its stop cuts running replies at once)
     #[arg(long, default_value_t = 300, allow_hyphen_values = true)]
     pub stop_drain_s: u64,
+    /// turn off the request monitor: it keeps the last 100 requests per model in memory for the Requests page; on by default (Python has no such switch)
+    #[arg(long)]
+    pub no_monitor: bool,
 }
 
 /// The parsed command line: the server's typed options, the words as given
@@ -382,7 +394,13 @@ fn argparse_refusal(e: &clap::error::Error) -> ConfigError {
 /// The options whose `argparse` type is `float` (`serve/config.py:816, 829`):
 /// a bad value refuses as `invalid float value`, every other valued option's
 /// as `invalid int value`.
-const FLOAT_OPTIONS: &[&str] = &["--idle-sleep", "--idle-unload", "--replace-drain-wait-s"];
+const FLOAT_OPTIONS: &[&str] = &[
+    "--grow-evict-cooldown-s",
+    "--grow-evict-idle-s",
+    "--idle-sleep",
+    "--idle-unload",
+    "--replace-drain-wait-s",
+];
 
 /// One piece of `clap`'s error context, as text where it carries one.
 fn context_text(e: &clap::error::Error, kind: clap::error::ContextKind) -> String {
@@ -642,6 +660,21 @@ impl ModelSettings {
     #[must_use]
     pub fn vram_budget_mib(&self) -> Option<u64> {
         sampling::given(&self.argv, "--vram-budget-mib").and_then(|text| sampling::vram_budget_count(text).ok())
+    }
+
+    /// Whether grow-eviction is enabled for this model: the last of
+    /// `--grow-evict` and `--no-grow-evict` wins, and the default is true.
+    #[must_use]
+    pub fn grow_evict(&self) -> bool {
+        let mut enabled = true;
+        for word in &self.argv {
+            match word.as_str() {
+                "--grow-evict" => enabled = true,
+                "--no-grow-evict" => enabled = false,
+                _ => {}
+            }
+        }
+        enabled
     }
 
     /// The model's `--idle-sleep` in seconds (Python `a.idle_sleep`, read at
@@ -1462,6 +1495,18 @@ mod tests {
         assert!(!is_value("--flag"));
         assert!(!is_value("-x"));
         assert!(!is_value("--"));
+    }
+
+    /// The request monitor is on by default: `--no-monitor` is the one
+    /// off switch (the config file's `monitor: false` maps to the same word).
+    #[test]
+    fn no_monitor_defaults_off_and_flag_sets_it() {
+        let parsed = super::parse_server_cli(&[]).unwrap_or_else(|err| panic!("no words parse: {err}"));
+        assert!(!parsed.args.no_monitor, "the monitor is on by default");
+        let parsed = super::parse_server_cli(&["--no-monitor".to_string()])
+            .unwrap_or_else(|err| panic!("the flag parses: {err}"));
+        assert!(parsed.args.no_monitor, "--no-monitor turns the monitor off");
+        assert!(super::schema::is_server_option("monitor"), "monitor is a server option");
     }
 
     /// Only a `--flag=VALUE` word whose flag is longer than `--` splits:

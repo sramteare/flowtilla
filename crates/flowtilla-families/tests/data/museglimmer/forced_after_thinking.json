@@ -1,0 +1,126 @@
+{
+ "cases": [
+  {
+   "body": "<atem:parameter name=\"city\">Paris</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|>",
+   "continuation": null,
+   "events": [
+    {
+     "kind": "reasoning",
+     "text": "Need get_weather."
+    },
+    {
+     "arguments": {
+      "city": "Paris"
+     },
+     "kind": "tool_start",
+     "name": "get_weather"
+    },
+    {
+     "arguments": {
+      "city": "Paris"
+     },
+     "kind": "tool_args",
+     "name": "get_weather"
+    },
+    {
+     "arguments": {
+      "city": "Paris"
+     },
+     "kind": "tool_call",
+     "name": "get_weather"
+    }
+   ],
+   "finish": "stop",
+   "name": "self_then_call",
+   "pass1": " to=self<|message|>Need get_weather.<|eom|><|start|>assistant to=get_weather<|message|><atem:function_calls>\n<atem:invoke name=\"get_weather\">\n<atem:parameter name=\"city\">Paris</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|>"
+  },
+  {
+   "body": "<atem:parameter name=\"city\">Paris</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|>",
+   "continuation": " to=self<|message|>Need get_weather.<|eom|><|start|>assistant to=user<|message|> to=get_weather<|message|><atem:function_calls>\n<atem:invoke name=\"get_weather\">\n",
+   "events": [
+    {
+     "kind": "reasoning",
+     "text": "Need get_weather."
+    },
+    {
+     "kind": "content",
+     "text": " to=get_weather<|message|><atem:function_calls>\n<atem:invoke name=\"get_weather\">\n<atem:parameter name=\"city\">Paris</atem:parameter>\n</atem:invoke>\n</atem:function_calls>"
+    }
+   ],
+   "finish": "stop",
+   "name": "self_then_user",
+   "pass1": " to=self<|message|>Need get_weather.<|eom|><|start|>assistant to=user<|message|>Paris is sunny.<|eot|>"
+  },
+  {
+   "body": "<atem:parameter name=\"city\">Paris</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|>",
+   "continuation": " to=self<|message|>Need get_weather.<|eom|><|start|>assistant<|message|> to=get_weather<|message|><atem:function_calls>\n<atem:invoke name=\"get_weather\">\n",
+   "events": [
+    {
+     "kind": "reasoning",
+     "text": "Need get_weather."
+    },
+    {
+     "kind": "content",
+     "text": " to=get_weather<|message|><atem:function_calls>\n<atem:invoke name=\"get_weather\">\n<atem:parameter name=\"city\">Paris</atem:parameter>\n</atem:invoke>\n</atem:function_calls>"
+    }
+   ],
+   "finish": "stop",
+   "name": "self_then_bare",
+   "pass1": " to=self<|message|>Need get_weather.<|eom|><|start|>assistant<|message|>Paris is sunny.<|eot|>"
+  },
+  {
+   "body": "<atem:parameter name=\"city\">Paris</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|>",
+   "continuation": " to=self<|message|>Need get_weather.<|eom|><|start|>assistant to=get_weather<|message|><atem:function_calls>\n<atem:invoke name=\"get_weather\">\n",
+   "events": [
+    {
+     "kind": "reasoning",
+     "text": "Need get_weather."
+    },
+    {
+     "arguments": {
+      "city": "Paris"
+     },
+     "kind": "tool_start",
+     "name": "get_weather"
+    },
+    {
+     "arguments": {
+      "city": "Paris"
+     },
+     "kind": "tool_args",
+     "name": "get_weather"
+    },
+    {
+     "arguments": {
+      "city": "Paris"
+     },
+     "kind": "tool_call",
+     "name": "get_weather"
+    }
+   ],
+   "finish": "stop",
+   "name": "self_ends_turn",
+   "pass1": " to=self<|message|>Need get_weather.<|eot|>"
+  }
+ ],
+ "force": " to=get_weather<|message|><atem:function_calls>\n<atem:invoke name=\"get_weather\">\n",
+ "header": {
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/museglimmer_forced_fixtures.py",
+  "generated_by": "tools/museglimmer_forced_fixtures.py",
+  "glimmer_pack": "Muse-Glimmer-1.5-30B-NVFP4.basalt"
+ },
+ "tools": [
+  {
+   "name": "get_weather",
+   "parameters": {
+    "properties": {
+     "city": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   }
+  }
+ ]
+}

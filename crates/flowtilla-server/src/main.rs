@@ -875,7 +875,7 @@ fn drain_gate(
 fn monitor_rings(cfg: &ServerConfig) -> Vec<MonitorRing> {
     cfg.models
         .iter()
-        .map(|(_, name)| MonitorRing::new(serde_json::json!(name), MonitorConfig::default()))
+        .map(|(_, name)| MonitorRing::new(serde_json::json!(name), MonitorConfig { enabled: cfg.monitor }))
         .collect()
 }
 
@@ -1803,6 +1803,9 @@ pub(crate) fn book_settings(
         let (model, replica) = setup.stage_model(&spec.name, card, placement_ids.clone());
         if let Some(mib) = model_settings.and_then(ModelSettings::vram_budget_mib) {
             setup.vram_budget(model, mib);
+        }
+        if model_settings.is_some_and(|s| !s.grow_evict()) {
+            setup.grow_evict_off(model);
         }
         // The model-wide spec carries the vision the launch ends with: the
         // merged words' mode, an explicit `"off"` where the lazy drop took it
