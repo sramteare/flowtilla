@@ -423,7 +423,7 @@ const BTOverview = (() => {
         if (num(slot.ttft_s)) parts.push(`${label("ov.ttft")} ${slot.ttft_s.toFixed(2)}s`);
         parts.push(`${generated} ${label("ov.out")}`);
         if (num(slot.tok_s)) parts.push(`${slot.tok_s.toFixed(1)} tok/s`);
-        markup += `<div class="sl">${parts.join(" ")}</div>`;
+        markup += `<div class="sl">${parts.map(part => `<span>${part}</span>`).join("")}</div>`;
       }
       if (idle.length) {
         const idleSlots = idle.map(slot => `s${slot.id == null ? "" : slot.id}`).join(" ");
