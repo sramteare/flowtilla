@@ -1,6 +1,7 @@
 # Web UI design note (P7.1)
 
-Status: draft for the user's review (2026-12-21). No code is written for P7.2-P7.8 until the user accepts this note.
+Status: the user answered the open questions on 2026-12-21 (section 7, Decided); the answers are folded into the
+sketches below. The work items the live check found are in section 8.
 It serves every Phase 7 row of `docs/plan.md`: each section names the row it feeds.
 
 The starting point is the front end P4.8 ported from Basalt v0.10.0 and rebranded (#347), with the request monitor ring
@@ -30,9 +31,9 @@ What the live UI does not answer today (seen on :8000):
   Share sits left of the wordmark.
 - The Experts map shows `-` and an empty grid for a dense model (NemoChonk).
 - The console logs a 404 on every load: the chat drawer asks `api/docs/search?q=basalt`, a v0.10.0 route Flowtilla does
-  not have (`web/chat.js` 529).
-- The Requests view showed "0 of 400" while the Console listed 12 recent requests. Whether the live build predates #354
-  or the ring records fewer routes is not checked here; P7.7 settles it.
+  not have (`web/chat.js` 529). Work item W1.
+- The Requests view showed "0 of 400" while the Console listed 12 recent requests: expected until #354 is live
+  (checkpoint 14). Work item W4.
 
 ## 2. Pages
 
@@ -52,7 +53,7 @@ page routes in `routes/web.rs`).
 
 ```
 +----------------------------------------------------------------------------+
-| [icon] Flowtilla | Overview Cards Timeline Engines Requests | Chat  ... (*) |  shell
+| Flowtilla  | Overview Cards Timeline Engines Requests |  Chat  (theme) ...  |  shell
 +----------------------------------------------------------------------------+
 | (o) Ready   swap nemochonk -> muse-glimmer-1.5  unloading 2.2 s  1 waiting  |  status strip
 | card 0  deepseek-v4.1-flash  4.5 GiB free | card 1  nemochonk  35.8 GiB free |  card strip
@@ -97,7 +98,7 @@ resident; `peer` shows as a link between two cards.
 | placement per resident (`single`, split, peer) and its cards | state stream `slots[].resident`, `slots[].cards`, `slots[].gpu_mode` |
 | util, temperature, PCIe, total VRAM | state stream `hardware`, `hardware_static` |
 | loaded / unloaded / loading / asleep | state stream `models[]` (or `/v1/models`) |
-| budgets and holds | **missing**: `/v1/cards` names who is over budget but not the budget figure or a hold. New field: per resident `budget_mib`, `used_mib`, `hold` on `/v1/cards` (P7.3 names the exact shape) |
+| budgets and holds | **missing**: `/v1/cards` names who is over budget but not the budget figure or a hold. New field: per resident `budget_mib`, `used_mib`, `hold` on `/v1/cards` (work item W2; P7.3 names the exact shape) |
 
 ### 2.3 Timeline `/timeline` (P7.4)
 
@@ -115,11 +116,11 @@ card 1 |==qwen4==|-|=====nemochonk=====|-|=glimmer=..                           
 
 | element | source |
 | --- | --- |
-| past events | **new route** `GET /api/events?since=&until=&model=&kind=&limit=`: reads the `swaps.YYYY-MM-DD.jsonl` files under `FLOWTILLA_EVENTS_DIR` (SWAPLOG r2), newest first, behind the auth key; `404` with a clear message when the directory is unset |
+| past events | **new route** `GET /api/events?since=&until=&model=&kind=&limit=`: reads the `swaps.YYYY-MM-DD.jsonl` files under `FLOWTILLA_EVENTS_DIR` (SWAPLOG r2; set on the live router, decided Q8), newest first, behind the auth key; the files hold swap events only, never request content; `404` with a clear message when the directory is unset |
 | the event in progress | state stream `swap` |
 | card lanes | the same events, joined start to end per card |
 | kinds today | the swap log writes `load`, `unload`, `park`, `evict`, `sleep`, `wake` (`swap_kind_word` in the router's `core_task.rs`) |
-| kinds missing | shrink, grow, card-share fallbacks ("cannot join") and the DeepSeek boost are not swap log lines yet. P7.4 adds them to the `flowtilla::swap` target first, then draws them |
+| kinds missing | shrink, grow, card-share fallbacks ("cannot join") and the DeepSeek boost are not swap log lines yet. P7.4 adds them to the `flowtilla::swap` target first (work item W3), then draws them |
 
 ### 2.4 Engines `/engines` (P7.5)
 
@@ -155,8 +156,8 @@ state stream belongs to the shell and is handed to the view on screen. P7.3-P7.5
 (`BTViews[name] = { start, stop, state }`); no page opens a second state stream. Each page has its own path so it can be
 bookmarked and opened in a tab.
 
-**Top bar.** Icon and wordmark, the nav (Overview, Cards, Timeline, Engines, Requests), Chat, then the theme switch and
-the server menu (language, Share, Bench, sleep/wake). The "N models loaded" button moves into the status strip; its
+**Top bar.** The wordmark (no icon; the favicon is a plain "F", decided Q3), the nav (Overview, Cards, Timeline,
+Engines, Requests), Chat, then the theme switch and the server menu (language, Share, Bench, sleep/wake). The "N models loaded" button moves into the status strip; its
 unload items move to Cards, where they get confirmations (section 5).
 
 **Keys.** `g o`, `g c`, `g t`, `g e`, `g r` go to a page; `?` lists keys; `L` opens Logs (kept); every control is
@@ -166,7 +167,7 @@ reachable by Tab with a visible focus ring.
 follows `prefers-color-scheme`; the switch overrides it and is kept in `localStorage`. Charts read the same tokens, so
 no colour is written in JS. Both themes pass WCAG AA contrast for text and for the state colours (ok, busy, warn, error).
 
-**Phone width (under 640 px).** The nav becomes a bottom bar of five icons with labels. Overview reorders to: status strip,
+**Phone width (under 640 px).** The nav becomes a bottom bar of five icons with labels (decided Q6). Overview reorders to: status strip,
 card strip, then one compact line each for decode and prefill (no charts), then the panel; Experts is hidden. Cards stack
 one per row. The Timeline drops the lanes and keeps the list. Engines becomes one block per model. The phone glance is
 the first screen of Overview with no scrolling.
@@ -179,10 +180,10 @@ the first screen of Overview with no scrolling.
 | top bar (`topbar.js`) | kept and reworked: new nav, theme switch; models menu moves to the status strip and Cards |
 | Console hero, panel tabs, footer (`app.js`, `console-*.js`, `logs.js`) | kept; status and card strips added; Experts hidden for dense models |
 | Requests (`monitor.js`) | kept as is, restyled |
-| chat drawer (`chat.js`) | kept, restyled; the `api/docs/search` and `api/salty/config` calls go (no such routes; the 404 is a console error P7.8 would fail on); the persona name is P7.2's |
+| chat drawer (`chat.js`) | kept, restyled; the `api/docs/search` and `api/salty/config` calls go (no such routes; the 404 is a console error P7.8 would fail on; W1); the persona stays "Assistant" (decided Q4) |
 | Share, Bench (`share.js`, `bench.js`) | kept, restyled to the new identity |
 | lock screen (`lock.js`) | kept; the sessionStorage key `basalt.key` becomes `flowtilla.key`, reading the old one once |
-| i18n (nine languages) | kept; new strings go into `i18n-en.js` and fall back to English until translated |
+| i18n (nine languages) | kept (the default, Q9); new strings go into `i18n-en.js` and fall back to English until translated |
 | fonts (Geist, Geist Mono) | kept unless P7.2 picks otherwise |
 | `app.css` | replaced by a token-based stylesheet (P7.2) |
 
@@ -199,8 +200,9 @@ Rules for every control:
 
 1. **Behind the key.** Each call sends the key the lock screen keeps. When the server has a key and the browser has none,
    controls are drawn disabled with "needs the API key" and a link to the lock screen. When the server has no key, the
-   controls work and the Cards page shows a banner "no API key: anyone who reaches this port can load and unload" (see
-   Q5). Load, unload and VRAM are own-page routes (the server refuses them from another page with a 403); the UI shows
+   controls work only from 127.0.0.1 (decided Q5): a new server check refuses load, unload, answer_now and VRAM from
+   any other address with a 403 naming the reason, and the UI draws the controls disabled there with "set an API key to
+   use controls from another machine". The check is P7.6's server half, with its own route tests. Load, unload and VRAM are own-page routes (the server refuses them from another page with a 403); the UI shows
    that refusal like any other.
 2. **A confirmation for each.** A small dialog names the action, the model and card, and the effect ("unload nemochonk
    from card 1: 2 requests are running and will be refused"). Confirm has focus off by default; Escape cancels. Answer
@@ -223,51 +225,31 @@ A local script under `tools/ui-check/`, no CI, run before each P7 PR and on requ
 | keyboard | Tab reaches every control in order, focus is visible, the `g` keys switch pages, Escape closes dialogs |
 | both themes | each page in light and dark; contrast of the token pairs checked by script |
 | phone width | each page at 375 x 812: no horizontal scroll, the bottom nav shows, Overview's first screen holds the status and card strips |
-| controls | key set and unset; a refused unload (`model_busy`) shows its message; a 403 from another origin shows |
+| controls | key set and unset; with no key, controls work from 127.0.0.1 and are refused (403, shown) from another address; a refused unload (`model_busy`) shows its message; a 403 from another origin shows |
 | screenshots | one per page, theme and width, written outside the repo, reviewed by a person; never taken from the live router (live data is never recorded) |
 
 The harness runs against the fakes, never against :8000. Each page row (P7.3-P7.7) adds its page to the harness in the
 same PR.
 
-## 7. Open questions for the user
+## 7. Decided (the user, 2026-12-21)
 
-**Q1. Product name in the UI** (P7.2).
-- a) "Flowtilla" as today.
-- b) "Flowtilla" with a short descriptor: "Flowtilla router".
-- c) A separate UI name over the server name (for example "Tilla"), the server staying Flowtilla.
+| question | decision |
+| --- | --- |
+| Q1 product name in the UI (P7.2) | "Flowtilla", as today |
+| Q2 palette (P7.2) | keep near-black with the orange accent; add a light theme from the same accent |
+| Q3 icon (P7.2) | the wordmark only, with a plain "F" monogram as the favicon |
+| Q4 persona name in the chat drawer (P7.2) | "Assistant", as today |
+| Q5 controls when the server has no API key | allowed only from 127.0.0.1; a new server check (section 5) |
+| Q6 phone navigation | a bottom bar of five icons with labels (section 3) |
+| Q7 default page | Overview, as today |
+| Q8 Timeline history | the event log files: `FLOWTILLA_EVENTS_DIR` set on the live router, swap events only, no request content (section 2.3) |
+| Q9 languages | the default, not asked: keep all nine; new strings go into English and fall back to it until translated (section 4) |
 
-**Q2. Palette** (P7.2). Today's port is near-black with an orange accent.
-- a) Keep near-black and orange; add a light theme from the same accent.
-- b) Teal accent ("flow"): slate dark theme, warm off-white light theme.
-- c) Neutral greys with one indigo accent and state colours only for ok, busy, warn, error.
+## 8. Work items from the live check
 
-**Q3. Icon** (P7.2).
-- a) A wordmark only, no icon (as today), with a plain "F" monogram for the favicon.
-- b) A stylised flow line through three dots (requests through cards).
-- c) A hexagon cell, echoing the experts map.
-
-**Q4. Persona name in the chat drawer** (P7.2; "Salty" is gone).
-- a) "Assistant" as today.
-- b) "Tilla".
-- c) The loaded model's own name, no persona.
-
-**Q5. Controls when the server has no API key.**
-- a) Allowed, with the banner of section 5.
-- b) Hidden; the operator sets a key to get controls.
-- c) Allowed only from 127.0.0.1 (a server-side check, new).
-
-**Q6. Phone navigation.**
-- a) Bottom bar of five icons (section 3).
-- b) A menu button in the top bar.
-- c) Overview only on phones, with links to the rest.
-
-**Q7. Default page.**
-- a) Overview, as today.
-- b) Cards, for the "what is loaded where" question first.
-
-**Q8. Timeline history.** The event files exist only where `FLOWTILLA_EVENTS_DIR` is set (30 days kept by default).
-- a) Set it on the live router and read the files (section 2.3).
-- b) An in-memory ring of the last N events only, like the request monitor, no files read.
-
-**Q9. Languages.** The port carries nine. New strings in English only until translated (section 4), or drop to
-English only for Phase 7?
+| id | item | row | done when |
+| --- | --- | --- | --- |
+| W1 | the chat drawer's `api/docs/search` (and `api/salty/config`) calls: remove them, so no 404 shows in the console on load | P4.8 follow-up | a page load on :8000 logs no console error |
+| W2 | `/v1/cards` budget and hold fields per resident (`budget_mib`, `used_mib`, `hold`; exact shape in the P7.3 brief) | P7.3 | the route's tests and the Cards page show them |
+| W3 | swap log lines for shrink, grow, card-share fallback ("cannot join") and the DeepSeek boost, on the `flowtilla::swap` target | P7.4 | the lines land in the events file and the Timeline draws them |
+| W4 | the Requests view is empty on :8000: expected until #354 is live in checkpoint 14; re-check after that checkpoint | P7.7 | requests made after checkpoint 14 show in `/api-monitor` |
