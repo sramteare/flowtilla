@@ -12,8 +12,8 @@
 //! `temp_subdir` writes under the system temp dir and its other helpers stay
 //! dead in this test, so only `write_pack`'s layout, `meta_json` and
 //! `QWEN4_TEMPLATE` are carried here. The tokenizer is the tiny qwen4 dir the
-//! S binary tests use (`tests/data/lc5b_tok`), loaded the way `qwen4_shape_model`
-//! loads it.
+//! S binary tests use (`tests/data/lc5b_tok`), loaded the way
+//! `flowtilla_families::qwen4::engines::basalt::shape_model` loads it.
 //!
 //! P5 adds the two `MuseGlimmer` cases (f) and (g) through `render_of` - the
 //! by-dialect picker `basalt_backend` uses - next to these `qwen4_render_of`
@@ -28,7 +28,7 @@ use flowtilla_engine::basalt::pack;
 use flowtilla_engine::shaping::AnswerRoom;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::parse::CALL_START;
-use flowtilla_server::basalt_kit::{qwen4_render_of, qwen4_shape_model, render_of, KitSettings};
+use flowtilla_server::basalt_kit::{qwen4_render_of, render_of, KitSettings};
 use serde_json::json;
 
 /// The header window of a pack: the first 64 KiB hold the header and the
@@ -74,7 +74,8 @@ fn kit_settings() -> KitSettings {
 }
 
 /// The tokenizer sections keyed by file name, the shape `PackInfo.tokenizer`
-/// carries (`basalt_kit::qwen4_shape_model` takes `&BTreeMap<String, Vec<u8>>`).
+/// carries (`flowtilla_families::qwen4::engines::basalt::shape_model` takes
+/// `&BTreeMap<String, Vec<u8>>`).
 /// Built from the files of `tokenizer_dir()`.
 fn tokenizer_sections() -> BTreeMap<String, Vec<u8>> {
     const SECTIONS: [&str; 4] = ["vocab.json", "merges.txt", "token_type.json", "tokenizer.json"];
@@ -87,11 +88,11 @@ fn tokenizer_sections() -> BTreeMap<String, Vec<u8>> {
     map
 }
 
-/// The kit's leaked tokenizer: `qwen4_shape_model` leaks the `Bpe` once by
+/// The kit's leaked tokenizer: `flowtilla_families::qwen4::engines::basalt::shape_model` leaks the `Bpe` once by
 /// design, and `qwen4_render_of` takes the same `&'static Bpe` the binary's
 /// `basalt_backend` hands it.
 fn kit_tok() -> &'static Bpe {
-    qwen4_shape_model(&tokenizer_sections(), kit_settings())
+    flowtilla_families::qwen4::engines::basalt::shape_model(&tokenizer_sections(), kit_settings())
         .expect("the tiny qwen4 pack builds a kit")
         .tok
 }

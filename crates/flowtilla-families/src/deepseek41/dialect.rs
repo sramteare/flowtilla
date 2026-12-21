@@ -12,6 +12,7 @@ use crate::deepseek41::tools::to_json;
 use flowtilla_engine::shaping::{PState, ShapeParser};
 use flowtilla_models::dialect_base::Caps;
 use flowtilla_models::dialect_shared::hold_back;
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::parse::{py_json_dumps_ascii, Event, EventKind, ParserState, ToolCall};
 
 // ---------------------------------------------------------------- class attributes
@@ -113,8 +114,6 @@ pub const FORCED_CALL_ENDS_REPLY: bool = true;
 pub const NOTHINK_LEAD: &str = CALLS_GAP;
 
 // ---------------------------------------------------------------- pure functions
-
-pub use flowtilla_models::effort::EffortInput;
 
 /// Python `DeepSeek41.effort_level` (basalt @ 0db0a4faa
 /// `serve/models/deepseek41.py:244-245`): the identity - the frontend's level

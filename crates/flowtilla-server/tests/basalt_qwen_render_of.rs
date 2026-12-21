@@ -18,7 +18,7 @@
 //! way `lc5b_basalt_kit.rs`'s `files` builds them; PK2 builds the kits off
 //! this map, never off a dir). The tokenizer of the small packs is the tiny
 //! qwen4 dir the kit and the S binary tests use (`tests/data/lc5b_tok`),
-//! loaded the way `qwen4_shape_model` loads it.
+//! loaded the way `flowtilla_families::qwen4::engines::basalt::shape_model` loads it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -28,7 +28,7 @@ use flowtilla_engine::basalt::pack;
 use flowtilla_engine::shaping::AnswerRoom;
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::parse::CALL_START;
-use flowtilla_server::basalt_kit::{qwen4_shape_model, qwen_shape_model, render_of, KitSettings};
+use flowtilla_server::basalt_kit::{render_of, KitSettings};
 use serde_json::{json, Value};
 
 /// The header window of a pack: the first 64 KiB hold the header and the
@@ -93,11 +93,11 @@ fn kit_settings() -> KitSettings {
     }
 }
 
-/// The kit's leaked tokenizer: `qwen4_shape_model` leaks the `Bpe` once by
+/// The kit's leaked tokenizer: `flowtilla_families::qwen4::engines::basalt::shape_model` leaks the `Bpe` once by
 /// design, and `render_of` takes the same `&'static Bpe` the binary's
 /// `basalt_backend` hands it.
 fn kit_tok() -> &'static Bpe {
-    qwen4_shape_model(&files(&tokenizer_dir()), kit_settings())
+    flowtilla_families::qwen4::engines::basalt::shape_model(&files(&tokenizer_dir()), kit_settings())
         .expect("the tiny qwen4 pack builds a kit")
         .tok
 }
@@ -410,7 +410,7 @@ fn the_real_qwen38_pack_gets_the_jinja_render_with_pythons_tags() {
         println!("skipped: FLOWTILLA_QWEN38_PACK unset");
         return;
     };
-    let tok = qwen_shape_model(&pack_tokenizer(&pack_path), kit_settings())
+    let tok = flowtilla_families::qwen::engines::basalt::shape_model(&pack_tokenizer(&pack_path), kit_settings())
         .unwrap()
         .tok;
     let render = render_of(Path::new(&pack_path), tok).expect("the real pack gets a render");
