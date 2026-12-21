@@ -9,6 +9,14 @@ LOW review findings that did not block a commit. Newest first.
   hold without killing its holder.
 - LOW: a `"place"` that is not an object (e.g. `"place": 5`) is read as
   the defaults instead of a 400.
+- LOW (P6.10 review): With `--placed-holds` off, a `POST /v1/cards` body that carries a `place` key beside `release` or
+  `reserve` is now a 400 ("give reserve or place, not both" / one-of), where before the `place` key was ignored.
+- LOW (P6.10 review): `place_errors` (shown in `GET /v1/cards`) is keyed by holder name and never pruned; a later
+  successful named reserve by the same holder does not clear it.
+- LOW (P6.10 review): A placed hold with no pid and no `max-s` keeps its card until it is released: a client that left
+  after its 202 leaves an orphan hold once the place books.
+- LOW (P6.10 review): No test covers `max-s` together with a pid (the provisional booking does get `until`, since
+  `booking::book` inserts the hold at once).
 
 ## Divergences from Python: graceful-stop drain (2026-12-21)
 
