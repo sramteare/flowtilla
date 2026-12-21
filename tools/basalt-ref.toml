@@ -132,11 +132,10 @@ python = [
 ]
 rust = [
   "crates/flowtilla-engine/src/basalt/render.rs",
-  "crates/flowtilla-engine/src/basalt/render/deepseek41.rs",
   "crates/flowtilla-engine/src/generate.rs",
   "crates/flowtilla-families/src/deepseek41/engines/basalt.rs",
   "crates/flowtilla-models/src/bpe.rs",
-  "crates/flowtilla-models/src/deepseek41_dialect.rs",
+  "crates/flowtilla-families/src/deepseek41/dialect.rs",
 ]
 
 [goldens.err_kind_fixtures]
@@ -205,10 +204,9 @@ python = [
 ]
 rust = [
   "crates/flowtilla-engine/src/basalt/render.rs",
-  "crates/flowtilla-engine/src/basalt/render/gemma4.rs",
   "crates/flowtilla-families/src/gemma4/engines/basalt.rs",
   "crates/flowtilla-models/src/bpe.rs",
-  "crates/flowtilla-models/src/gemma4_dialect.rs",
+  "crates/flowtilla-families/src/gemma4/dialect.rs",
   "crates/flowtilla-models/src/parse.rs",
 ]
 
@@ -425,7 +423,7 @@ python = [
 ]
 rust = [
   "crates/flowtilla-models/src/bpe.rs",
-  "crates/flowtilla-models/src/deepseek41_dialect.rs",
+  "crates/flowtilla-families/src/deepseek41/dialect.rs",
   "crates/flowtilla-models/src/dialect_base.rs",
   "crates/flowtilla-models/src/literals.rs",
 ]
@@ -638,10 +636,9 @@ python = [
 ]
 rust = [
   "crates/flowtilla-engine/src/basalt/render.rs",
-  "crates/flowtilla-engine/src/basalt/render/museglimmer.rs",
   "crates/flowtilla-families/src/museglimmer/engines/basalt.rs",
   "crates/flowtilla-models/src/bpe.rs",
-  "crates/flowtilla-models/src/museglimmer_dialect.rs",
+  "crates/flowtilla-families/src/museglimmer/dialect.rs",
   "crates/flowtilla-models/src/parse.rs",
 ]
 
@@ -660,7 +657,7 @@ python = [
 ]
 rust = [
   "crates/flowtilla-engine/src/basalt/pack.rs",
-  "crates/flowtilla-engine/src/basalt/pack/dialect.rs",
+  "crates/flowtilla-families/src/registry.rs",
   "crates/flowtilla-engine/src/basalt/pack/file.rs",
   "crates/flowtilla-engine/src/basalt/pack/index.rs",
 ]

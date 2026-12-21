@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use super::super::wire::{Command, Ids};
+use super::super::wire::{Command, EngineLine as L, Ids};
 use super::allow::HEARTBEAT_S;
 use super::batch::BatchCore;
 use super::batch_admit::hold_prompt_command;
@@ -31,6 +31,21 @@ const SLOT_MARGIN: i64 = 8;
 pub(super) const ROOM_WAIT_POLL_S: f64 = 1.0;
 
 impl BatchCore {
+    /// Hold a slot line that reached this core before the state that reads the
+    /// slot: only a `BT`/`BP`/`BDONE` for this core's `admit_slot` waits in
+    /// `slot_early` (Python's `slot_q[slot]`,
+    /// `serve/engine/process_run.py::EngineRun.read_output`); every
+    /// other line is dropped as before.
+    pub(super) fn buffer_early_slot(&mut self, line: L) {
+        let Some(slot) = self.admit_slot else {
+            return;
+        };
+        let line_slot = line.batch_slot();
+        if line_slot == Some(i64::try_from(slot).unwrap_or(i64::MAX)) {
+            self.slot_early.push_back(line);
+        }
+    }
+
     /// P1660-1679: the admission of the claimed slot.  The slot's KV room is checked first:
     /// a request with tokens already out carries them and ends, one with none is refused as
     /// exceeding the context; then the room clamps `left`, another waiting request asks for
@@ -76,8 +91,8 @@ impl BatchCore {
             return;
         }
         self.left = self.left.min(room); // P1667: the slot's room
-                                         // P1668-1669: the slot's line queue being drained before the send is the glue's
-                                         // reader business, as everywhere else in the port.
+                                         // P1668-1669: the slot's line queue being drained before the send is
+                                         // `slot_early`'s: lines buffered before this send are cleared below.
                                          // P1670-1671: another request waits to be admitted: the engine waits for it before
                                          // its next round (`BGEN more=1`).
         let more = board.waiting > 0;
@@ -103,6 +118,10 @@ impl BatchCore {
                 ids,
             },
         };
+        // Python drains the slot's queue right before every BGEN
+        // (`serve/engine/process_batch.py::EngineBatch._generate_batched`), including the
+        // re-send after a BWAIT: a line buffered before this send is gone.
+        self.slot_early.clear();
         out.push(Output::Send(cmd)); // P1672-1674
         if let Some(s) = self.admit_slot {
             board.hold(s, 0, false); // P1675: `_hold(slot, 0)`, the keyword default `cancelled=False` (P1867)
@@ -189,7 +208,10 @@ impl BatchCore {
                 self.generator_exit(now, board, out);
                 return;
             }
-            I::Ctl(_) | I::Slot(_) | I::Prompt(_) | I::Eof | I::Tick | I::BoardChanged => {}
+            // Slot lines before the BADM wait for the stream (see `slot_early`):
+            // buffer this slot's, drop the rest, then let the read see a no-op.
+            I::Slot(ref line) => self.buffer_early_slot(line.clone()),
+            I::Ctl(_) | I::Prompt(_) | I::Eof | I::Tick | I::BoardChanged => {}
         }
         let Some(mut ctl) = self.ctl.take() else { return };
         let mut events = Vec::new();

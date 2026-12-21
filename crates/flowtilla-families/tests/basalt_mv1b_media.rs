@@ -182,9 +182,9 @@ const VISION_SPECIALS: [&str; 8] = [
     "<|vision_end|>",
     "<|video_pad|>",
     IMAGE_PLACEHOLDER,
-    flowtilla_models::museglimmer_dialect::IMAGE_PAD,
-    flowtilla_models::museglimmer_dialect::IMAGE_START,
-    flowtilla_models::museglimmer_dialect::IMAGE_END,
+    flowtilla_families::museglimmer::dialect::IMAGE_PAD,
+    flowtilla_families::museglimmer::dialect::IMAGE_START,
+    flowtilla_families::museglimmer::dialect::IMAGE_END,
 ];
 
 /// The ids the specials above take (the stand-in's byte tokens are 0..256).
@@ -662,27 +662,27 @@ fn the_dialects_name_their_image_wrap() {
     assert_eq!(
         dialects::MUSEGLIMMER.image_wrap,
         Some((
-            flowtilla_models::museglimmer_dialect::IMAGE_START,
-            flowtilla_models::museglimmer_dialect::IMAGE_END
+            flowtilla_families::museglimmer::dialect::IMAGE_START,
+            flowtilla_families::museglimmer::dialect::IMAGE_END
         ))
     );
     assert_eq!(
         dialects::MUSEGLIMMER.image_pad,
-        flowtilla_models::museglimmer_dialect::IMAGE_PAD
+        flowtilla_families::museglimmer::dialect::IMAGE_PAD
     );
     assert_eq!(dialects::MUSEGLIMMER.image_start, "");
     assert_eq!(
         dialects::MUSEGLIMMER.video_pad,
-        flowtilla_models::museglimmer_dialect::VIDEO_PAD
+        flowtilla_families::museglimmer::dialect::VIDEO_PAD
     );
     assert_eq!(
         dialects::MUSEGLIMMER.video_marker,
-        flowtilla_models::museglimmer_dialect::VIDEO_MARKER
+        flowtilla_families::museglimmer::dialect::VIDEO_MARKER
     );
     assert_eq!(dialects::MUSEGLIMMER.video_max_tokens, 0);
     assert_eq!(
         (dialects::MUSEGLIMMER.video_text)(&[1.5, 3.0], 2),
-        flowtilla_models::museglimmer_dialect::video_text(&[1.5, 3.0], 2),
+        flowtilla_families::museglimmer::dialect::video_text(&[1.5, 3.0], 2),
         "the dialect's own video text"
     );
 }

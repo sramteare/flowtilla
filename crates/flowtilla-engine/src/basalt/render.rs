@@ -36,9 +36,6 @@ use crate::shaping::CTX_SLACK;
 
 mod messages;
 
-pub mod gemma4;
-pub mod museglimmer;
-
 use messages::messages_json;
 
 pub use messages::marked_messages;
@@ -48,9 +45,9 @@ pub use messages::marked_messages;
 /// serve/handler.py 945-980), in Python's key order - the one build the
 /// ported dialects with caps share: `deepseek41::caps_json`
 /// over `DeepSeek41.caps` (serve/models/deepseek41.py 241-242),
-/// [`gemma4::caps_json`](gemma4::caps_json) over `Gemma4.caps`
+/// `gemma4::caps_json` over `Gemma4.caps`
 /// (serve/models/gemma4.py 398-399) and
-/// [`museglimmer::caps_json`](museglimmer::caps_json) over
+/// `museglimmer::caps_json` over
 /// `MuseGlimmer.caps` (serve/models/museglimmer.py 252-253) - the same
 /// [`Caps`] fields in the same order.
 #[must_use]
@@ -442,8 +439,9 @@ pub fn request_error(message: String) -> EngineError {
 }
 
 /// A failure that is not the request's fault: the 500 of a template that
-/// fails on its own and of a tokenizer that refuses text.
-fn engine_error(message: String) -> EngineError {
+/// fails on its own and of a tokenizer that refuses text. Used by the families' render arms.
+#[must_use]
+pub fn engine_error(message: String) -> EngineError {
     EngineError::Failed {
         status: Some(500),
         kind: "server_error".to_string(),

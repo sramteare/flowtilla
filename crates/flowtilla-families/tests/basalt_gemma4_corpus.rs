@@ -4,7 +4,7 @@
 //! over the Basalt v0.10.0 @ a4cfc94 reference (`serve/models/gemma4.py`,
 //! `tests/data/gemma4/render_corpus.json`), replayed through the model's
 //! own renderer (`model.renderer.render`, delegating to the production
-//! Gemma 4 render arm `flowtilla_engine::basalt::render::gemma4::render`)
+//! Gemma 4 render arm `flowtilla_families::gemma4::engines::basalt::render`)
 //! over the checked-in llama.cpp template and the byte-per-char stand-in
 //! tokenizer (`render_models::fake_bpe`, as `basalt_gemma4_render.rs` uses
 //! it).
@@ -16,7 +16,7 @@
 //! as `ServicePrompt.render_text` does for a non-segmented template - the
 //! Rust arm does the same marking, so the Python side must too. The replay
 //! builds the model with the families crate's Gemma 4 `render_model` and overrides
-//! `literal_tags` with `gemma4_dialect::literal_tags` over the corpus'
+//! `literal_tags` with `dialect::literal_tags` over the corpus'
 //! `controls` (the dialect's own tokens; the stand-in tokenizer carries
 //! other control tokens), and derives thinking / preserve from the case's
 //! `kwargs_after`. Every case renders with `add_generation_prompt = true`:
@@ -35,16 +35,16 @@
 //! wording, not the port's, so for those only the refusal itself is
 //! required, never the message. The Rust arm classifies such template
 //! errors as `TemplateError::Template`, i.e. a 500 `server_error`
-//! (`basalt/render/gemma4.rs`), not a 400, so a 400
+//! (`flowtilla_families::gemma4::engines::basalt`), not a 400, so a 400
 //! `invalid_request_error` or a 500 `server_error` refusal both satisfy
 //! it; requiring the 400 would fail the one such case in the corpus.
 
 use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::family::RenderInput;
 use flowtilla_engine::outcome::EngineError;
+use flowtilla_families::gemma4::dialect;
 use flowtilla_families::gemma4::engines::basalt as gemma4_basalt;
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::gemma4_dialect;
 use serde_json::Value;
 
 #[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
@@ -76,7 +76,7 @@ fn corpus_model(corpus: &Value) -> RenderModel {
         .iter()
         .map(|v| v.as_str().expect("a control is a string"))
         .collect();
-    model.literal_tags = gemma4_dialect::literal_tags(&controls);
+    model.literal_tags = dialect::literal_tags(&controls);
     model
 }
 
