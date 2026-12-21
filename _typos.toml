@@ -19,6 +19,10 @@ extend-exclude = [
   # Python reference's test names verbatim: the table must not be corrected,
   # only regenerated.
   "docs/parity/router.csv",
+  # Third-party minified library, copied unmodified: not prose to correct.
+  "crates/flowtilla-server/web/marked.js",
+  # The UI translations: other languages, not English prose to correct.
+  "crates/flowtilla-server/web/i18n-*.js",
 ]
 
 [default]
@@ -57,3 +61,7 @@ caf = "caf"
 # (basalt @ 0db0a4faa serve/tests/test_image_sources.py:278
 # `test_a_malformed_line_cannot_hide_a_proxys_header` - the typo is theirs).
 proxys = "proxys"
+thr = "thr"  # app.js throttle variable
+clen = "clen"  # chat.js content-length variable
+nin = "nin"  # the chat buddy's CSS class in app.css/chat.js
+ba = "ba"  # bench.js's variable

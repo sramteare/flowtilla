@@ -1,15 +1,16 @@
-//! `TM5b`: the request monitor page (`GET /api-monitor`) and the files it loads
-//! (`/web/<file>`, `/fonts/<file>`), driven over axum's tower `oneshot` on
-//! `web::router()` with the app's `fallback` mounted beside it (the router
-//! carries none: `src/routes/web.rs` 203-204).
+//! `TM5b`: the shell page (`GET /` and `GET /api-monitor`, one shell serves
+//! both views) and the files it loads (`/web/<file>`, `/fonts/<file>`),
+//! driven over axum's tower `oneshot` on `web::router()` with the app's
+//! `fallback` mounted beside it (the router carries none).
 //!
-//! Python: `basalt @ 0db0a4faa, serve/handler.py` 497-503 (the page: 200,
-//! `text/html; charset=utf-8`, `Content-Length`, no key, no `Cache-Control`),
-//! 480-496 (`/web/<file>`: the four types, `Cache-Control: no-cache`, the
-//! 404s), 466-479 (`/fonts/<file>`: `.woff2` only, `font/woff2`,
-//! `Cache-Control: max-age=86400`), 110-113 (`request_path`: every trailing
-//! `/` stripped, so `/api-monitor//` and `/web/app.css/` are served too).
-//! Every 404 is the app fallback's `{"error": {"message": "not found"}}`.
+//! Python v0.10.0: `serve/handler.py::make_handler`, `Handler.do_GET` (the
+//! shell branch: 200, `text/html; charset=utf-8`, `Content-Length`, no key,
+//! no `Cache-Control`; `/web/<file>`: the five types,
+//! `Cache-Control: no-cache`, the 404s; `/fonts/<file>`: `.woff2` only,
+//! `font/woff2`, `Cache-Control: max-age=86400`) and
+//! `Handler.request_path` (every trailing `/` stripped, so
+//! `/api-monitor//` and `/web/app.css/` are served too). Every 404 is the
+//! app fallback's `{"error": {"message": "not found"}}`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -26,11 +27,12 @@ use flowtilla_server::routes::web::router;
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
-/// The final sha256 of the branded `monitor.html` (brief step 1b), pinned
-/// here so the pin survives a re-copy of the file.
-const PAGE_SHA: &str = "1029a89dfe5dc8806a51dbd098e3370b3e10e52f42ee194daf744e18110e230e";
-const MONITOR_JS_SHA: &str = "018f39cc69e567ca7902b67f1a5c697dbcbb1a6a61d00b9450981bfbbf0b197b";
-const APP_CSS_SHA: &str = "e83cc80adde57d46a0e857018660a45b7153c85ffa9bc22ce8e59f9e45373450";
+/// The final sha256 of the branded `index.html` (the one shell page, served
+/// at both `/` and `/api-monitor`), pinned here so the pin survives a
+/// re-copy of the file.
+const PAGE_SHA: &str = "8159f34c1b8407cc4fc18ea4f51a101e386af48995f19c18bc68dbe54cb55dbc";
+const MONITOR_JS_SHA: &str = "f8201663eb221cad97dcd70405a2df5a0d48f5bb4394d265fcd69f0556784708";
+const APP_CSS_SHA: &str = "3bf497b97dfe552157f4115db59b7dc8d0f9871cd489d15fe6470d6e41ea12bc";
 const GEIST_SHA: &str = "19f9c92546aa300c312235e3125af1b81394d8db9a4bc4a425cd5b641d2d54e1";
 const GEIST_MONO_SHA: &str = "684ad5b531f81d43c1e8c7038262d5db7cdc1f68006e04d6c7769efa8d33c8cc";
 
@@ -54,7 +56,7 @@ fn header_value(headers: &HeaderMap, name: HeaderName) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The app's fallback 404 (basalt @ 0db0a4faa, serve/handler.py 470, 487),
+/// The app's fallback 404 (`serve/handler.py::make_handler`, `Handler.do_GET`),
 /// written as `body.rs`'s `json_response` writes it: the bare
 /// `{"error": {"message": "not found"}}` with `Content-Type: application/json`.
 /// `web::router()` carries no fallback of its own, so the test mounts it the
@@ -89,13 +91,15 @@ async fn drive(uri: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, V
     (status, headers, bytes.to_vec())
 }
 
-/// Python: `serve/handler.py` 497-503 - the page answers 200 with
-/// `text/html; charset=utf-8`, `Content-Length` and the file's bytes, and no
-/// `Cache-Control`. The body is the copied `web/monitor.html` on disk, its
-/// sha256 is the final table value, and the branding edits are in it: the
-/// Flowtilla title and no `Basalt` anywhere (case-insensitive).
+/// Python v0.10.0: `serve/handler.py::make_handler`, `Handler.do_GET` - the
+/// page answers 200 with `text/html; charset=utf-8`, `Content-Length` and
+/// the file's bytes, and no `Cache-Control`. One shell serves both views:
+/// `/api-monitor` answers the same `index.html` bytes as `/`. The body is
+/// the copied `web/index.html` on disk, its sha256 is the final table
+/// value, and the branding edits are in it: the Flowtilla title and no
+/// `Basalt` anywhere (case-insensitive).
 #[tokio::test]
-async fn page_get_answers_the_monitor_html() {
+async fn page_get_answers_the_index_html() {
     let (status, headers, body) = drive("/api-monitor", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -111,16 +115,18 @@ async fn page_get_answers_the_monitor_html() {
         headers.get(CACHE_CONTROL).is_none(),
         "the page carries no Cache-Control"
     );
-    let disk = std::fs::read(web_dir().join("monitor.html")).expect("the page on disk");
+    let disk = std::fs::read(web_dir().join("index.html")).expect("the page on disk");
     assert_eq!(body, disk, "the body is the file on disk");
     assert_eq!(sha256_hex(&body), PAGE_SHA, "the final page sha256");
+    let (_, _, root_body) = drive("/", &[]).await;
+    assert_eq!(root_body, body, "/api-monitor answers the same index.html bytes as /");
     let text = String::from_utf8(body).expect("the page is utf-8");
-    assert!(text.contains("<title>Flowtilla requests</title>"));
+    assert!(text.contains("<title>Flowtilla</title>"));
     assert!(!text.to_lowercase().contains("basalt"), "no Basalt branding survives");
 }
 
-/// Python checks no key before the page branch (`serve/handler.py` 497: "the
-/// page is inert without the data, so it needs no key"): a wrong key and no
+/// Python checks no key before the page branch (`Handler.do_GET`: "the page
+/// is inert without the data, so it needs no key"): a wrong key and no
 /// headers at all both answer 200.
 #[tokio::test]
 async fn page_needs_no_key() {
@@ -130,7 +136,7 @@ async fn page_needs_no_key() {
     assert_eq!(status, StatusCode::OK, "no headers at all");
 }
 
-/// Python folds the path before the branch (`request_path`, 110-113: every
+/// Python folds the path before the branch (`Handler.request_path`: every
 /// trailing `/` stripped): `/api-monitor/`, `/api-monitor//` and
 /// `/api-monitor?x=1` all serve the page's body, and `/web/app.css/` serves
 /// the stylesheet's.
@@ -154,10 +160,10 @@ async fn folded_paths_serve_the_same_body() {
     assert_eq!(body, css, "the trailing slash is folded");
 }
 
-/// Python folds with `request_path` (basalt @ 0db0a4faa, serve/handler.py
-/// 110-113: query dropped, trailing `/` stripped) and serves the page only
-/// when the folded path is `/api-monitor`; anything else is the app's 404,
-/// the fallback's `{"error": {"message": "not found"}}`.
+/// Python folds with `Handler.request_path` (query dropped, trailing `/`
+/// stripped) and serves the page only when the folded path is
+/// `/api-monitor`; anything else is the app's 404, the fallback's
+/// `{"error": {"message": "not found"}}`.
 #[tokio::test]
 async fn page_catch_all_serves_only_slash_folds() {
     for uri in [
@@ -231,12 +237,13 @@ async fn every_served_file_answers_its_url() {
     }
 }
 
-/// Every `href="…"` / `src="…"` of `monitor.html` starting with `web/` or
-/// `fonts/`, and every `url(../fonts/…)` of `app.css`, answers 200 at `/` +
-/// the path: a file the page needs and the table lacks fails here.
+/// Every `href="…"` / `src="…"` of `index.html` starting with `web/` or
+/// `fonts/`, and every `url(../fonts/…)` of `app.css`, answers 200 with the
+/// right content type at `/` + the path: a reference to an unshipped file
+/// (or a served file under the wrong type) fails here.
 #[tokio::test]
 async fn every_file_the_page_names_is_served() {
-    let page = std::fs::read_to_string(web_dir().join("monitor.html")).expect("the page on disk");
+    let page = std::fs::read_to_string(web_dir().join("index.html")).expect("the page on disk");
     let css = std::fs::read_to_string(web_dir().join("app.css")).expect("the stylesheet on disk");
     let mut named: Vec<String> = Vec::new();
     for attr in ["href=\"", "src=\""] {
@@ -260,15 +267,33 @@ async fn every_file_the_page_names_is_served() {
     }
     assert!(!named.is_empty(), "the page names files to serve");
     for uri in &named {
-        let (status, _, _) = drive(uri, &[]).await;
+        let expected = match Path::new(uri).extension().and_then(|ext| ext.to_str()) {
+            Some("js") => "text/javascript; charset=utf-8",
+            Some("css") => "text/css; charset=utf-8",
+            Some("woff2") => "font/woff2",
+            _ => panic!("index.html references an unexpected file type: {uri}"),
+        };
+        let (status, headers, _) = drive(uri, &[]).await;
         assert_eq!(status, StatusCode::OK, "{uri} is served");
+        assert_eq!(
+            header_value(&headers, CONTENT_TYPE).as_deref(),
+            Some(expected),
+            "{uri} Content-Type"
+        );
+    }
+    // The shell's own scripts are among the named files (not just the CSS
+    // and fonts the old monitor page loaded).
+    for uri in ["/web/app.js", "/web/monitor.js", "/web/shell.js", "/web/share.js"] {
+        assert!(named.contains(&uri.to_string()), "{uri} is named by index.html");
     }
 }
 
-/// Python's 404s, each the app fallback's body: the fonts' license is never
-/// served, `.html` is not a `/web/` type (480-496), `.ttf` is not a font here
-/// (466-479), a `/` or `\` in the name, a file the table lacks, and Basalt's
-/// logo and icon files, which this item does not ship.
+/// Python's 404s (`serve/handler.py::make_handler`, `Handler.do_GET`), each
+/// the app fallback's body: the fonts' license is never served, `.html` is
+/// not a `/web/` type, `.ttf` is not a font here, a `/` or `\` in the name,
+/// a file the table lacks, and Basalt's logo, icon and Salty mascot files,
+/// which this item does not ship (`.webp` is a `/web/` type in Python, but
+/// no `.webp` file is in the table).
 #[tokio::test]
 async fn unserved_paths_answer_404() {
     for uri in [
@@ -283,6 +308,8 @@ async fn unserved_paths_answer_404() {
         "/web/favicon.svg",
         "/web/favicon-32.png",
         "/web/apple-touch-icon.png",
+        "/web/salty.png",
+        "/web/salty-card-wave.webp",
         "/web/.css",
         "/web/../app.css",
         "/fonts/",
