@@ -794,23 +794,12 @@ fn cancel_drain_timed_out(
     running: u64,
     effects: &mut Vec<Effect>,
 ) {
-    core.replacing.remove(&model);
-    core.drain_since.remove(&model);
     core.drain_gave_up.insert(model);
-    let name = name_of(core, model);
-    let line = format!(
-        "[server] {name}: drain cancelled: {running} turn(s) still running after {} s",
+    let why = format!(
+        "{running} turn(s) still running after {} s",
         now.duration_since(since).as_secs()
     );
-    effects.push(Effect::Log { line: line.clone() });
-    push_note(
-        effects,
-        "drain_cancelled",
-        name.clone(),
-        String::new(),
-        String::new(),
-        &line,
-    );
+    cancel_drain(core, model, &why, effects);
 }
 
 /// True where a drain may not continue: as [`grow_blocked`], but the drain's
