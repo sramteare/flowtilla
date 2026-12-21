@@ -733,12 +733,9 @@ fn use_ends_a_model_still_running_on_another_placement() {
         matches!(&effects[..], [Effect::StartOp { replica, kind: OpKind::Unload, .. }] if *replica == engine(&driver, t.c)),
         "the ending opens as an Unload op for the replica: {effects:?}"
     );
-    assert_eq!(driver.core().models[&t.c].active, Some(t.c_placements[1]));
-    // the engine now stands on the placement it moved to (gpu_indices == [1]).
-    assert_eq!(
-        driver.core().replicas[&engine(&driver, t.c)].cards,
-        Some(BTreeSet::from([1]))
-    );
+    // The books do not move yet: `active` and the cards still stand on
+    // the placement the engine is ending from, until its answer.
+    assert_eq!(driver.core().models[&t.c].active, Some(t.c_placements[0]));
     let ReplicaState::Unloading { op, .. } = &driver.core().replicas[&engine(&driver, t.c)].state else {
         panic!(
             "the replica is {:?}, not Unloading",
@@ -749,6 +746,11 @@ fn use_ends_a_model_still_running_on_another_placement() {
     driver.complete_op(op, Ok(OpResult::Done));
     assert_eq!(driver.core().replicas[&engine(&driver, t.c)].state, ReplicaState::Cold);
     assert_eq!(driver.core().models[&t.c].active, Some(t.c_placements[1]));
+    // The engine now stands on the placement it moved to (gpu_indices == [1]).
+    assert_eq!(
+        driver.core().replicas[&engine(&driver, t.c)].cards,
+        Some(BTreeSet::from([1]))
+    );
     driver.assert_invariants();
 }
 
@@ -1775,13 +1777,10 @@ fn a_fresh_load_takes_the_placements_cards() {
     driver.assert_invariants();
 }
 
-/// PL1a done-when: `use_placement` then a reload re-picks under R1.7 -
-/// the graceful end leaves the model `Cold` and not resident, with no
-/// binding pick, and its first placement is free again, so the next load
-/// picks placement 0 again instead of staying on the placement the
-/// `serve/service.py::Service.use` of the card-choice tree moved it to.
-/// The old expectation, staying on the second placement, only held
-/// because the kill path left a dead engine counted as resident.
+/// PL1a done-when: `use_placement` then a reload gives the other - the model
+/// the router moved to a placement reloads THERE, on the placement's cards,
+/// and says no placement line again (it stands where the `use` put it, so
+/// `_placement_of` answers `(active, None)` and `place` moves nothing).
 #[test]
 fn use_placement_then_a_reload_starts_on_the_other_placement() {
     let (mut driver, t) = table();
@@ -1789,33 +1788,14 @@ fn use_placement_then_a_reload_starts_on_the_other_placement() {
     chat_spawned(&mut driver, t.d, &[MAIN_PID]);
     assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[0]));
     // the router moves D to its second placement: the engine it leaves is
-    // ended (R1.8's `use`) through an `Unload` op, not a Kill - D is
-    // Resident, so the `QUIT` ladder runs first - and the engine's cards
-    // join the new placement's.
+    // ended (R1.8's `use`), and the engine's cards join the new placement's.
     let now = driver.now();
     let effects = placements::use_placement(driver.core_mut(), t.d, t.d_placements[1], now);
-    assert!(
-        !kills(&effects).contains(&MAIN_PID),
-        "a Resident replica's ending must not kill its pid: {effects:?}"
-    );
     assert!(
         matches!(&effects[..], [Effect::StartOp { replica, kind: OpKind::Unload, .. }] if *replica == engine(&driver, t.d)),
         "the ending opens as an Unload op for the replica: {effects:?}"
     );
-    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[1]));
-    assert_eq!(
-        driver.core().replicas[&engine(&driver, t.d)].cards,
-        Some(BTreeSet::from([1]))
-    );
-    assert!(
-        matches!(
-            driver.core().replicas[&engine(&driver, t.d)].state,
-            ReplicaState::Unloading { .. }
-        ),
-        "the replica stands Unloading until its ending answers: {:?}",
-        driver.core().replicas[&engine(&driver, t.d)].state
-    );
-    // the ending's answer moves the replica Cold, the model stands.
+    // the ending answers: the replica goes Cold, the model stands.
     let ReplicaState::Unloading { op, .. } = &driver.core().replicas[&engine(&driver, t.d)].state else {
         panic!(
             "the replica is {:?}, not Unloading",
@@ -1823,24 +1803,27 @@ fn use_placement_then_a_reload_starts_on_the_other_placement() {
         );
     };
     let op = *op;
-    driver.complete_op(op, Ok(OpResult::Done));
-    assert_eq!(driver.core().replicas[&engine(&driver, t.d)].state, ReplicaState::Cold);
-    // the reload: R1.7 re-picks - the model is Cold and not resident, has
-    // no binding pick, and placement 0 is free again, so the load says
-    // the placement line for placement 0 and starts there.
+    driver.step(Event::OpDone {
+        op,
+        result: Ok(OpResult::Done),
+    });
+    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[1]));
+    assert_eq!(
+        driver.core().replicas[&engine(&driver, t.d)].cards,
+        Some(BTreeSet::from([1]))
+    );
+    // the reload: no placement line (D stands where the `use` put it), and the
+    // load starts on the other placement's cards.
     let effects = driver.step(Event::Load(Load {
         turn: driver.core().next_turn(),
         model: t.d,
     }));
-    assert_eq!(
-        placed_lines_named(&effects, "D"),
-        vec!["[server] D on cards [0] (placement 1 of 2, free)".to_string()]
-    );
+    assert_eq!(placed_lines_named(&effects, "D"), Vec::<String>::new());
     assert_eq!(started_kinds(&effects), vec![OpKind::Load]);
-    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[0]));
+    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[1]));
     assert_eq!(
         driver.core().replicas[&engine(&driver, t.d)].cards,
-        Some(BTreeSet::from([0]))
+        Some(BTreeSet::from([1]))
     );
     driver.assert_invariants();
 }

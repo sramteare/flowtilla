@@ -496,6 +496,11 @@ pub struct Core {
     pub front: Option<ModelId>,
     /// The loaded models, in load order (T12).
     pub residents: Vec<ModelId>,
+    /// The replicas whose engine a placement move is ending gracefully, and
+    /// the placement the model moves to once the end answers (stability (a)):
+    /// until then `active` and the replica's `cards` still stand on the
+    /// placement the engine is writing its conversations from.
+    pub moving: BTreeMap<ReplicaId, PlacementId>,
     /// The swap under way; at most one, and no other decision is made while it
     /// is in flight (S2, T13).
     pub swap: Option<Swap>,
@@ -662,6 +667,7 @@ impl Core {
             current: None,
             front: None,
             residents: Vec::new(),
+            moving: BTreeMap::new(),
             swap: None,
             unloading: None,
             replacing: BTreeMap::new(),

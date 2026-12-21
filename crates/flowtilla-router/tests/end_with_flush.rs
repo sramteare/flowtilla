@@ -32,7 +32,7 @@ use flowtilla_router::actor::{Hooks, KillHook, ReplicaBackend, Router};
 use flowtilla_router::api::Setup;
 use flowtilla_router::core::state::{Config, Core, Placement};
 use flowtilla_router::core::types::{
-    Card, Effect, ModelId, OpKind, Outcome, PlacementId, ReplicaId, ReplicaState, Reply, TurnState,
+    Card, Effect, ModelId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState, Reply, TurnState,
 };
 use flowtilla_router::driver::Driver;
 
@@ -1137,6 +1137,282 @@ fn use_placement_on_a_non_resident_keeps_killing_its_tree() {
         effects,
         vec![Effect::Kill { pid: 4242 }, Effect::Kill { pid: 4343 }],
         "a non-Resident replica keeps today's tree kill: {effects:?}"
+    );
+    driver.assert_invariants();
+}
+
+// ------------------------------------------------------------ placement moves
+
+/// A placement move's graceful end keeps the old card taken: until the
+/// `Unload` answers, `active` and the replica's `cards` stand on the
+/// placement the engine is ending from, so a second model whose only
+/// placement is that card does not load beside; once it answers, it may.
+#[test]
+fn a_move_in_flight_keeps_the_old_card_taken_until_its_end_answers() {
+    let mut driver = Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    let (mover, mover_replica, placements) = {
+        let core = driver.core_mut();
+        // Resident on the second placement, card 0; the move goes to card 1.
+        placed_resident(core, "A", &[&[1], &[0]], 4242, Duration::ZERO)
+    };
+    let (beside, beside_replica) = {
+        let core = driver.core_mut();
+        let model = core.next_model();
+        let placement = core.next_placement();
+        core.placements.insert(
+            placement,
+            Placement {
+                group: 0,
+                cards: Some(std::collections::BTreeSet::from([0])),
+                gpu_mode: None,
+            },
+        );
+        let replica = cold_replica(core, model, None);
+        registered_model(core, "B", model, vec![replica], vec![placement]);
+        (model, replica)
+    };
+    let now = driver.now();
+    let effects = flowtilla_router::placements::use_placement(driver.core_mut(), mover, placements[0], now);
+    assert!(
+        matches!(&effects[..], [Effect::StartOp { replica, kind: OpKind::Unload, .. }] if *replica == mover_replica),
+        "the move opens as an Unload op: {effects:?}"
+    );
+    assert_eq!(driver.core().moving.get(&mover_replica), Some(&placements[0]));
+    assert_eq!(
+        driver.core().models.get(&mover).and_then(|entry| entry.active),
+        Some(placements[1])
+    );
+    assert_eq!(
+        driver.core().replicas.get(&mover_replica).expect("replica").cards,
+        Some(std::collections::BTreeSet::from([0])),
+        "the old card is still the replica's until the end answers"
+    );
+    // The second model's turn queues, but its load does not start beside.
+    let mark = driver.mark();
+    let _turn = driver.join(beside);
+    let during = driver.effects_since(mark).to_vec();
+    assert!(
+        !during.iter().any(|effect| matches!(
+            effect,
+            Effect::StartOp { replica, kind: OpKind::Load, .. } if *replica == beside_replica
+        )),
+        "the old card still reads as taken, so the second model does not load beside: {during:?}"
+    );
+    assert_eq!(
+        driver.core().moving.get(&mover_replica),
+        Some(&placements[0]),
+        "the move is still in flight"
+    );
+    // The end answers: the books move, the model stays resident, and the
+    // waiting model loads on the freed card.
+    let op = match driver.core().replicas.get(&mover_replica).map(|entry| &entry.state) {
+        Some(ReplicaState::Unloading { op, .. }) => *op,
+        other => panic!("expected Unloading, got {other:?}"),
+    };
+    let answered = driver.complete_op(op, Ok(OpResult::Done));
+    assert!(
+        answered.iter().any(|effect| matches!(
+            effect,
+            Effect::StartOp { replica, kind: OpKind::Load, .. } if *replica == beside_replica
+        )),
+        "after the end answers the second model may load: {answered:?}"
+    );
+    assert_eq!(
+        driver.core().replicas.get(&mover_replica).map(|entry| &entry.state),
+        Some(&ReplicaState::Cold)
+    );
+    assert_eq!(
+        driver.core().models.get(&mover).and_then(|entry| entry.active),
+        Some(placements[0])
+    );
+    assert_eq!(
+        driver.core().replicas.get(&mover_replica).expect("replica").cards,
+        Some(std::collections::BTreeSet::from([1]))
+    );
+    assert!(driver.core().moving.is_empty(), "the move is answered");
+    assert!(driver.core().residents.contains(&mover), "the model stays resident");
+    assert_eq!(driver.core().current, Some(mover));
+    driver.assert_invariants();
+}
+
+/// A failed end of a placement move keeps the engine where it was:
+/// `active` and the replica's `cards` stand on the old placement, the
+/// replica is resident again, and the `moving` entry is gone.
+#[test]
+fn a_failed_move_end_keeps_the_engine_on_the_old_placement() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica, placements) = {
+        let core = driver.core_mut();
+        placed_resident(core, "A", &[&[1], &[0]], 4242, Duration::ZERO)
+    };
+    let now = driver.now();
+    let effects = flowtilla_router::placements::use_placement(driver.core_mut(), model, placements[0], now);
+    assert!(
+        matches!(&effects[..], [Effect::StartOp { replica: at, kind: OpKind::Unload, .. }] if *at == replica),
+        "the move opens as an Unload op: {effects:?}"
+    );
+    assert_eq!(driver.core().moving.get(&replica), Some(&placements[0]));
+    let op = match driver.core().replicas.get(&replica).map(|entry| &entry.state) {
+        Some(ReplicaState::Unloading { op, .. }) => *op,
+        other => panic!("expected Unloading, got {other:?}"),
+    };
+    driver.complete_op(
+        op,
+        Err(Outcome::EngineStuck {
+            message: "the engine could not be ended".to_string(),
+        }),
+    );
+    assert!(driver.core().moving.is_empty(), "the failed move is answered");
+    assert_eq!(
+        driver.core().models.get(&model).and_then(|entry| entry.active),
+        Some(placements[1])
+    );
+    assert_eq!(
+        driver.core().replicas.get(&replica).expect("replica").cards,
+        Some(std::collections::BTreeSet::from([0])),
+        "the cards stay on the old placement"
+    );
+    assert!(
+        matches!(
+            driver.core().replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. })
+        ),
+        "the engine that did not end is resident again: {:?}",
+        driver.core().replicas.get(&replica).map(|entry| &entry.state)
+    );
+    assert!(driver.core().residents.contains(&model));
+    assert_eq!(driver.core().current, Some(model));
+    assert!(!driver.core().ops.contains_key(&op), "the op leaves the table");
+    driver.assert_invariants();
+}
+
+/// A resident head whose pick moves inside a swap (co-resident on):
+/// `use_placement` ends its engine gracefully instead of loading over
+/// it, and once the end answers its turn loads it on the new placement,
+/// with the books consistent throughout.
+#[test]
+fn a_resident_head_moved_in_a_swap_loads_on_the_new_placement_after_its_end_answers() {
+    let mut driver = Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    let (_standing, _standing_replica, _standing_placements) = {
+        let core = driver.core_mut();
+        placed_resident(core, "A", &[&[0]], 4242, Duration::ZERO)
+    };
+    let (head, head_replica, head_placements) = {
+        let core = driver.core_mut();
+        let model = core.next_model();
+        let mut placements = Vec::new();
+        for (index, set) in [&[0][..], &[1][..]].iter().enumerate() {
+            let placement = core.next_placement();
+            core.placements.insert(
+                placement,
+                Placement {
+                    group: index,
+                    cards: Some(set.iter().copied().collect()),
+                    gpu_mode: None,
+                },
+            );
+            placements.push(placement);
+        }
+        let replica = cold_replica(core, model, None);
+        registered_model(core, "B", model, vec![replica], placements.clone());
+        // The engine is resident on card 0, but the model has no pick yet:
+        // the swap's place is what moves it, to the free card 1.
+        let generation = core.next_generation();
+        core.replicas.get_mut(&replica).expect("replica").state = ReplicaState::Resident {
+            placement: Some(placements[0]),
+            generation,
+            pid: Some(4343),
+            draining: None,
+            drain_deadline: None,
+        };
+        core.replicas.get_mut(&replica).expect("replica").cards = Some(std::collections::BTreeSet::from([0]));
+        (model, replica, placements)
+    };
+    // A stands resident on card 0, so card 1 is the free pick for B.
+    // The head's join is the first event: the pick moves inside it, and
+    // the ending it opens is what accounts for the resident replica.
+    let mark = driver.mark();
+    let head_turn = driver.join(head);
+    let during = driver.effects_since(mark).to_vec();
+    assert!(
+        during.iter().any(|effect| matches!(
+            effect,
+            Effect::StartOp { replica, kind: OpKind::Unload, .. } if *replica == head_replica
+        )),
+        "the moved head's engine ends gracefully, not over: {during:?}"
+    );
+    assert!(
+        !during.iter().any(|effect| matches!(
+            effect,
+            Effect::StartOp { replica, kind: OpKind::Load, .. } if *replica == head_replica
+        )),
+        "no load starts over the ending engine: {during:?}"
+    );
+    assert_eq!(driver.core().moving.get(&head_replica), Some(&head_placements[1]));
+    assert_eq!(
+        driver.core().replicas.get(&head_replica).expect("replica").cards,
+        Some(std::collections::BTreeSet::from([0])),
+        "the cards wait for the end"
+    );
+    // The end answers: the head loads on the new placement.
+    let op = match driver.core().replicas.get(&head_replica).map(|entry| &entry.state) {
+        Some(ReplicaState::Unloading { op, .. }) => *op,
+        other => panic!("expected Unloading, got {other:?}"),
+    };
+    let answered = driver.complete_op(op, Ok(OpResult::Done));
+    let load_op = answered.iter().find_map(|effect| match effect {
+        Effect::StartOp {
+            replica,
+            kind: OpKind::Load,
+            op,
+            ..
+        } if *replica == head_replica => Some(*op),
+        Effect::Reply(_)
+        | Effect::StartOp { .. }
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
+        | Effect::Log { .. } => None,
+    });
+    let Some(load_op) = load_op else {
+        panic!("after the end answers, the head loads on the new placement: {answered:?}");
+    };
+    assert!(driver.core().moving.is_empty(), "the move is answered");
+    assert_eq!(
+        driver.core().models.get(&head).and_then(|entry| entry.active),
+        Some(head_placements[1])
+    );
+    assert_eq!(
+        driver.core().replicas.get(&head_replica).expect("replica").cards,
+        Some(std::collections::BTreeSet::from([1]))
+    );
+    driver.complete_op(load_op, Ok(OpResult::Loaded { measured_mib: None }));
+    assert!(
+        matches!(
+            driver.core().replicas.get(&head_replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. })
+        ),
+        "the head is resident on the new placement: {:?}",
+        driver.core().replicas.get(&head_replica).map(|entry| &entry.state)
+    );
+    assert!(driver.core().residents.contains(&head));
+    assert!(
+        !driver
+            .core()
+            .turns
+            .get(&head_turn)
+            .is_some_and(|turn| matches!(turn.state, TurnState::Failed)),
+        "the head's turn was not refused"
     );
     driver.assert_invariants();
 }

@@ -204,8 +204,14 @@ pub fn place(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
 /// pids of their state and process tree are killed, and the books move
 /// with the exit reported back as (rule F7's dead-engine step).
 ///
-/// The books move now: `active` and the engine's cards are the placement's,
-/// and `residents` stand until a `Resident` replica's ending answers.
+/// A `Resident` replica's books do not move yet: the replica is recorded
+/// in [`Core::moving`] with the placement it moves to, and `active` and
+/// that replica's `cards` still stand on the placement the engine is
+/// ending from, so the old card still reads as taken while the engine
+/// writes its conversations (up to the `QUIT` ladder's bound). The
+/// ending's `OpDone` moves them, and only then, in
+/// `crate::schedule::on_op_done`. A model with no `Resident` replica
+/// moves at once, as before.
 pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId, now: Instant) -> Vec<Effect> {
     let Some(entry) = core.models.get(&model) else {
         return Vec::new();
@@ -217,6 +223,7 @@ pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId, no
     let replicas: Vec<ReplicaId> = entry.replicas.clone();
     let mut effects = Vec::new();
     let mut seen: Vec<u32> = Vec::new();
+    let mut deferred: Vec<ReplicaId> = Vec::new();
     for replica in &replicas {
         if core
             .replicas
@@ -224,8 +231,12 @@ pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId, no
             .is_some_and(|one| matches!(one.state, ReplicaState::Resident { .. }))
         {
             // The QUIT ladder, not a kill: the ending is an op in flight
-            // (`Unloading`), and its answer moves the replica `Cold`.
-            crate::schedule::fail::open_unload(core, *replica, now, &mut effects);
+            // (`Unloading`), and its answer moves the replica `Cold` and
+            // only then moves the books to the placement recorded here.
+            if crate::schedule::fail::open_unload(core, *replica, now, &mut effects).is_some() {
+                core.moving.insert(*replica, placement);
+                deferred.push(*replica);
+            }
             continue;
         }
         if let Some(one) = core.replicas.get(replica) {
@@ -245,13 +256,19 @@ pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId, no
             }
         }
     }
-    if let Some(entry) = core.models.get_mut(&model) {
-        entry.active = Some(placement);
+    if deferred.is_empty() {
+        if let Some(entry) = core.models.get_mut(&model) {
+            entry.active = Some(placement);
+        }
     }
     // `gpu_indices` joins the placement's engine's cards (R1.8's `use`); a
     // placed model is judged on the placement anyway (S6), and an encoder card
-    // of the old placement leaves with it.
+    // of the old placement leaves with it. A deferred `Resident` replica's
+    // cards wait for its ending's answer, with `active` above.
     for replica in &replicas {
+        if deferred.contains(replica) {
+            continue;
+        }
         if let Some(one) = core.replicas.get_mut(replica) {
             one.cards.clone_from(&standing);
         }

@@ -937,6 +937,47 @@ fn apply_queued_for(core: &mut Core, model: ModelId) -> Vec<Effect> {
     apply_model_now(core, model, reserve_mib).1
 }
 
+/// A placement move's graceful end (stability (a)): a replica in
+/// `Core::moving` is not an old of a swap and not a cleanup - its
+/// `placements::use_placement` recorded the placement the model moves
+/// to, and the books still stand on the placement the engine left.
+/// A successful end leaves them exactly as a self-exited engine's
+/// (`fail::end_corpse`: `Cold`, still resident, `current` unchanged)
+/// and only then moves `active` and the replica's `cards`; a failed
+/// end keeps the engine where it was, as a failed unload is kept
+/// today. `ended_old` never runs for it. `Some` where the op is a
+/// moving replica's, `None` for every other op.
+fn moving_answered(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>, now: Instant) -> Option<Vec<Effect>> {
+    let record = core.ops.get(&op).cloned()?;
+    if record.kind != OpKind::Unload {
+        return None;
+    }
+    let destination = core.moving.get(&record.target).copied()?;
+    if matches!(result, Ok(OpResult::Done | OpResult::NotLoaded | OpResult::Already)) {
+        core.ops.remove(&op);
+        core.moving.remove(&record.target);
+        crate::schedule::fail::end_corpse(core, record.target);
+        let standing = core.placements.get(&destination).and_then(|one| one.cards.clone());
+        if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
+            if let Some(entry) = core.models.get_mut(&model) {
+                entry.active = Some(destination);
+            }
+        }
+        if let Some(one) = core.replicas.get_mut(&record.target) {
+            one.cards.clone_from(&standing);
+        }
+        return Some(Vec::new());
+    }
+    core.moving.remove(&record.target);
+    // In bound, the failed unload goes back to the resident it is,
+    // op and all (`unended`); past its deadline the sweep owns
+    // the replica and the op still stands for it.
+    if record.deadline > now {
+        unended(core, op, record.target);
+    }
+    Some(Vec::new())
+}
+
 /// An effect task finished (design.md §4.1). The op table's kind picks the
 /// owner: `Load` is task 5b's swap step, `Park` task 11a's, `Sleep` and
 /// `WakeFromSleep` task 11c's, `Unload` tasks 5a and 5d's. This is the one
@@ -955,6 +996,9 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
     let Some(record) = core.ops.get(&op).cloned() else {
         return Vec::new();
     };
+    if let Some(effects) = moving_answered(core, op, result, now) {
+        return effects;
+    }
     // S1's exception path with a pool (P1): an ending of one of the replicas a
     // failed load left behind. It is not an old's ending - the swap's record is
     // still standing, `Failing`, on this very target - so it folds here and F1's
