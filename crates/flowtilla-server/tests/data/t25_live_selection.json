@@ -1,6 +1,6 @@
 {
   "deepseek41": {
-    "dialect_name": "DeepSeek41",
+    "dialect_name": "deepseek41",
     "reads_video": false,
     "has_render": true,
     "caps": {
@@ -49,7 +49,7 @@
     }
   },
   "glimmer": {
-    "dialect_name": "MuseGlimmer",
+    "dialect_name": "museglimmer",
     "reads_video": true,
     "has_render": true,
     "caps": {
@@ -98,7 +98,7 @@
     }
   },
   "qwen4": {
-    "dialect_name": "Qwen4",
+    "dialect_name": "qwen4",
     "reads_video": true,
     "has_render": true,
     "caps": {},

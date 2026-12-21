@@ -1,7 +1,11 @@
 //! The family registry: Python's `dialect_for`, in its order.
 
+use std::collections::BTreeMap;
+
 use flowtilla_engine::basalt::pack::{py_repr, PackError};
-use flowtilla_engine::family::{Claim, DynFamily};
+use flowtilla_engine::basalt::render::RenderModel;
+use flowtilla_engine::family::{Claim, DynFamily, Family};
+use flowtilla_models::bpe::Bpe;
 
 use crate::deepseek41::engines::basalt::DEEPSEEK41;
 use crate::gemma4::engines::basalt::GEMMA4;
@@ -60,4 +64,40 @@ pub fn dialect_for(arch: Option<&str>, template: Option<&str>, protocol: Option<
         // for a named arch.
         arch: arch.map_or_else(|| String::from("None"), py_repr),
     })
+}
+
+/// The selected family's render over the pack's tokenizer sections, on the
+/// caller's already-leaked tokenizer. `DynFamily` does not expose
+/// `Family::render_model`, so the registry dispatches on the family's spec
+/// (each family's `Family` impl answers its own `SPEC` static) to the
+/// concrete impl that owns it.
+///
+/// A `chat_template.jinja` section that is present but not UTF-8 gives no
+/// render for every family, as the blanket `DynFamily::build` answers;
+/// families that ignore the template still refuse it here.
+#[must_use]
+pub fn render_model(
+    family: &dyn DynFamily,
+    tok: &'static Bpe,
+    sections: &BTreeMap<String, Vec<u8>>,
+) -> Option<RenderModel> {
+    if sections
+        .get("chat_template.jinja")
+        .is_some_and(|bytes| std::str::from_utf8(bytes).is_err())
+    {
+        return None;
+    }
+    if std::ptr::eq(family.spec(), &raw const crate::deepseek41::SPEC) {
+        Family::render_model(&DEEPSEEK41, tok, sections)
+    } else if std::ptr::eq(family.spec(), &raw const crate::gemma4::SPEC) {
+        Family::render_model(&GEMMA4, tok, sections)
+    } else if std::ptr::eq(family.spec(), &raw const crate::museglimmer::SPEC) {
+        Family::render_model(&MUSEGLIMMER, tok, sections)
+    } else if std::ptr::eq(family.spec(), &raw const crate::qwen4::SPEC) {
+        Family::render_model(&QWEN4, tok, sections)
+    } else if std::ptr::eq(family.spec(), &raw const crate::qwen::SPEC) {
+        Family::render_model(&QWEN, tok, sections)
+    } else {
+        None
+    }
 }

@@ -193,7 +193,7 @@ fn a_qwen4_protocol_pack_boots_as_qwen4() {
     let (pack, meta) = write_pack_at(&dir, "q4.basalt", &spec);
     let (home, _code, err) = boot("q4-boot", &pack, "q4", json!({}));
     assert!(
-        err.contains("model q4: dialect Qwen4,"),
+        err.contains("model q4: dialect qwen4,"),
         "the start-up log names the Qwen4 dialect for the model: {err}"
     );
     assert!(
@@ -219,7 +219,7 @@ fn a_qwen35moe_pack_without_a_qwen4_template_boots_as_qwen() {
     let (pack, meta) = write_pack_at(&dir, "q35.basalt", &spec);
     let (home, _code, err) = boot("q35-boot", &pack, "q35", json!({}));
     assert!(
-        err.contains("model q35: dialect Qwen,"),
+        err.contains("model q35: dialect qwen,"),
         "the start-up log names the Qwen dialect for the model: {err}"
     );
     assert!(
@@ -270,7 +270,7 @@ fn the_cache_folder_is_home_cache_basalt_and_the_packs_name_and_exists_after_boo
         "the flowtilla-only nesting is gone: {}",
         home.join(".cache").join("flowtilla").display()
     );
-    assert!(err.contains("model cf: dialect Qwen4,"), "the pack booted: {err}");
+    assert!(err.contains("model cf: dialect qwen4,"), "the pack booted: {err}");
 }
 
 /// A pack without `tokenizer/vocab.json` is refused at the start-up book,
@@ -358,7 +358,7 @@ fn a_gemma4_pack_boots_as_gemma4() {
     let (pack, meta) = write_pack_at(&dir, "g4.basalt", &spec);
     let (home, _code, err) = boot("g4-boot", &pack, "g4", json!({}));
     assert!(
-        err.contains("model g4: dialect Gemma4,"),
+        err.contains("model g4: dialect gemma4,"),
         "the start-up log names the Gemma4 dialect for the model: {err}"
     );
     assert!(
@@ -384,7 +384,7 @@ fn a_deepseek41_pack_boots_as_deepseek41() {
     let (pack, meta) = write_pack_at(&dir, "ds41.basalt", &spec);
     let (home, _code, err) = boot("ds41-boot", &pack, "ds41", json!({}));
     assert!(
-        err.contains("model ds41: dialect DeepSeek41,"),
+        err.contains("model ds41: dialect deepseek41,"),
         "the start-up log names the DeepSeek41 dialect for the model: {err}"
     );
     assert!(
@@ -411,7 +411,7 @@ fn a_museglimmer_pack_boots_as_museglimmer() {
     let (pack, meta) = write_pack_at(&dir, "mg.basalt", &spec);
     let (home, _code, err) = boot("mg-boot", &pack, "mg", json!({}));
     assert!(
-        err.contains("model mg: dialect MuseGlimmer,"),
+        err.contains("model mg: dialect museglimmer,"),
         "the start-up log names the MuseGlimmer dialect for the model: {err}"
     );
     assert!(
@@ -482,7 +482,7 @@ fn a_museglimmer_pack_with_dynamic_vision_and_the_encoder_key_boots() {
     let (pack, meta) = write_pack_at(&dir, "mg.basalt", &spec);
     let (home, _code, err) = boot("mg-encoder", &pack, "mg", json!({"vision": "dynamic"}));
     assert!(
-        err.contains("model mg: dialect MuseGlimmer,"),
+        err.contains("model mg: dialect museglimmer,"),
         "the start-up log names the MuseGlimmer dialect for the model: {err}"
     );
     assert!(
@@ -547,9 +547,17 @@ fn the_deepseek41_pack_env_boot_matches_the_packs_json() {
 fn boot_real_pack(tag: &str, pack: &Path, alias: &str, golden: &Value) {
     let _dir = support::scratch(tag);
     let (home, code, err) = boot(tag, pack, alias, json!({}));
-    let dialect = golden["dialect"]
+    let dialect = match golden["dialect"]
         .as_str()
-        .unwrap_or_else(|| panic!("the golden names a dialect"));
+        .unwrap_or_else(|| panic!("the golden names a dialect"))
+    {
+        // `packs.json` names the engine's `DialectKind`; the start-up log
+        // prints the registry family's `spec().name`.
+        "DeepSeek41" => "deepseek41",
+        "Qwen4" => "qwen4",
+        "Qwen" => "qwen",
+        other => panic!("the golden names an unexpected dialect {other}"),
+    };
     let folder = golden["cache_dir_name"]
         .as_str()
         .unwrap_or_else(|| panic!("the golden names a cache_dir_name"));
