@@ -7,7 +7,7 @@
   const num = v => BTConsoleKit.num(v);
   const t = (k, p) => BTI18N.t(k, p);
 
-  let answer = null, lastM = null, timer = null, inflight = false;
+  let answer = null, lastM = null, timer = null, inflight = false, bound = false;
 
   function fetchCards() {
     if (inflight) return;
@@ -40,6 +40,47 @@
   }
 
   function start() {
+    if (!bound) {
+      const view = document.getElementById("view-cards");
+      if (view) {
+        view.addEventListener("click", event => {
+          const el = event.target.closest("[data-ctl]");
+          if (!el || el.disabled) return;
+          const model = el.dataset.model;
+          if (el.dataset.ctl === "unload") {
+            const info = residentsOf(lastM || {}).get(model);
+            BTControls.ask({ title: t("ctl.titleUnload", { model }), effect: t("ctl.unloadEffect", { model, cards: info && info.cards.length ? info.cards.join(",") : "-", n: info ? info.busy : 0 }), calls: [{ path: "v1/unload", body: { model }, label: model }] });
+          } else if (el.dataset.ctl === "load") {
+            BTControls.ask({ title: t("ctl.titleLoad", { model }), effect: t("ctl.loadEffect", { model }), calls: [{ path: "v1/load", body: { model }, label: model }] });
+          } else if (el.dataset.ctl === "answer") {
+            (async () => {
+              let ids = [];
+              try {
+                const key = BTLock.key();
+                const headers = {};
+                if (key) headers.Authorization = `Bearer ${key}`;
+                const response = await fetch("api/monitor", { method: "GET", headers });
+                if (response && response.ok === false) throw new Error("request failed");
+                const data = await response.json();
+                const requests = data && Array.isArray(data.requests) ? data.requests : [];
+                ids = requests
+                  .filter(r => r && r.model === model && r.state === "generating" && r.id != null)
+                  .map(r => String(r.id));
+              } catch (_) {}
+              BTControls.ask({ title: t("ctl.titleAnswer", { model }), effect: ids.length ? t("ctl.answerEffect", { n: ids.length, model }) : t("ctl.noRunning", { model }), calls: ids.map(id => ({ path: "v1/answer_now", body: { request_id: id }, label: id })) });
+            })();
+          } else if (el.dataset.ctl === "vram") {
+            const raw = (document.getElementById("cd-vram") || {}).value;
+            const v = typeof raw === "string" ? raw.trim() : "";
+            const body = { reserve_mib: v === "" ? null : Number(v) };
+            BTControls.ask({ title: t("ctl.titleVram"), effect: t("ctl.vramEffect", { v: v === "" ? t("ctl.vramStart") : `${v} MiB` }), calls: [{ path: "v1/vram", body, label: "VRAM" }] });
+          } else if (el.dataset.ctl === "cache") {
+            BTControls.ask({ title: t("ctl.titleCache"), effect: t("ctl.cacheEffect"), calls: [{ path: "v1/cache/clear", body: {}, label: "cache" }] });
+          }
+        });
+        bound = true;
+      }
+    }
     if (timer !== null) return;
     fetchCards();
     timer = setInterval(fetchCards, 2000);
@@ -102,7 +143,7 @@
       }
     }
     const attr = style ? ` style="${style}"` : "";
-    return `<div class="${cls}${over ? " over" : ""}"${attr}>${BTOverview.chip(name)} <span class="nm">${esc(name)}</span>${info && info.mode ? ` <span class="md">${esc(info.mode)}${info.cards.length > 1 ? ` ${esc(info.cards.join(","))}` : ""}</span>` : ""}${info ? ` <span class="slt">${esc(t("cards.slots", { busy: info.busy, total: info.total }))}</span>` : ""}${use}${over ? ` <span class="ob">${esc(t("cards.overBudget"))}</span>` : ""}</div>`;
+    return `<div class="${cls}${over ? " over" : ""}"${attr}>${BTOverview.chip(name)} <span class="nm">${esc(name)}</span>${info && info.mode ? ` <span class="md">${esc(info.mode)}${info.cards.length > 1 ? ` ${esc(info.cards.join(","))}` : ""}</span>` : ""}${info ? ` <span class="slt">${esc(t("cards.slots", { busy: info.busy, total: info.total }))}</span>` : ""}${use}${over ? ` <span class="ob">${esc(t("cards.overBudget"))}</span>` : ""} <span class="ctls">${BTControls.button("unload", { model: name }, t("ctl.unload"))}${info && info.busy > 0 ? " " + BTControls.button("answer", { model: name }, t("ctl.answerNow")) : ""}</span></div>`;
   }
 
   function draw() {
@@ -186,7 +227,7 @@
     const notLoaded = models.filter(m => m && m.id != null && (!m.status || (m.status.value !== "loaded" && m.status.value !== "loading")));
     let out = "";
     if (notLoaded.length) {
-      const list = notLoaded.map(m => `${BTOverview.chip(m.id)} ${esc(m.id)}`).join("  ");
+      const list = notLoaded.map(m => `${BTOverview.chip(m.id)} ${esc(m.id)} ${BTControls.button("load", { model: String(m.id) }, t("ctl.load"))}`).join("  ");
       out += `<div>${esc(t("cards.notLoaded"))}: ${list}</div>`;
     }
     const places = answer && Array.isArray(answer.places) ? answer.places : [];
@@ -208,6 +249,8 @@
       }
     }
     html(rest, out);
+    const ctl = $("#cd-ctl");
+    if (ctl) html(ctl, `<label>${esc(t("ctl.vram"))} <input id="cd-vram" type="number" min="0" step="256" inputmode="numeric" placeholder="${esc(t("ctl.vramStart"))}"></label> ${BTControls.button("vram", {}, t("ctl.set"))} ${BTControls.button("cache", {}, t("ctl.cacheClear"))}`);
   }
 
   return { start, stop, state, unlocked };

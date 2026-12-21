@@ -61,6 +61,7 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
     assert!(text.contains("web/overview.js"));
     assert!(text.contains("web/timeline.js"));
     assert!(text.contains("web/cards.js"));
+    assert!(text.contains("web/controls.js"));
     assert!(text.contains("web/engines.js"));
 
     for (path, ctype, body_file) in [
@@ -69,6 +70,7 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
         ("/web/overview.js", "text/javascript; charset=utf-8", "overview.js"),
         ("/web/timeline.js", "text/javascript; charset=utf-8", "timeline.js"),
         ("/web/cards.js", "text/javascript; charset=utf-8", "cards.js"),
+        ("/web/controls.js", "text/javascript; charset=utf-8", "controls.js"),
         ("/web/engines.js", "text/javascript; charset=utf-8", "engines.js"),
         ("/web/app.css", "text/css; charset=utf-8", "app.css"),
     ] {
