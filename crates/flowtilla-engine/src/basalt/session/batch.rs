@@ -106,9 +106,12 @@ pub struct BatchCore {
     /// Slot lines (`BT`/`BP`/`BDONE`) for `admit_slot` that reached this core after the
     /// `BGEN` went out but before the state that reads the slot (`SlotStream` /
     /// `SlotRelease`). Python's reader puts every slot line in that slot's queue
-    /// (`process_run.py:141-143`), the admission drains it right before the `BGEN`
-    /// (`process_batch.py:321-322`), and the stream later reads the same queue
-    /// (`process_batch.py:421`): a line arriving before `BADM` waits in the queue and
+    /// (`serve/engine/process_run.py::EngineRun.read_output`), the admission drains the
+    /// slot queue right before every `BGEN`
+    /// (`serve/engine/process_batch.py::EngineBatch._generate_batched`), and the stream
+    /// reads the same queue
+    /// (`serve/engine/process_batch.py::EngineBatch._generate_batched`): a line arriving
+    /// before `BADM` waits in the queue and
     /// is read by the stream. This buffer is the Rust queue for that window; it is
     /// cleared at every `BGEN` (the drain) and replayed, in order, on entering the
     /// reading state.
