@@ -32,6 +32,7 @@ mod body;
 mod cards;
 mod chat;
 mod control;
+pub mod drain;
 mod error_map;
 mod gates;
 mod live;
@@ -174,6 +175,15 @@ pub struct ServerConfig {
     /// [`TRACE_S`](flowtilla_engine::bounds::TRACE_S); a test arms a short
     /// one so a hung engine fails fast instead of standing for the real 15 s.
     pub trace_timeout: Duration,
+    /// The drain gate (`drain::DrainState`): start it on shutdown to stop
+    /// admitting new turn requests and wait for the active ones. One per
+    /// server; `main` keeps a clone and part 2 drives it. Default is a
+    /// fresh, admitting state. Held in an `Arc` like `live_requests`
+    /// below: a bare `DrainState` field type would make the module graph
+    /// `routes -> routes::drain -> routes::error_map -> routes::turn ->
+    /// routes::body -> routes` a cycle, and the wrapped type is the one
+    /// shape the graph does not count.
+    pub drain: Arc<drain::DrainState>,
     /// The live-request registry (`POST /v1/answer_now`): the requests
     /// being answered, by id and by session, so a call can set a running
     /// request's [`flowtilla_engine::generate::AnswerNow`] flag. One per
@@ -237,6 +247,7 @@ impl Default for ServerConfig {
             video_max_tokens: std::collections::BTreeMap::default(),
             recorder: None,
             trace_timeout: Duration::from_secs(flowtilla_engine::bounds::TRACE_S),
+            drain: Arc::new(drain::DrainState::default()),
             live_requests: Arc::new(live::LiveRegistry::new()),
         }
     }
@@ -262,6 +273,10 @@ impl ServerConfig {
 #[derive(Clone)]
 pub(crate) struct Shared {
     handle: RouterHandle,
+    /// Carries the drain gate as `cfg.drain` (`ServerConfig::drain`): the
+    /// gated turn routes and `/health` read it through here. Kept on the
+    /// config so the `Shared` literals the start-up routes build from a
+    /// bare handle and config need no drain of their own.
     cfg: Arc<ServerConfig>,
     /// The start-up registry's last published state, taken from the handle
     /// (`RouterHandle::startup`): the name resolution, the shown model and
@@ -272,6 +287,42 @@ pub(crate) struct Shared {
     startup: Option<watch::Receiver<StartupView>>,
 }
 
+/// The drain-gated form of a `post` mount: `gated_post!(handler, kind, drain)`
+/// layers [`drain::gate`] with this mount's kind, one line per gated route.
+macro_rules! gated_post {
+    ($handler:expr, $kind:expr, $drain:expr) => {
+        $handler.layer(axum::middleware::from_fn_with_state(
+            ($drain.clone(), $kind),
+            drain::gate,
+        ))
+    };
+}
+
+/// The start-up live routers, built before `Shared` takes the handle.
+struct LiveBuilt {
+    logs: Option<logs::LogsRoutes>,
+    monitor: Option<monitor::MonitorState>,
+    totals: Option<pricing::PricingRoutes>,
+}
+
+fn build_live(handle: &RouterHandle, cfg: &ServerConfig) -> LiveBuilt {
+    let live = &cfg.live;
+    LiveBuilt {
+        logs: live
+            .logs
+            .clone()
+            .map(|s| logs::LogsRoutes::new(handle.clone(), cfg.clone(), s)),
+        monitor: live
+            .monitor
+            .clone()
+            .map(|hub| monitor::MonitorState::new(handle.clone(), cfg.clone(), hub)),
+        totals: live
+            .totals
+            .clone()
+            .map(|registry| pricing::PricingRoutes::new(handle.clone(), cfg.clone(), registry)),
+    }
+}
+
 /// The app: every route task 6b-1 owns (`docs/plan.md` §6). A GET on a POST
 /// route is answered by [`fallback`], which gives the Python's `POST_ONLY_PATHS`
 /// 405 with `Allow: POST` - both the unmounted paths (through `.fallback`) and
@@ -279,28 +330,11 @@ pub(crate) struct Shared {
 /// unknown paths answer 404 `{"error": {"message": "not found"}}` like the
 /// Python's default.
 pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
-    // Built before `Shared` takes the handle and the config.
-    let live_logs = cfg
-        .live
-        .logs
-        .clone()
-        .map(|s| logs::LogsRoutes::new(handle.clone(), cfg.clone(), s));
-    let live_monitor = cfg
-        .live
-        .monitor
-        .clone()
-        .map(|hub| monitor::MonitorState::new(handle.clone(), cfg.clone(), hub));
-    let live_totals = cfg
-        .live
-        .totals
-        .clone()
-        .map(|registry| pricing::PricingRoutes::new(handle.clone(), cfg.clone(), registry));
-    // RC1b: the recorder is taken before `cfg` moves into `Shared`; `None` (the
-    // default) mounts no recorder layer at all.
-    let recorder = cfg.recorder.clone();
-    // The drain signal the UI state publisher closes on, taken before `cfg`
-    // moves into `Shared` (the same receiver the log streams wait on).
-    let live_drain = cfg.live.drain.clone();
+    let built = build_live(&handle, &cfg);
+    let (live_logs, live_monitor, live_totals) = (built.logs, built.monitor, built.totals);
+    let recorder = cfg.recorder.clone(); // RC1b: `None` mounts no recorder layer.
+    let live_drain = cfg.live.drain.clone(); // UI-state drain signal, taken before `cfg` moves.
+    let drain = (*cfg.drain).clone();
     let startup = handle.startup();
     let shared = Shared {
         handle,
@@ -320,41 +354,64 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/v1/cards", get(cards::cards_get).post(cards::cards_post))
         .route("/sleep", post(control::sleep_route))
         .route("/wake", post(control::wake_route))
-        .route("/load", post(control::load_route))
+        .route(
+            "/load",
+            gated_post!(post(control::load_route), drain::DrainKind::Load, drain),
+        )
         .route("/unload", post(control::unload_route))
         .route("/v1/vram", post(ops::vram_route))
         .route("/v1/trace", post(ops::trace_route))
         .route("/v1/answer_now", post(ops::answer_now_route))
-        .route("/v1/load", post(control::v1_load))
+        .route(
+            "/v1/load",
+            gated_post!(post(control::v1_load), drain::DrainKind::Load, drain),
+        )
         .route("/v1/unload", post(control::v1_unload))
-        .route("/models/load", post(control::v1_load))
+        .route(
+            "/models/load",
+            gated_post!(post(control::v1_load), drain::DrainKind::Load, drain),
+        )
         .route("/models/unload", post(control::v1_unload))
-        .route("/v1/chat/completions", post(chat::chat_completions))
-        .route("/v1/messages", post(messages::messages))
+        .route(
+            "/v1/chat/completions",
+            gated_post!(post(chat::chat_completions), drain::DrainKind::Chat, drain),
+        )
+        .route(
+            "/v1/messages",
+            gated_post!(post(messages::messages), drain::DrainKind::Messages, drain),
+        )
         .route("/v1/messages/count_tokens", post(messages::count_tokens))
-        .route("/v1/v1/messages", post(messages::messages))
+        .route(
+            "/v1/v1/messages",
+            gated_post!(post(messages::messages), drain::DrainKind::Messages, drain),
+        )
         .route("/v1/v1/messages/count_tokens", post(messages::count_tokens))
-        .route("/v1/completions", post(util::completions))
-        .route("/v1/responses", post(responses::responses))
-        .route("/v1/responses/", post(responses::responses))
-        .route("/v1/responses/{*rest}", post(responses::responses_nested))
+        .route(
+            "/v1/completions",
+            gated_post!(post(util::completions), drain::DrainKind::Completions, drain),
+        )
+        .route(
+            "/v1/responses",
+            gated_post!(post(responses::responses), drain::DrainKind::Responses, drain),
+        )
+        .route(
+            "/v1/responses/",
+            gated_post!(post(responses::responses), drain::DrainKind::Responses, drain),
+        )
+        .route(
+            "/v1/responses/{*rest}",
+            gated_post!(post(responses::responses_nested), drain::DrainKind::Responses, drain),
+        )
         .route("/tokenize", post(util::tokenize))
         .route("/detokenize", post(util::detokenize))
         .route("/apply-template", post(util::apply_template))
-        // TM5b: the monitor page and the files it loads. `web::router_with`
-        // carries no app state (its CSP value is the router's own state);
-        // `with_state(())` types it as the app's `Router<Shared>` so the merge
-        // lands before the edge layer, which then fronts these routes, as
-        // Python's `parse_request` fronts the page and the file branches
-        // (`serve/handler.py::Handler._html`). The HTML pages' CSP comes from the
-        // configured trusted origins, as `serve/security.py::frame_ancestors`
-        // takes `shared.trusted_origins`.
+        // TM5b: the web router, merged before the edge layer (Python's
+        // `parse_request` fronts the page); CSP from `trusted_origins`.
         .merge(web::router_with(&shared.cfg.trusted_origins).with_state(()));
+
     let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone(), live_drain);
     let mut app = app.merge(ui_state::router(ui_state_routes).with_state(()));
-    // TM10b-2b-1: merged before the fallback and under the edge layer, as the
-    // web router is, so Python's `parse_request` still fronts them
-    // (handler.py 497-549, 623-744). No path overlaps a mounted one.
+    // TM10b-2b-1: merged before the fallback and under the edge layer.
     if let Some(state) = live_logs {
         app = app.merge(logs::router(state).with_state(()));
     }
@@ -369,13 +426,8 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .method_not_allowed_fallback(fallback)
         .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
         .with_state(shared);
-    // RC1b: the recorder wraps the whole app from outside every method router,
-    // so it sees every request - the generation, control and status routes, the
-    // web UI, and the 404/405/5xx and gate refusals - and every header the
-    // answer carries on the wire, including the `Allow` axum appends to a
-    // preflight or 405 after the route's own layers. With no recorder (the
-    // default) this is the app exactly as before: no wrapper, no body copy, no
-    // overhead.
+    // RC1b: the recorder wraps the whole app when configured; `None` is the
+    // app exactly as before.
     match recorder {
         Some(recorder) => {
             let wrapped =
