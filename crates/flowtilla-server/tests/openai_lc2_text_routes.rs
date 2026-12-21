@@ -349,13 +349,6 @@ async fn apply_template_checks_the_response_format() {
             continue;
         }
         let name = row["name"].as_str().unwrap_or("<unnamed>");
-        // `apply_template_bad_effort_alone` is refused by the Mistral 5
-        // template itself (`render_spans`: `medium` is not in its `EFFORTS`),
-        // not by request translation; `FakeText` is no Mistral 5 template, so
-        // it renders the effort instead of refusing it.
-        if name == "apply_template_bad_effort_alone" {
-            continue;
-        }
         let (status, answer) = server.post("/apply-template", row["request"].clone()).await;
         assert_eq!(status, 400, "{name}: {answer}");
         assert_eq!(answer["error"]["type"], "invalid_request_error", "{name}: {answer}");

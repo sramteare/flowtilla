@@ -319,11 +319,12 @@ impl Default for ChatDefaults {
 // The translation (task LC1 step 2): the OpenAI chat body as a GenRequest.
 
 /// The `OpenAI` chat body as the engine's [`GenRequest`], every field P0a
-/// froze, in the order Python's `_openai` checks them (`serve/handler.py`
-/// 1036-1058): the messages, the tool choice, the response format and its
-/// grammar gate, the sampling, `n`, `stream_options`, `return_progress`, the
-/// cap, the grammar, the reasoning budget, the stop strings, the logprobs and
-/// the logit bias.
+/// froze, in the order Python's `serve/handler_chat.py::ChatRoutes._openai`
+/// checks them: `serve/frontend.py::openai_to_messages` gives the messages,
+/// the tools and the reasoning ask, then `forced_call` (the tool choice), the
+/// response format and its grammar gate, the sampling, `n`,
+/// `stream_options`, `return_progress`, the cap, the grammar, the stop
+/// strings, the logprobs and the logit bias.
 ///
 /// `session` is the affinity key the route already computed (the session id,
 /// [`flowtilla_api::affinity::session_key`]'s `Some`); `defaults` are the
@@ -343,28 +344,15 @@ pub fn chat_request(
     defaults: &ChatDefaults,
     gbnf_grammar: bool,
 ) -> Result<GenRequest, String> {
-    // serve/handler.py 1037: openai_to_messages - the messages and the tools.
+    // `serve/frontend.py::openai_to_messages` - the messages and the tools.
     let messages = messages_to_chat(fields)?;
-    // M2 (serve/frontend.py 743): Python reads `chat_template_kwargs` inside
-    // `openai_to_messages`, so `preserve_reasoning`'s refusal answers here -
-    // before the handler's tool_choice, format, sampling, `n`, cap and grammar
-    // checks (handler.py 1090-1101) - not in `reasoning_of` after them. The
-    // value still flows into `ReasoningSpec.preserve` through `reasoning_of`.
-    // Follow-up (pre-existing): the effort and budget checks stay in
-    // `reasoning_of`; Python reads them inside `openai_to_messages` too
-    // (frontend.py 719-735), so moving them is a separate step.
-    if let Some(Value::Object(template_kw)) = fields.get("chat_template_kwargs") {
-        match template_kw.get("preserve_reasoning") {
-            None | Some(Value::Null | Value::Bool(_)) => {}
-            Some(value) => {
-                return Err(format!(
-                    "preserve_reasoning: expected true or false, not {}",
-                    py_repr(value)
-                ));
-            }
-        }
-    }
     let tools = tools_of(fields)?;
+    // `openai_to_messages` reads the reasoning ask too (`chat_template_kwargs`,
+    // `reasoning_budget`, `reasoning_effort` / `reasoning.effort` and the
+    // template's `reasoning_effort`), so `reasoning_of` answers here - before
+    // `forced_call` and `check_format`, as `ChatRoutes::_openai` runs
+    // `openai_to_messages` first.
+    let reasoning = reasoning_of(fields, defaults)?;
     // 1038: forced_call(tool_choice, tools, ...) - a bad choice is a 400.
     let tool_choice = tool_choice_of(fields, &tools)?;
     // serve/frontend.py 1005-1006: forced_call returns (None, None) for "none",
@@ -395,8 +383,6 @@ pub fn chat_request(
     // 1047: _explicit_grammar - the request's own grammar, or what its tools
     // and response format ask for.
     let grammar = chat_grammar_of(fields, &tools, &tool_choice, &response_format, defaults, gbnf_grammar)?;
-    // 1048: reasoning_budget - a bad value is a 400.
-    let reasoning = reasoning_of(fields, defaults)?;
     // 1049: stop_strings - likewise a bad stop.
     let stop = stop_of(fields)?;
     // 1052: checked_logprobs.
@@ -561,30 +547,38 @@ pub fn completions_request(
 /// response format - with no generation, no cap and no sampling.
 ///
 /// Python: `serve/handler_raw.py::RawRoutes._apply_template`:
-/// `openai_to_messages(req)` gives the messages ([`messages_to_chat`]) and
-/// the tools ([`tools_of`]); `forced_call(req.get("tool_choice"), tools, ...)`
+/// `serve/frontend.py::openai_to_messages` gives the messages
+/// ([`messages_to_chat`]), the tools ([`tools_of`]) and the reasoning ask
+/// ([`reasoning_of`]); then `forced_call(req.get("tool_choice"), tools, ...)`
 /// is [`tool_choice_of`], and - exactly as [`chat_request`] reads it - a
 /// `ToolChoice::None` choice offers no tools to the template; then
 /// `check_format(req.get("response_format"))` is [`check_format`] and
-/// `dialect.format_kwargs(...)` is [`render_format`]'s chat-shaped format;
-/// `svc.thinking_kwargs(kw)` is [`reasoning_of`] on the server's
-/// [`ChatDefaults`].
+/// `dialect.format_kwargs(...)` is [`render_format`]'s chat-shaped format.
+/// The reasoning ask is read inside `openai_to_messages`, before
+/// `forced_call` and `check_format`, not through a later `thinking_kwargs`
+/// call.
+/// [`ChatDefaults`] is the server's defaults [`reasoning_of`] sits on.
 ///
 /// # Errors
 ///
 /// The Python's own `ValueError` text for every refusal, which is the message
 /// of the 400 `invalid_request_error` the route answers with: the messages of
-/// [`messages_to_chat`], the tools of [`tools_of`] and the choice of
-/// [`tool_choice_of`], then the format of [`check_format`], then the reasoning
-/// words of [`reasoning_of`], in that order.
+/// [`messages_to_chat`], the tools of [`tools_of`], then the reasoning words
+/// of [`reasoning_of`], then the choice of [`tool_choice_of`], then the
+/// format of [`check_format`], in that order.
 pub fn template_request(
     fields: &Map<String, Value>,
     defaults: &ChatDefaults,
 ) -> Result<(Vec<ChatMessage>, Vec<ToolSpec>, ReasoningSpec, Option<Value>), String> {
-    // `RawRoutes._apply_template`: openai_to_messages(req) - the messages and
+    // `RawRoutes._apply_template`: `openai_to_messages` - the messages and
     // the tools.
     let messages = messages_to_chat(fields)?;
     let tools = tools_of(fields)?;
+    // `openai_to_messages` reads the reasoning ask too (`chat_template_kwargs`,
+    // `reasoning_budget`, `reasoning_effort` / `reasoning.effort` and the
+    // template's `reasoning_effort`), so `reasoning_of` answers here - before
+    // `forced_call` and `check_format`.
+    let reasoning = reasoning_of(fields, defaults)?;
     // `forced_call(req.get("tool_choice"), tools, ...)` - a bad choice is a
     // 400, and forced_call returns (None, None) for "none", so a none choice
     // offers no tools to the template either.
@@ -593,10 +587,8 @@ pub fn template_request(
     } else {
         tools
     };
-    // `check_format(req.get("response_format"))` - before `thinking_kwargs`.
+    // `check_format(req.get("response_format"))`.
     let format = check_format(fields.get("response_format"))?;
-    // `thinking_kwargs(kw)` - the reasoning ask the template renders with.
-    let reasoning = reasoning_of(fields, defaults)?;
     Ok((messages, tools, reasoning, render_format(&format)))
 }
 

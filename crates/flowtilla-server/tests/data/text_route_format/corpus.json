@@ -288,7 +288,7 @@
   },
   {
    "route": "apply-template",
-   "name": "apply_template_order_format_before_effort",
+   "name": "apply_template_order_effort_before_format",
    "request": {
     "messages": [
      {
@@ -296,16 +296,14 @@
       "content": "Give me JSON."
      }
     ],
-    "response_format": {
-     "type": "bogus"
-    },
-    "reasoning_effort": "medium"
+    "response_format": "x",
+    "reasoning_effort": "bogus"
    },
-   "error": "response_format.type must be text, json_object or json_schema"
+   "error": "unknown reasoning effort 'bogus': use none, low, medium, high or max"
   },
   {
    "route": "apply-template",
-   "name": "apply_template_bad_effort_alone",
+   "name": "apply_template_order_effort_before_tool_choice",
    "request": {
     "messages": [
      {
@@ -313,9 +311,25 @@
       "content": "Give me JSON."
      }
     ],
-    "reasoning_effort": "medium"
+    "tool_choice": "required",
+    "reasoning_effort": "bogus"
    },
-   "error": "reasoning_effort 'medium': use one of low, high, max"
+   "error": "unknown reasoning effort 'bogus': use none, low, medium, high or max"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_order_template_kwargs_before_format",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "chat_template_kwargs": 5,
+    "response_format": "x"
+   },
+   "error": "chat_template_kwargs must be an object"
   },
   {
    "route": "count_tokens",

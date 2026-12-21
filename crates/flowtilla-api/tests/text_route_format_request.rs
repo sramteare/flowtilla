@@ -1,6 +1,6 @@
 //! `response_format` on the two text routes: `template_request` checks the
-//! request's format with `check_format` (after the tool choice, before the
-//! reasoning ask) and `count_tokens_request` with `anthropic_format` (after
+//! reasoning ask first, then the tool choice, then the request's format with
+//! `check_format`, and `count_tokens_request` with `anthropic_format` (after
 //! `stop_sequences`), each returning `render_format`'s chat-shaped value.
 //!
 //! Python: `serve/handler_raw.py::RawRoutes._apply_template` and
@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use flowtilla_api::anthropic::request::count_tokens_request;
-use flowtilla_api::openai::request::{template_request, ChatDefaults};
+use flowtilla_api::openai::request::{chat_request, template_request, ChatDefaults};
 use serde_json::{json, Map, Value};
 
 const CORPUS: &str = concat!(
@@ -55,13 +55,6 @@ fn every_refusal_row_answers_python_exact_text() {
     assert!(!rows.is_empty(), "the corpus holds refusals");
     for row in rows {
         let name = row["name"].as_str().unwrap_or("<unnamed>");
-        // `apply_template_bad_effort_alone` is refused by the Mistral 5
-        // template itself (`render_spans`: `medium` is not in its `EFFORTS`),
-        // not by request translation: `template_request` accepts `medium` as
-        // a generic effort level and hands it to the model's render.
-        if name == "apply_template_bad_effort_alone" {
-            continue;
-        }
         let route = row["route"].as_str().unwrap_or("");
         let fields = obj(row["request"].clone());
         let refused = match route {
@@ -120,5 +113,30 @@ fn no_format_is_none_on_both_routes() {
             }
             other => panic!("{name}: unknown route {other:?}"),
         }
+    }
+}
+
+#[test]
+fn chat_request_checks_reasoning_before_tool_choice_and_format() {
+    // The chat route's `chat_request` runs `openai_to_messages` first, so
+    // the reasoning refusals recorded for the apply-template rows answer
+    // before the tool choice and the response format there too.
+    let corpus = corpus();
+    let rows = corpus["refusals"].as_array().expect("refusals is a list");
+    for name in [
+        "apply_template_order_effort_before_format",
+        "apply_template_order_effort_before_tool_choice",
+        "apply_template_order_template_kwargs_before_format",
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the corpus holds {name}"));
+        let fields = obj(row["request"].clone());
+        assert_eq!(
+            chat_request(&fields, None, &ChatDefaults::default(), false).err(),
+            Some(row["error"].as_str().unwrap_or("<no error>").to_string()),
+            "{name}: the reasoning refusal, in openai_to_messages' order"
+        );
     }
 }
