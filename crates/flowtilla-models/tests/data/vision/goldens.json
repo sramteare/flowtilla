@@ -1,6 +1,6 @@
 {
  "generated_by": "gen_vision_goldens.py",
- "pillow": "13.0.0",
+ "pillow": "12.3.0",
  "cases": [
   {
    "name": "tiff_rgb",
@@ -2116,6 +2116,168 @@
     ]
    ],
    "tolerance": 0
+  },
+  {
+   "name": "pfm_grey_le",
+   "input_hex": "50660a3320320a2d312e300a000096430000a0c00000003f000000000000004300007f43",
+   "out_w": 3,
+   "out_h": 2,
+   "pixels": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     128,
+     128,
+     128
+    ],
+    [
+     255,
+     255,
+     255
+    ],
+    [
+     255,
+     255,
+     255
+    ],
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     0
+    ]
+   ],
+   "tolerance": 0
+  },
+  {
+   "name": "pfm_grey_be",
+   "input_hex": "50660a3220320a312e300a437e8000bf8000004128000041a73333",
+   "out_w": 2,
+   "out_h": 2,
+   "pixels": [
+    [
+     10,
+     10,
+     10
+    ],
+    [
+     20,
+     20,
+     20
+    ],
+    [
+     254,
+     254,
+     254
+    ],
+    [
+     0,
+     0,
+     0
+    ]
+   ],
+   "tolerance": 0
+  },
+  {
+   "name": "pfm_comment_header",
+   "input_hex": "50660a2320636f6d6d656e740a3120310a2d312e300a00000043",
+   "out_w": 1,
+   "out_h": 1,
+   "pixels": [
+    [
+     128,
+     128,
+     128
+    ]
+   ],
+   "tolerance": 0
+  },
+  {
+   "name": "pfm_rgb_le",
+   "input_hex": "50460a3220320a2d312e300a0000003f00007f4300007f4300000000000000000000000000007f43000000430000000000009643000020c100004841",
+   "error": "the image could not be read: not a format this server decodes"
+  },
+  {
+   "name": "pfm_rgb_be",
+   "input_hex": "50460a3220320a312e300a3f000000437f0000437f0000000000000000000000000000437f0000430000000000000043960000c120000041480000",
+   "error": "the image could not be read: not a format this server decodes"
+  },
+  {
+   "name": "pfm_error_eof_header",
+   "input_hex": "50660a31",
+   "error": "Reached EOF while reading header"
+  },
+  {
+   "name": "pfm_error_scale_zero",
+   "input_hex": "50660a3120310a300a",
+   "error": "scale must be finite and non-zero"
+  },
+  {
+   "name": "pfm_error_bad_int",
+   "input_hex": "50660a7820310a2d310a",
+   "error": "invalid literal for int() with base 10: b'x'"
+  },
+  {
+   "name": "pfm_error_bad_float",
+   "input_hex": "50660a3120310a6162630a",
+   "error": "could not convert string to float: b'abc'"
+  },
+  {
+   "name": "pfm_error_truncated_partial_row",
+   "input_hex": "50660a3320330a2d310a000000000000000000000000000000000000000000000000000000000000",
+   "error": "the image could not be read (image file is truncated (6 bytes not processed))"
+  },
+  {
+   "name": "pfm_error_scale_before_zero_size",
+   "input_hex": "50660a3020310a6162630a",
+   "error": "could not convert string to float: b'abc'"
+  },
+  {
+   "name": "pfm_error_scale_before_negative_size",
+   "input_hex": "50660a2d3120310a6e616e0a",
+   "error": "scale must be finite and non-zero"
+  },
+  {
+   "name": "pfm_error_zero_size_valid_scale",
+   "input_hex": "50660a3020310a2d310a",
+   "error": "the image could not be read: not a format this server decodes"
+  },
+  {
+   "name": "pfm_error_comment_then_bad_int",
+   "input_hex": "50660a2320636f6d6d656e740a7820310a2d310a",
+   "error": "invalid literal for int() with base 10: b'x'"
+  },
+  {
+   "name": "pfm_error_token_too_long",
+   "input_hex": "50660a313233343536373839303120310a2d310a00000000",
+   "error": "b'Token too long in file header: 12345678901'"
+  },
+  {
+   "name": "pfm_error_empty_token_eof",
+   "input_hex": "50660a3120310a",
+   "error": "Reached EOF while reading header"
+  },
+  {
+   "name": "pfm_error_one_row_short",
+   "input_hex": "50660a3320330a2d310a000000000000000000000000000000000000000000000000",
+   "error": "the image could not be read (image file is truncated (0 bytes not processed))"
+  },
+  {
+   "name": "pfm_error_shorter_than_one_row",
+   "input_hex": "50660a3320330a2d310a0000000000",
+   "error": "the image could not be read (image file is truncated (5 bytes not processed))"
+  },
+  {
+   "name": "pam_p7",
+   "input_hex": "50370a574944544820310a48454947485420310a444550544820330a4d415856414c203235350a5455504c54595045205247420a454e444844520a0a141e",
+   "error": "the image could not be read: not a format this server decodes"
   },
   {
    "name": "tga",
