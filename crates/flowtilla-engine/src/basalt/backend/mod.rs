@@ -3,6 +3,7 @@
 //! Owned by LA4. Kept as a directory so further backend pieces (process
 //! supervision, stdin writer) can join without touching sibling modules.
 
+mod cache_clear;
 pub mod conv;
 mod conv_read;
 mod drop;

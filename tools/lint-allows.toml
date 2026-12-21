@@ -112,6 +112,11 @@ lints = ["clippy::too_many_arguments", "clippy::too_many_lines"]
 reason = "after_ready takes the post-READY set-up's eight distinct inputs; start_engine is the one claim-through-handshake body"
 
 [[allow]]
+path = "crates/flowtilla-engine/src/basalt/backend/life.rs"
+lints = ["clippy::disallowed_types"]
+reason = "Python's cache_lock is backend-wide state shared by concurrent CACHE CLEAR calls and deliberately survives session restarts; the tokio mutex is held only for one cache command wait, not used as router state"
+
+[[allow]]
 path = "crates/flowtilla-engine/src/basalt/backend/wire_tap.rs"
 lints = [
   "clippy::disallowed_types",
