@@ -5,6 +5,8 @@
 //! L49-56); the replica table says which states carry a live op and what each
 //! carries, so the invariants and the feature modules read one source.
 
+use std::collections::BTreeSet;
+
 use crate::core::state::Core;
 use crate::core::types::{
     Effect, Generation, HoldState, ModelId, OpId, OpKind, PlacementId, ReplicaId, ReplicaState, TurnState,
@@ -192,6 +194,25 @@ pub fn replica_pid(state: &ReplicaState) -> Option<u32> {
         | ReplicaState::Parking { .. }
         | ReplicaState::Sleeping { .. } => None,
     }
+}
+
+/// The pids of one model's engines, as `choice::own_pids` reads them but for one
+/// model: the process trees in `Core::pids` for its replicas, plus the pid
+/// each replica's state carries now.
+pub(crate) fn model_pids(core: &Core, model: ModelId) -> BTreeSet<u32> {
+    let mut pids = BTreeSet::new();
+    let Some(entry) = core.models.get(&model) else {
+        return pids;
+    };
+    for replica in &entry.replicas {
+        if let Some(tree) = core.pids.get(replica) {
+            pids.extend(tree.iter().copied());
+        }
+        if let Some(replica) = core.replicas.get(replica) {
+            pids.extend(replica_pid(&replica.state));
+        }
+    }
+    pids
 }
 
 /// The generation a replica's state is at.

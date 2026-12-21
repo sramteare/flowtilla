@@ -814,6 +814,20 @@ impl fmt::Display for Outcome {
 
 impl std::error::Error for Outcome {}
 
+/// One resident's VRAM on one card (work item W2, docs/web-ui-design.md §2.2):
+/// carried by [`CardRow::usage`] while card-share is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardUsage {
+    /// The resident's name.
+    pub model: String,
+    /// Its VRAM budget per card in MiB (`vram-budget-mib`); `None` when it has none.
+    pub budget_mib: Option<u64>,
+    /// What its engine processes hold on this card in MiB, from the last
+    /// machine reading; `None` where the card's process list is unknown or a
+    /// matching row is unpriced (never read as zero).
+    pub used_mib: Option<u64>,
+}
+
 /// One card row of `GET /v1/cards` (R2.9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardRow {
@@ -830,6 +844,9 @@ pub struct CardRow {
     /// The names of the models over their VRAM budget on it, sorted
     /// (docs/card-share-design.md); empty while card-share is off.
     pub over_budget: Vec<String>,
+    /// Each resident on the card with its budget and measured VRAM, in the
+    /// order of `residents` (W2); empty while card-share is off.
+    pub usage: Vec<CardUsage>,
 }
 
 /// A granted request's start as the route stamped it (TG1b-2): carried by
