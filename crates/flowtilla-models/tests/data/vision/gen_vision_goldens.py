@@ -77,6 +77,42 @@ def tiff(mode: str, size, pixels) -> bytes:
     return data
 
 
+def vision_refusal(data: bytes) -> str:
+    """The `ValueError` text `serve/engine/vision.py::Vision._converted`
+    gives for `data`, from the reference checkout in `$BASALT_REF`."""
+    import os
+    import sys
+
+    ref = os.environ.get("BASALT_REF")
+    if not ref:
+        raise RuntimeError("BASALT_REF is not set: it must name the Basalt checkout")
+    if ref not in sys.path:
+        sys.path.insert(0, ref)
+    from serve.engine.vision import Vision
+
+    try:
+        Vision._converted(data)
+    except ValueError as error:
+        return str(error)
+    raise AssertionError("Vision._converted accepted data it should refuse")
+
+
+def pfm(magic: str, width: int, rows: list[list[float]], little_endian: bool) -> bytes:
+    """A PFM of `rows` in logical top-to-bottom order, stored bottom-to-top
+    as the format requires. The scale's sign picks the byte order: negative
+    little-endian, positive big-endian. `Pf` (grey) is the magic Pillow's
+    PPM plugin decodes; `PF` is built only for the refusal cases, which
+    Pillow refuses."""
+    import struct
+
+    scale = -1.0 if little_endian else 1.0
+    out = f"{magic}\n{width} {len(rows)}\n{scale}\n".encode()
+    fmt = "<f" if little_endian else ">f"
+    for row in reversed(rows):
+        out += b"".join(struct.pack(fmt, value) for value in row)
+    return out
+
+
 def quadrants(width: int = 24, height: int = 16) -> Image.Image:
     """Four flat-color quadrants, non-square so the orientations that swap
     dimensions (5-8) show it: every Orientation transform moves the quadrants
@@ -214,6 +250,32 @@ def main() -> None:
     w, h, pixels = converted_pixels(data)
     cases.append({"name": "ppm_p6", "input_hex": hexify(data), "out_w": w, "out_h": h,
                   "pixels": pixels, "tolerance": 0})
+    # PFM (`Pf`, Pillow's PPM plugin's float format): the `F` mode image
+    # converted to RGB - fractions truncate, negatives and out-of-range
+    # values clamp. Little- and big-endian (the scale's sign).
+    data = pfm("Pf", 3, [[0.0, 128.0, 255.0], [300.0, -5.0, 0.5]], True)
+    w, h, pixels = converted_pixels(data)
+    cases.append({"name": "pfm_grey_le", "input_hex": hexify(data), "out_w": w, "out_h": h,
+                  "pixels": pixels, "tolerance": 0})
+    data = pfm("Pf", 2, [[10.5, 20.9], [254.5, -1.0]], False)
+    w, h, pixels = converted_pixels(data)
+    cases.append({"name": "pfm_grey_be", "input_hex": hexify(data), "out_w": w, "out_h": h,
+                  "pixels": pixels, "tolerance": 0})
+    # `PF` (RGB): Pillow's PPM plugin has no `PF` entry (only `Pf`), so
+    # `Vision._converted` refuses a valid `PF` file. Record its refusal,
+    # not pixels.
+    for name, little_endian in (("pfm_rgb_le", True), ("pfm_rgb_be", False)):
+        rows = [[255.0, 128.0, 0.0, 300.0, -10.0, 12.5], [0.5, 255.0, 255.0, 0.0, 0.0, 0.0]]
+        data = pfm("PF", 2, rows, little_endian)
+        cases.append({"name": name, "input_hex": hexify(data), "error": vision_refusal(data)})
+    # PAM (`P7`): no Pillow plugin decodes it, so `Vision._converted`
+    # refuses it with the unidentified-format text.
+    cases.append({
+        "name": "pam_p7",
+        "input_hex": hexify(b"P7\nWIDTH 1\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n"
+                            + bytes([10, 20, 30])),
+        "error": "the image could not be read: not a format this server decodes",
+    })
     # TGA: the tga codec, opaque and with alpha (the composite path).
     im = Image.new("RGB", (3, 2))
     im.putdata([(9, 8, 7), (250, 251, 252), (13, 14, 15), (200, 100, 50), (0, 0, 0), (64, 128, 192)])

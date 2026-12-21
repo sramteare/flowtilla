@@ -1,6 +1,6 @@
 {
  "generated_by": "gen_vision_goldens.py",
- "pillow": "13.0.0",
+ "pillow": "12.3.0",
  "cases": [
   {
    "name": "tiff_rgb",
@@ -2116,6 +2116,89 @@
     ]
    ],
    "tolerance": 0
+  },
+  {
+   "name": "pfm_grey_le",
+   "input_hex": "50660a3320320a2d312e300a000096430000a0c00000003f000000000000004300007f43",
+   "out_w": 3,
+   "out_h": 2,
+   "pixels": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     128,
+     128,
+     128
+    ],
+    [
+     255,
+     255,
+     255
+    ],
+    [
+     255,
+     255,
+     255
+    ],
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     0
+    ]
+   ],
+   "tolerance": 0
+  },
+  {
+   "name": "pfm_grey_be",
+   "input_hex": "50660a3220320a312e300a437e8000bf8000004128000041a73333",
+   "out_w": 2,
+   "out_h": 2,
+   "pixels": [
+    [
+     10,
+     10,
+     10
+    ],
+    [
+     20,
+     20,
+     20
+    ],
+    [
+     254,
+     254,
+     254
+    ],
+    [
+     0,
+     0,
+     0
+    ]
+   ],
+   "tolerance": 0
+  },
+  {
+   "name": "pfm_rgb_le",
+   "input_hex": "50460a3220320a2d312e300a0000003f00007f4300007f4300000000000000000000000000007f43000000430000000000009643000020c100004841",
+   "error": "the image could not be read: not a format this server decodes"
+  },
+  {
+   "name": "pfm_rgb_be",
+   "input_hex": "50460a3220320a312e300a3f000000437f0000437f0000000000000000000000000000437f0000430000000000000043960000c120000041480000",
+   "error": "the image could not be read: not a format this server decodes"
+  },
+  {
+   "name": "pam_p7",
+   "input_hex": "50370a574944544820310a48454947485420310a444550544820330a4d415856414c203235350a5455504c54595045205247420a454e444844520a0a141e",
+   "error": "the image could not be read: not a format this server decodes"
   },
   {
    "name": "tga",
