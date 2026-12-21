@@ -92,6 +92,44 @@ pub struct Facts {
 
 pub use flowtilla_engine::backend::LiveFacts;
 
+/// One model's consolidated per-model facts: the fields the routes read per
+/// model, held together instead of as separate maps.
+#[derive(Clone, Debug, Default)]
+pub struct ModelFacts {
+    /// Per-model replica (`MV1b` slice 7): which replica a model stands on, so
+    /// the status routes - which hold no request's grant - can read the model's
+    /// engine `VIDEO ` line for [`EngineFacts::video_on`] (Python's
+    /// `svc.video_on()` reads `self.vision.video_state()`,
+    /// `serve/service.py` 1443-1445). The start-up wiring fills it per booked
+    /// model; `None` until filled.
+    pub replica: Option<flowtilla_router::api::ReplicaId>,
+
+    /// Per-model image input: each Basalt model's `vision is not None`
+    /// (the `vision` the production builder fills per model, see
+    /// [`EngineFacts::vision`]), `None` until filled.
+    pub vision: Option<bool>,
+
+    /// Per-model chat-template capabilities from each served model's
+    /// `RenderModel` caps (lane E's DeepSeek hook): the `/props`
+    /// `chat_template_caps` the static facts answer for a model until
+    /// ENGINE-FACTS P3 gives the rest of `Facts` real sources. Empty for a
+    /// model whose caps are the empty map or that has no render.
+    pub render_caps: serde_json::Map<String, serde_json::Value>,
+
+    /// Per-model "reads video" (`MV1b` slice 1): each Basalt model's dialect
+    /// `video_pad` non-empty - Python's `self.dialect.video_pad` the route's
+    /// media check reads (`serve/service.py` 1451-1452: `if not
+    /// self.dialect.video_pad` refuses "this model reads no video"). `None`
+    /// for a model with no dialect record (the generic adapter: its video
+    /// reading stays "not wired", `None`, and the check skips, as the vision
+    /// fact does).
+    pub reads_video: Option<bool>,
+
+    /// Whether the model's `--fit-max-tokens` is on (Python's per-model
+    /// `fit_max_tokens`, basalt @ 0db0a4faa `serve/server.py` 501).
+    pub fit_max_tokens: bool,
+}
+
 /// How the routes get a model's engine facts and a replica's live facts
 /// (ENGINE-FACTS, integrator decision (b)): [`EngineFacts::of_model`] is the
 /// static part `/props` and `/v1/status` read - `None` is "no facts", the answer
@@ -99,9 +137,10 @@ pub use flowtilla_engine::backend::LiveFacts;
 /// builder fills it per booked model with [`EngineFacts::with_static`]
 /// (ENGINE-FACTS P3); [`EngineFacts::live`] is one replica's [`LiveFacts`], a
 /// borrow of the watch its backend publishes on, keyed per replica so a pool's
-/// replicas each keep their own; [`EngineFacts::fit_max_tokens`] is the
-/// model's configured `--fit-max-tokens`; [`EngineFacts::vision`] is the
-/// model's image-input flag, a per-model map the production builder fills.
+/// replicas each keep their own; the per-model facts in [`ModelFacts`] - the
+/// model's configured `--fit-max-tokens` ([`EngineFacts::fit_max_tokens`])
+/// and image-input flag ([`EngineFacts::vision`]) among them - are held in
+/// one `models` map the production builder fills.
 /// Cheap to clone: every part is shared.
 #[derive(Clone)]
 pub struct EngineFacts {
@@ -111,31 +150,8 @@ pub struct EngineFacts {
     live: std::sync::Arc<
         std::collections::BTreeMap<flowtilla_router::api::ReplicaId, tokio::sync::watch::Receiver<LiveFacts>>,
     >,
-    /// The models whose `--fit-max-tokens` is on.
-    fit_max_tokens: std::sync::Arc<std::collections::BTreeSet<flowtilla_router::api::ModelId>>,
-    /// Per-model image input: each Basalt model's `vision is not None`
-    /// (the `vision` the production builder fills per model, see
-    /// [`EngineFacts::vision`]), empty until filled.
-    vision: std::sync::Arc<std::collections::BTreeMap<flowtilla_router::api::ModelId, bool>>,
-
-    /// Per-model chat-template capabilities from each served model's
-    /// `RenderModel` caps (lane E's DeepSeek hook): the `/props`
-    /// `chat_template_caps` the static facts answer for a model until
-    /// ENGINE-FACTS P3 gives the rest of `Facts` real sources. Empty for a
-    /// model whose caps are the empty map or that has no render.
-    render_caps: std::sync::Arc<
-        std::collections::BTreeMap<flowtilla_router::api::ModelId, serde_json::Map<String, serde_json::Value>>,
-    >,
-
-    /// Per-model "reads video" (`MV1b` slice 1): each Basalt model's dialect
-    /// `video_pad` non-empty - Python's `self.dialect.video_pad` the route's
-    /// media check reads (`serve/service.py` 1451-1452: `if not
-    /// self.dialect.video_pad` refuses "this model reads no video"). Empty for
-    /// a model with no dialect record (the generic adapter: its video reading
-    /// stays "not wired", `None`, and the check skips, as the vision fact
-    /// does).
-    reads_video: std::sync::Arc<std::collections::BTreeMap<flowtilla_router::api::ModelId, bool>>,
-
+    /// The consolidated per-model facts, keyed by model.
+    models: std::sync::Arc<std::collections::BTreeMap<flowtilla_router::api::ModelId, ModelFacts>>,
     /// Per-replica engine `VIDEO ` line watches (`MV1b` slice 1): the engine's
     /// video encoder state - Python's `vision.video_state()` the media check
     /// reads (`serve/service.py` 1466-1470 `_video_state_check`, 1443
@@ -146,15 +162,6 @@ pub struct EngineFacts {
     video: std::sync::Arc<
         std::collections::BTreeMap<flowtilla_router::api::ReplicaId, tokio::sync::watch::Receiver<Option<String>>>,
     >,
-
-    /// Per-model replica (`MV1b` slice 7): which replica a model stands on, so
-    /// the status routes - which hold no request's grant - can read the model's
-    /// engine `VIDEO ` line for [`EngineFacts::video_on`] (Python's
-    /// `svc.video_on()` reads `self.vision.video_state()`,
-    /// `serve/service.py` 1443-1445). The start-up wiring fills it per booked
-    /// model; empty until filled.
-    replica_of:
-        std::sync::Arc<std::collections::BTreeMap<flowtilla_router::api::ModelId, flowtilla_router::api::ReplicaId>>,
 }
 
 impl EngineFacts {
@@ -171,12 +178,8 @@ impl EngineFacts {
         Self {
             of_model: std::sync::Arc::new(of_model),
             live: std::sync::Arc::new(std::collections::BTreeMap::new()),
-            fit_max_tokens: std::sync::Arc::new(std::collections::BTreeSet::new()),
-            vision: std::sync::Arc::new(std::collections::BTreeMap::new()),
-            render_caps: std::sync::Arc::new(std::collections::BTreeMap::new()),
-            reads_video: std::sync::Arc::new(std::collections::BTreeMap::new()),
+            models: std::sync::Arc::new(std::collections::BTreeMap::new()),
             video: std::sync::Arc::new(std::collections::BTreeMap::new()),
-            replica_of: std::sync::Arc::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -203,15 +206,23 @@ impl EngineFacts {
         live: std::collections::BTreeMap<flowtilla_router::api::ReplicaId, tokio::sync::watch::Receiver<LiveFacts>>,
         fit_max_tokens: std::collections::BTreeSet<flowtilla_router::api::ModelId>,
     ) -> Self {
+        let models = fit_max_tokens
+            .into_iter()
+            .map(|model| {
+                (
+                    model,
+                    ModelFacts {
+                        fit_max_tokens: true,
+                        ..ModelFacts::default()
+                    },
+                )
+            })
+            .collect();
         Self {
             of_model: std::sync::Arc::new(|_model| None),
             live: std::sync::Arc::new(live),
-            fit_max_tokens: std::sync::Arc::new(fit_max_tokens),
-            vision: std::sync::Arc::new(std::collections::BTreeMap::new()),
-            render_caps: std::sync::Arc::new(std::collections::BTreeMap::new()),
-            reads_video: std::sync::Arc::new(std::collections::BTreeMap::new()),
+            models: std::sync::Arc::new(models),
             video: std::sync::Arc::new(std::collections::BTreeMap::new()),
-            replica_of: std::sync::Arc::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -223,7 +234,13 @@ impl EngineFacts {
     #[must_use]
     pub fn of_model(&self, model: flowtilla_router::api::ModelId) -> Option<Facts> {
         let mut facts = (self.of_model)(model)?;
-        if let Some(caps) = self.render_caps.get(&model).filter(|caps| !caps.is_empty()).cloned() {
+        if let Some(caps) = self
+            .models
+            .get(&model)
+            .map(|model_facts| &model_facts.render_caps)
+            .filter(|caps| !caps.is_empty())
+            .cloned()
+        {
             facts.dialect_caps = caps;
         }
         Some(facts)
@@ -238,7 +255,11 @@ impl EngineFacts {
         &self,
         model: flowtilla_router::api::ModelId,
     ) -> Option<serde_json::Map<String, serde_json::Value>> {
-        self.render_caps.get(&model).filter(|caps| !caps.is_empty()).cloned()
+        self.models
+            .get(&model)
+            .map(|model_facts| &model_facts.render_caps)
+            .filter(|caps| !caps.is_empty())
+            .cloned()
     }
 
     /// The replica's live facts as its backend last published them, `None` for
@@ -252,7 +273,9 @@ impl EngineFacts {
     /// `fit_max_tokens`, basalt @ 0db0a4faa serve/server.py 501).
     #[must_use]
     pub fn fit_max_tokens(&self, model: flowtilla_router::api::ModelId) -> bool {
-        self.fit_max_tokens.contains(&model)
+        self.models
+            .get(&model)
+            .is_some_and(|model_facts| model_facts.fit_max_tokens)
     }
 
     /// The production builder's per-model static facts (ENGINE-FACTS P3), which
@@ -263,8 +286,8 @@ impl EngineFacts {
     /// over the static figures at read time (the shown context's
     /// `max_context or known_ctx or configured` chain, basalt @ 0db0a4faa
     /// `serve/service.py` 120-121, and `total_slots`/`batch` off the replica's
-    /// [`LiveFacts`], 1080, 1086); keeps the live table, the fit set, the vision
-    /// map and the render caps as they are.
+    /// [`LiveFacts`], 1080, 1086); keeps the live table and the per-model
+    /// facts as they are.
     #[must_use]
     pub fn with_static(
         self,
@@ -277,20 +300,32 @@ impl EngineFacts {
     }
 
     /// The production builder's per-model vision map, which main.rs fills with
-    /// each Basalt model's `vision is not None`; keeps the live table, the fit
-    /// set and the static facts as they are.
+    /// each Basalt model's `vision is not None`; replaces the vision of every
+    /// model in `models` (absent models get `None`, so the static-facts
+    /// fallback resumes) and adds an entry for each model only the new map
+    /// has, keeping every other per-model field, the live table and the
+    /// static facts as they are.
     #[must_use]
     pub fn with_vision(self, vision: std::collections::BTreeMap<flowtilla_router::api::ModelId, bool>) -> Self {
+        let mut models = (*self.models).clone();
+        for (model, model_facts) in &mut models {
+            model_facts.vision = vision.get(model).copied();
+        }
+        for (model, value) in vision {
+            models.entry(model).or_default().vision = Some(value);
+        }
         Self {
-            vision: std::sync::Arc::new(vision),
+            models: std::sync::Arc::new(models),
             ..self
         }
     }
 
     /// The production builder's per-model caps map, which main.rs fills with
     /// each served Basalt model's `RenderModel` caps (non-empty only where the
-    /// dialect's caps are ported); keeps the live table, the fit set, the
-    /// vision map and the static facts as they are.
+    /// dialect's caps are ported); replaces the render caps of every model
+    /// in `models` (absent models get the empty map) and adds an entry for
+    /// each model only the new map has, keeping every other per-model field,
+    /// the live table and the static facts as they are.
     #[must_use]
     pub fn with_render_caps(
         self,
@@ -299,22 +334,50 @@ impl EngineFacts {
             serde_json::Map<String, serde_json::Value>,
         >,
     ) -> Self {
+        let mut models = (*self.models).clone();
+        for (model, model_facts) in &mut models {
+            model_facts.render_caps = render_caps.get(model).cloned().unwrap_or_default();
+        }
+        for (model, caps) in render_caps {
+            models.entry(model).or_default().render_caps = caps;
+        }
         Self {
-            render_caps: std::sync::Arc::new(render_caps),
+            models: std::sync::Arc::new(models),
             ..self
         }
     }
 
     /// The production builder's per-model "reads video" map (`MV1b` slice 1),
     /// which main.rs fills with each Basalt model's dialect `video_pad`
-    /// non-empty; keeps every other table as it is.
+    /// non-empty; replaces the reads-video of every model in `models`
+    /// (absent models get `None`) and adds an entry for each model only
+    /// the new map has, keeping every other table as it is.
     #[must_use]
     pub fn with_reads_video(
         self,
         reads_video: std::collections::BTreeMap<flowtilla_router::api::ModelId, bool>,
     ) -> Self {
+        let mut models = (*self.models).clone();
+        for (model, model_facts) in &mut models {
+            model_facts.reads_video = reads_video.get(model).copied();
+        }
+        for (model, value) in reads_video {
+            models.entry(model).or_default().reads_video = Some(value);
+        }
         Self {
-            reads_video: std::sync::Arc::new(reads_video),
+            models: std::sync::Arc::new(models),
+            ..self
+        }
+    }
+
+    /// The production builder's consolidated per-model facts, which
+    /// `checked_books_with_probe` fills with each booked model's
+    /// [`ModelFacts`]; replaces `models` whole, keeping every other table
+    /// as it is.
+    #[must_use]
+    pub fn with_models(self, models: std::collections::BTreeMap<flowtilla_router::api::ModelId, ModelFacts>) -> Self {
+        Self {
+            models: std::sync::Arc::new(models),
             ..self
         }
     }
@@ -337,7 +400,9 @@ impl EngineFacts {
     }
 
     /// The production builder's per-model replica map (`MV1b` slice 7), which
-    /// main.rs fills with each booked model's replica; keeps every other table
+    /// main.rs fills with each booked model's replica; replaces the replica
+    /// of every model in `models` (absent models get `None`) and adds an
+    /// entry for each model only the new map has, keeping every other table
     /// as it is. The map has one reader - [`EngineFacts::model_video_state`] -
     /// and no public accessor: the routes read the replica through it, never
     /// the id itself.
@@ -346,8 +411,15 @@ impl EngineFacts {
         self,
         replica_of: std::collections::BTreeMap<flowtilla_router::api::ModelId, flowtilla_router::api::ReplicaId>,
     ) -> Self {
+        let mut models = (*self.models).clone();
+        for (model, model_facts) in &mut models {
+            model_facts.replica = replica_of.get(model).copied();
+        }
+        for (model, replica) in replica_of {
+            models.entry(model).or_default().replica = Some(replica);
+        }
         Self {
-            replica_of: std::sync::Arc::new(replica_of),
+            models: std::sync::Arc::new(models),
             ..self
         }
     }
@@ -372,9 +444,9 @@ impl EngineFacts {
     ///   passes.
     #[must_use]
     pub fn vision(&self, model: flowtilla_router::api::ModelId) -> Option<bool> {
-        self.vision
+        self.models
             .get(&model)
-            .copied()
+            .and_then(|model_facts| model_facts.vision)
             .or_else(|| self.of_model(model).and_then(|facts| facts.vision))
     }
 
@@ -387,7 +459,7 @@ impl EngineFacts {
     /// (basalt @ 0db0a4faa `serve/service.py` 1451-1452).
     #[must_use]
     pub fn reads_video(&self, model: flowtilla_router::api::ModelId) -> Option<bool> {
-        self.reads_video.get(&model).copied()
+        self.models.get(&model).and_then(|model_facts| model_facts.reads_video)
     }
 
     /// The replica's engine `VIDEO ` line state (`MV1b` slice 1): the outer
@@ -417,9 +489,10 @@ impl EngineFacts {
     #[allow(clippy::option_option, reason = "the table's None over the watch's Option")]
     #[must_use]
     pub fn model_video_state(&self, model: flowtilla_router::api::ModelId) -> Option<Option<String>> {
-        self.replica_of
+        self.models
             .get(&model)
-            .and_then(|replica| self.video_state(*replica))
+            .and_then(|model_facts| model_facts.replica)
+            .and_then(|replica| self.video_state(replica))
     }
 
     /// Whether the model reads video RIGHT NOW, as the three status routes read

@@ -2292,7 +2292,7 @@ fn spawn_cards_sampler(
 mod tests {
     use super::launch::{
         basalt_backend, basalt_launch_vision, basalt_vision, booked_facts, check_model, checked_books,
-        checked_books_with_probe, configured_context, grammar_on, parked_footprint_reader, vision_of, CheckedBackend,
+        checked_books_with_probe, configured_context, grammar_on, parked_footprint_reader, vision_of, Launched,
         ProbeCtx,
     };
     use super::{
@@ -3047,7 +3047,7 @@ mod tests {
             // probe: the backend must be handed the probed set, and the
             // launch rendered from that set carries `--grammar on` iff the
             // binary lists `--grammar`.
-            let CheckedBackend {
+            let Launched {
                 known, flags_checked, ..
             } = basalt_backend(
                 &loaded.models[0],
@@ -4160,7 +4160,7 @@ mod tests {
         let settings = model_settings(&loaded.file, &cli)?;
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/cc1_sleepwire_logs");
         let hardware = fake_machine(FakeHardware::new());
-        let CheckedBackend { backend, .. } = basalt_backend(
+        let Launched { backend, .. } = basalt_backend(
             &loaded.models[0],
             settings.first(),
             &log_dir,
