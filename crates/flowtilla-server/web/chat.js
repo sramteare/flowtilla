@@ -59,10 +59,9 @@ function chatFrames(onData) {
     }
   };
 }
-/* ---- Salty: a short system prompt and three read-only tools the model calls. live_state is built here from the console's
-   state object (the snapshot below, every configured model's status and rate) plus what the server was started with from
-   /api/salty/config (the --config file and the command line); search_docs and read_doc ask /api/docs/search and
-   /api/docs/read. With Salty off a request carries no system message and no tools. ---- */
+/* ---- Salty: a short system prompt and one read-only tool the model calls. live_state is built here from the console's
+   state object (the snapshot below, every configured model's status and rate). With Salty off a request carries no system
+   message and no tools. ---- */
 const chatOk = v => typeof v === "number" && Number.isFinite(v);
 const chatPos = v => chatOk(v) && v > 0;
 const chatTxt = v => typeof v === "string" && v.trim() !== "" && v !== "undefined" && v !== "null" ? v.trim() : "";
@@ -200,16 +199,12 @@ function chatSnapshot(v) {
 const SALTY_PROMPT = [
   "You are the assistant built into Flowtilla's web console. Flowtilla is an LLM inference server.",
   "Be friendly and a little playful, without emoji.",
-  "Use your tools. Call live_state before answering anything about this server, its model or its speed. Call search_docs and read_doc before explaining a feature or suggesting configuration, and do not answer those from memory.",
-  "Suggest config changes as a JSON snippet of the model entry, using only keys you saw in the docs or in the server's config file and command line, which live_state shows.",
+  "Use your tool. Call live_state before answering anything about this server, its model or its speed.",
   "If the tools do not show it, say you do not know.",
-  "For questions about yourself, the chat, the Benchmark or the Requests page, read console.md.",
   "You get at most 6 rounds of tool calls per question. Plan them: call several tools in one round when you can. When the budget runs out you will be told, and then you answer from what you have.",
   "Keep answers short."].join("\n\n");
 const SALTY_TOOLS = [
-  { type: "function", function: { name: "live_state", description: "The live state of this server: version, GPUs and VRAM, every configured model with its status, cards, slots, own decode speed and recent requests, the combined decode speed, the model the chat talks to, the shown model's context, slots, decode and prefill speed, last prompt and expert tier shares, the last Benchmark, and the whole config file and command line the server was started with.", parameters: { type: "object", properties: {} } } },
-  { type: "function", function: { name: "search_docs", description: "Search Flowtilla's documentation. Returns the top sections as path#heading with a short snippet.", parameters: { type: "object", properties: { query: { type: "string", description: "Words to search for" } }, required: ["query"] } } },
-  { type: "function", function: { name: "read_doc", description: "Read one documentation page, or only the section under a heading.", parameters: { type: "object", properties: { path: { type: "string", description: "Page path relative to docs/, for example configuration/gpus.md" }, section: { type: "string", description: "Heading text of one section" } }, required: ["path"] } } }];
+  { type: "function", function: { name: "live_state", description: "The live state of this server: version, GPUs and VRAM, every configured model with its status, cards, slots, own decode speed and recent requests, the combined decode speed, the model the chat talks to, the shown model's context, slots, decode and prefill speed, last prompt and expert tier shares, the last Benchmark.", parameters: { type: "object", properties: {} } } }];
 const SALTY_MAX_ROUNDS = 6;
 // sent as the last message of the request after the final tool round, which offers no tools: the model answers from what it has
 const SALTY_LAST_ROUND = "Tool budget used up. Answer the question now from the tool results above, without calling any tools. If something is still unknown, say so.";
@@ -288,21 +283,13 @@ async function chatRun({ msgs, on, stream, exec, max = SALTY_MAX_ROUNDS, capText
   }
 }
 // the tool results, as text for the model
-// `cfg`: /api/salty/config's answer (the config file as written and the command line, no secrets), or { error }
-function chatLiveState(snapshot, cfg) {
-  cfg = cfg || {};
-  const word = w => /[\s"']/.test(w) ? JSON.stringify(w) : w;
-  const cli = Array.isArray(cfg.command_line) ? `Command line: ${cfg.command_line.length ? cfg.command_line.map(w => word(String(w))).join(" ") : "(no flags)"}` : "";
-  const c = cfg.config && typeof cfg.config === "object" ? `Config file${chatTxt(cfg.config_path) ? ` ${cfg.config_path}` : ""}, as written:\n${JSON.stringify(cfg.config)}`
-    : cli ? "Started without a config file." : `Server settings: not available (${chatTxt(cfg.error) || "unknown"})`;
-  return [snapshot, c, cli].filter(Boolean).join("\n\n");
-}
-const chatSearchText = r => (r && r.results && r.results.length) ? r.results.map(x => `${x.path}#${x.heading}\n${x.snippet}`).join("\n\n") : "No matching documentation sections.";
+// the live_state tool's result: the console's snapshot as text
+function chatLiveState(snapshot) { return String(snapshot ?? ""); }
 const chatToolArgs = c => { try { const a = JSON.parse(c.function.arguments || "{}"); return a && typeof a === "object" ? a : {}; } catch (_) { return null; } };
 const chatClip = (s, n) => { s = String(s ?? ""); return s.length > n ? `${s.slice(0, n)}...` : s; };
 const chatTokens = text => Math.ceil(String(text || "").length / 4);
 if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens, chatTools, chatToolDeltas, chatCalls, chatRun,
-  chatLiveState, chatSearchText, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND };
+  chatLiveState, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND };
 
 const BTChat = typeof document === "undefined" ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p);
@@ -523,36 +510,13 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   }
   const key = () => (typeof BTLock !== "undefined" && BTLock ? BTLock.key() : get("basalt.key")) || "";
   const auth = () => key() ? { Authorization: `Bearer ${key()}` } : {};
-  // Salty needs the docs the server ships: without them its toggle is off and says why
-  let docsErr = "";
-  function probeDocs() {
-    fetch("api/docs/search?q=basalt", { headers: auth() }).then(async r => {
-      docsErr = r.status === 503 ? await r.json().then(j => (j.error || {}).message || "docs not found", () => "docs not found") : "";
-      if (root) chrome();
-    }, () => {});
-  }
-  const on = () => S.ctx && !docsErr;
-  async function getJson(url, signal) {
-    const r = await fetch(url, { headers: auth(), signal });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error((j.error || {}).message || `HTTP ${r.status}`), { http: true });
-    return j;
-  }
-  // run one tool call: live_state here, the docs tools against the server; a failure is the result the model reads
+  const on = () => S.ctx;
+  // run one tool call: live_state here; a failure is the result the model reads
   async function runTool(c, signal) {
     const a = chatToolArgs(c);
     try {
       if (a === null) return "Error: the arguments were not valid JSON";
-      if (c.function.name === "live_state") {
-        const cfg = await getJson("api/salty/config", signal).catch(e => { if (e.name === "AbortError") throw e; return { error: e.message }; });
-        return chatLiveState(snapshot(), cfg);
-      }
-      if (c.function.name === "search_docs") {
-        const asked = [...S.msgs].reverse().find(m => m.role === "user");      // the model's query plus the user's latest message
-        const q = `${String(a.query ?? "")} ${asked ? String(asked.content ?? "") : ""}`.trim();
-        return chatSearchText(await getJson(`api/docs/search?q=${encodeURIComponent(q)}`, signal));
-      }
-      if (c.function.name === "read_doc") return (await getJson(`api/docs/read?path=${encodeURIComponent(String(a.path ?? ""))}${a.section ? `&section=${encodeURIComponent(String(a.section))}` : ""}`, signal)).content;
+      if (c.function.name === "live_state") return chatLiveState(snapshot());
       return `Error: unknown tool ${c.function.name}`;
     } catch (e) {
       if (e.name === "AbortError") throw e;
@@ -588,8 +552,8 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     th.setAttribute("aria-pressed", String(S.think));
     root.querySelector("[data-send]").textContent = t(streaming ? "chat.stop" : "chat.send");
     root.querySelector("[data-send]").classList.toggle("q", streaming);
-    const cx = root.querySelector("[data-ctx]"), cl = docsErr ? t("chat.ctxNoDocs", { reason: docsErr }) : t(S.ctx ? "chat.ctxOn" : "chat.ctxOff");
-    cx.title = cl; cx.setAttribute("aria-label", cl); cx.setAttribute("aria-pressed", String(on())); cx.disabled = !!docsErr;
+    const cx = root.querySelector("[data-ctx]"), cl = t(S.ctx ? "chat.ctxOn" : "chat.ctxOff");
+    cx.title = cl; cx.setAttribute("aria-label", cl); cx.setAttribute("aria-pressed", String(on()));
     const line = root.querySelector(".cx");
     line.hidden = !on();
     line.textContent = on() ? t("chat.ctxLine", { n: `~${saltyTokens >= 1000 ? `${(saltyTokens / 1000).toFixed(1)}k` : saltyTokens}` }) : "";
@@ -695,7 +659,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   function setOpen(v) {
     S.open = !!v; picking = false; root.classList.toggle("open", S.open); root.inert = !S.open; save();
     if (typeof BTBar !== "undefined") BTBar.refresh();
-    if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); }
+    if (S.open) { chrome(); draw(); setTimeout(() => ta.focus(), 0); }
   }
   function newChat() { ctl?.abort(); S.msgs = []; S.draft = ""; ta.value = ""; resize(); save(); chrome(); draw(); ta.focus(); }
 
@@ -726,7 +690,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       else if (b.hasAttribute("data-close")) setOpen(false);
       else if (b.hasAttribute("data-new")) newChat();
       else if (b.hasAttribute("data-think")) { S.think = !S.think; save(); chrome(); }
-      else if (b.hasAttribute("data-ctx")) { if (!docsErr) { S.ctx = !S.ctx; save(); chrome(); } }
+      else if (b.hasAttribute("data-ctx")) { S.ctx = !S.ctx; save(); chrome(); }
       else if (b.dataset.tl != null) { const m = S.msgs[+b.dataset.tl]; if (m) { m.open = !m.open; save(); draw(false); } }
       else if (b.dataset.th != null) { const m = S.msgs[+b.dataset.th]; if (m) { m.open = !m.open; save(); draw(false); } }
       else if (b.dataset.wk != null) { const m = S.msgs[+b.dataset.wk]; if (m) { m.wopen = !m.wopen; save(); draw(false); } }
@@ -749,7 +713,6 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     // a click anywhere but the menu shuts it (the path was taken at dispatch: the button the click redrew still counts as inside)
     document.addEventListener("click", e => { if (picking && !e.composedPath().includes(root.querySelector(".pk"))) { picking = false; header(); } });
     resize();
-    probeDocs();
   }
   // a language switch: the drawer's words (data-i18n) were re-applied by BTI18N; the controls and the turns redraw from the state
   // held here, so the draft, the messages, the scroll and a reply still streaming stay as they are
