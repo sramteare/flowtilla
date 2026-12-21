@@ -59,11 +59,13 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
     assert!(text.contains("web/app.js"));
     assert!(text.contains("web/logs.js"));
     assert!(text.contains("web/overview.js"));
+    assert!(text.contains("web/timeline.js"));
 
     for (path, ctype, body_file) in [
         ("/web/app.js", "text/javascript; charset=utf-8", "app.js"),
         ("/web/logs.js", "text/javascript; charset=utf-8", "logs.js"),
         ("/web/overview.js", "text/javascript; charset=utf-8", "overview.js"),
+        ("/web/timeline.js", "text/javascript; charset=utf-8", "timeline.js"),
         ("/web/app.css", "text/css; charset=utf-8", "app.css"),
     ] {
         let (status, headers, body) = web_get(path).await;
@@ -82,6 +84,16 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
         Some("text/html; charset=utf-8")
     );
     assert_eq!(monitor_body, disk, "/api-monitor answers index.html's bytes");
+
+    let (status, headers, timeline_body) = web_get("/timeline").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "content-type").as_deref(),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(timeline_body, disk, "/timeline answers index.html's bytes");
+    let (status, _, _) = web_get("/timeline/").await;
+    assert_eq!(status, StatusCode::OK);
 
     let (status, _, _) = web_get("/web/index.html").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the page is only at /");

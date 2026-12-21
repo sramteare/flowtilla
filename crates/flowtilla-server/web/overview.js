@@ -495,5 +495,5 @@ const BTOverview = (() => {
     running = false;
   }
 
-  return { draw, start, stop, tags };
+  return { draw, start, stop, tags, chip, swapOps, replaceOf };
 })();
