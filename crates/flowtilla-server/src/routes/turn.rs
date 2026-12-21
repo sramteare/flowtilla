@@ -892,7 +892,11 @@ impl Connection {
     #[must_use]
     pub(super) fn of(parts: &axum::http::request::Parts) -> Self {
         Self {
-            peer: parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0),
+            peer: parts
+                .extensions
+                .get::<ConnectInfo<crate::conn::ConnInfo>>()
+                .map(|info| info.0.peer)
+                .or_else(|| parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0)),
             headers: parts.headers.clone(),
         }
     }

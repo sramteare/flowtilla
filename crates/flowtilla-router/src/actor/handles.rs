@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::actor::backend::{Hooks, ReplicaBackend};
 use crate::actor::channel::{Msg, RegCmd, ReplyOwner, ReplyWaiter, RouterError};
 use crate::actor::core_task::{Actor, Clock, ReplyRouter};
-use crate::bounds::{STOP_WAIT, WORK_QUEUE_CAPACITY};
+use crate::bounds::{stop_wait_for, WORK_QUEUE_CAPACITY};
 use crate::core::state::Core;
 use crate::core::types::{
     Card, Event, Generation, IdSource, Join, Load, ModelId, PlacementId, Preload, Release, ReplicaId, Reserve,
@@ -605,10 +605,13 @@ impl RouterHandle {
     /// order, the loaded model before the parked ones, each bounded by the
     /// engine's own shutdown ladder ([`Actor::finish`]).
     ///
-    /// The wait for that is bounded by [`STOP_WAIT`]. A slow engine ladder is
-    /// the one honest way to overrun it - the drain and one engine already
-    /// fill the bound - and an overrun costs the caller the `Core`, which only
-    /// the actor ever held; the actor still ends.
+    /// The wait for that is bounded by [`crate::bounds::stop_wait_for`] over
+    /// this handle's engine count: the drain, then each engine's ladder run
+    /// one after another at the worst-case disk-tier ladder, plus slack -
+    /// Python closes them in sequence (`serve/server.py::main`'s stop
+    /// path), so a bound sized for one engine would cut a later
+    /// disk-tier engine's write short. An overrun costs the caller the
+    /// `Core`, which only the actor ever held; the actor still ends.
     ///
     /// # Errors
     ///
@@ -618,7 +621,7 @@ impl RouterHandle {
     pub async fn stop(&self) -> Result<Arc<Core>, RouterError> {
         let mut stopped = self.stopped.clone();
         self.report(Event::Stop)?;
-        let answered = tokio::time::timeout(STOP_WAIT, stopped.changed()).await;
+        let answered = tokio::time::timeout(stop_wait_for(self.backends.len()), stopped.changed()).await;
         match answered {
             Err(_elapsed) => Err(RouterError::StopTimedOut),
             Ok(Err(_gone)) => Err(RouterError::Closed),

@@ -719,24 +719,38 @@ fn use_ends_a_model_still_running_on_another_placement() {
     chat_spawned(&mut driver, t.c, &[MAIN_PID]); // loaded on placement 0, process up
     assert_eq!(driver.core().models[&t.c].active, Some(t.c_placements[0]));
     // adapted: the Python calls `Service.use` directly (the router would not do
-    // this while loaded); the Core's entry point is `placements::use_placement`,
-    // and the ending is the actor's: the books move with the exit this Kill is
-    // reported back as (F7).
-    let effects = placements::use_placement(driver.core_mut(), t.c, t.c_placements[1]);
-    assert_eq!(effects, vec![Effect::Kill { pid: MAIN_PID }]); // ("end", "C on 0-1")
+    // this while loaded); the Core's entry point is `placements::use_placement`.
+    // The replica is Resident, so its ending is not a Kill: it opens as an
+    // `Unload` op (the `QUIT` ladder), the replica stands `Unloading` until
+    // the op's `OpDone` moves it `Cold`, and no pid is killed.
+    let now = driver.now();
+    let effects = placements::use_placement(driver.core_mut(), t.c, t.c_placements[1], now);
+    assert!(
+        !kills(&effects).contains(&MAIN_PID),
+        "a Resident replica's ending must not kill its pid: {effects:?}"
+    );
+    assert!(
+        matches!(&effects[..], [Effect::StartOp { replica, kind: OpKind::Unload, .. }] if *replica == engine(&driver, t.c)),
+        "the ending opens as an Unload op for the replica: {effects:?}"
+    );
+    // The books do not move yet: `active` and the cards still stand on
+    // the placement the engine is ending from, until its answer.
+    assert_eq!(driver.core().models[&t.c].active, Some(t.c_placements[0]));
+    let ReplicaState::Unloading { op, .. } = &driver.core().replicas[&engine(&driver, t.c)].state else {
+        panic!(
+            "the replica is {:?}, not Unloading",
+            driver.core().replicas[&engine(&driver, t.c)].state
+        );
+    };
+    let op = *op;
+    driver.complete_op(op, Ok(OpResult::Done));
+    assert_eq!(driver.core().replicas[&engine(&driver, t.c)].state, ReplicaState::Cold);
     assert_eq!(driver.core().models[&t.c].active, Some(t.c_placements[1]));
-    // the engine now stands on the placement it moved to (gpu_indices == [1]).
+    // The engine now stands on the placement it moved to (gpu_indices == [1]).
     assert_eq!(
         driver.core().replicas[&engine(&driver, t.c)].cards,
         Some(BTreeSet::from([1]))
     );
-    let generation = resident_generation(&driver, t.c);
-    driver.step(Event::ProcessExited {
-        pid: MAIN_PID,
-        generation,
-    });
-    assert_eq!(driver.core().replicas[&engine(&driver, t.c)].state, ReplicaState::Cold);
-    assert_eq!(driver.core().models[&t.c].active, Some(t.c_placements[1]));
     driver.assert_invariants();
 }
 
@@ -747,7 +761,8 @@ fn a_dead_engine_lets_the_next_load_pick_again() {
     // c.use(c.placements[0]): placed on the split with no engine running ("the
     // engine then ended by itself" is the state the replica is already in: Cold,
     // nothing was ever observed).
-    let effects = placements::use_placement(driver.core_mut(), t.c, t.c_placements[0]);
+    let now = driver.now();
+    let effects = placements::use_placement(driver.core_mut(), t.c, t.c_placements[0], now);
     assert_eq!(effects, Vec::new()); // nothing runs on a placement with no engine
     chat(&mut driver, t.a); // A takes card 0
     chat(&mut driver, t.c); // and C picks the card that is free
@@ -1081,7 +1096,8 @@ fn use_ends_the_previous_placements_encoder_when_its_engine_died() {
     });
     assert!(!driver.core().pids.contains_key(&engine(&driver, t.d)));
     assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[0]));
-    let effects = placements::use_placement(driver.core_mut(), t.d, t.d_placements[1]);
+    let now = driver.now();
+    let effects = placements::use_placement(driver.core_mut(), t.d, t.d_placements[1], now);
     assert_eq!(effects, Vec::new()); // nothing is running: nothing left to end
     assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[1]));
     assert!(!cards_cover(&mut driver, t.d, 3)); // the encoder went with the placement
@@ -1336,9 +1352,12 @@ fn a_blocked_wake_leaves_a_parked_model_without_placements_alone() {
 }
 
 /// Python: tests/test_router.py::Placements::test_stop_closes_the_active_placement
-/// adapted: the engine's `close` is the `Effect::Kill` F11 names; the split
-/// placement's second engine is the same replica's other placement, which
-/// never loaded - `loads` counts the starts, as the Python's untouched mock.
+/// adapted: Python's `serve/router.py::Router.stop` kills nothing - the actor
+/// closes each engine through its backend, so `Event::Stop` kills neither
+/// resident's pid. The split placement's second engine is the same replica's
+/// other placement, which never loaded - `loads` counts the starts, as the
+/// Python's untouched mock. That every resident is in fact closed is pinned
+/// at the actor level.
 #[test]
 fn stop_closes_the_active_placement() {
     let (mut driver, t) = table_cache();
@@ -1357,10 +1376,10 @@ fn stop_closes_the_active_placement() {
     let effects = driver.step(Event::Stop);
     let killed = kills(&effects);
     assert!(
-        killed.contains(&(MAIN_PID + 1)),
-        "the stop closes C's active placement: {killed:?}"
+        !killed.contains(&(MAIN_PID + 1)),
+        "the stop kills no pid of C's active placement; the actor closes it through its backend: {killed:?}"
     );
-    assert!(killed.contains(&MAIN_PID), "and A's engine: {killed:?}");
+    assert!(!killed.contains(&MAIN_PID), "and no pid of A's engine: {killed:?}");
     driver.assert_invariants();
 }
 
@@ -1770,19 +1789,29 @@ fn use_placement_then_a_reload_starts_on_the_other_placement() {
     assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[0]));
     // the router moves D to its second placement: the engine it leaves is
     // ended (R1.8's `use`), and the engine's cards join the new placement's.
-    let effects = placements::use_placement(driver.core_mut(), t.d, t.d_placements[1]);
-    assert_eq!(effects, vec![Effect::Kill { pid: MAIN_PID }]);
+    let now = driver.now();
+    let effects = placements::use_placement(driver.core_mut(), t.d, t.d_placements[1], now);
+    assert!(
+        matches!(&effects[..], [Effect::StartOp { replica, kind: OpKind::Unload, .. }] if *replica == engine(&driver, t.d)),
+        "the ending opens as an Unload op for the replica: {effects:?}"
+    );
+    // the ending answers: the replica goes Cold, the model stands.
+    let ReplicaState::Unloading { op, .. } = &driver.core().replicas[&engine(&driver, t.d)].state else {
+        panic!(
+            "the replica is {:?}, not Unloading",
+            driver.core().replicas[&engine(&driver, t.d)].state
+        );
+    };
+    let op = *op;
+    driver.step(Event::OpDone {
+        op,
+        result: Ok(OpResult::Done),
+    });
     assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[1]));
     assert_eq!(
         driver.core().replicas[&engine(&driver, t.d)].cards,
         Some(BTreeSet::from([1]))
     );
-    // the engine's exit is observed: the replica goes Cold, the model stands.
-    let generation = resident_generation(&driver, t.d);
-    driver.step(Event::ProcessExited {
-        pid: MAIN_PID,
-        generation,
-    });
     // the reload: no placement line (D stands where the `use` put it), and the
     // load starts on the other placement's cards.
     let effects = driver.step(Event::Load(Load {

@@ -1,0 +1,237 @@
+{
+ "header": {
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/none_effort_fixtures.py [--check]",
+  "generated_by": "tools/none_effort_fixtures.py"
+ },
+ "rows": [
+  {
+   "force": null,
+   "kwargs": {},
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": "",
+   "kwargs": {},
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": "[TOOL_CALLS]f[ARGS]",
+   "kwargs": {},
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": null,
+   "kwargs": {
+    "enable_thinking": true
+   },
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": "",
+   "kwargs": {
+    "enable_thinking": true
+   },
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": "[TOOL_CALLS]f[ARGS]",
+   "kwargs": {
+    "enable_thinking": true
+   },
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": null,
+   "kwargs": {
+    "enable_thinking": false
+   },
+   "none_effort": false,
+   "thinking_on": false
+  },
+  {
+   "force": "",
+   "kwargs": {
+    "enable_thinking": false
+   },
+   "none_effort": false,
+   "thinking_on": false
+  },
+  {
+   "force": "[TOOL_CALLS]f[ARGS]",
+   "kwargs": {
+    "enable_thinking": false
+   },
+   "none_effort": false,
+   "thinking_on": false
+  },
+  {
+   "force": null,
+   "kwargs": {
+    "enable_thinking": null
+   },
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": "",
+   "kwargs": {
+    "enable_thinking": null
+   },
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": "[TOOL_CALLS]f[ARGS]",
+   "kwargs": {
+    "enable_thinking": null
+   },
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": null,
+   "kwargs": {
+    "enable_thinking": 0
+   },
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": "",
+   "kwargs": {
+    "enable_thinking": 0
+   },
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": "[TOOL_CALLS]f[ARGS]",
+   "kwargs": {
+    "enable_thinking": 0
+   },
+   "none_effort": false,
+   "thinking_on": true
+  },
+  {
+   "force": null,
+   "kwargs": {},
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": "",
+   "kwargs": {},
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": "[TOOL_CALLS]f[ARGS]",
+   "kwargs": {},
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": null,
+   "kwargs": {
+    "enable_thinking": true
+   },
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": "",
+   "kwargs": {
+    "enable_thinking": true
+   },
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": "[TOOL_CALLS]f[ARGS]",
+   "kwargs": {
+    "enable_thinking": true
+   },
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": null,
+   "kwargs": {
+    "enable_thinking": false
+   },
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": "",
+   "kwargs": {
+    "enable_thinking": false
+   },
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": "[TOOL_CALLS]f[ARGS]",
+   "kwargs": {
+    "enable_thinking": false
+   },
+   "none_effort": true,
+   "thinking_on": false
+  },
+  {
+   "force": null,
+   "kwargs": {
+    "enable_thinking": null
+   },
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": "",
+   "kwargs": {
+    "enable_thinking": null
+   },
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": "[TOOL_CALLS]f[ARGS]",
+   "kwargs": {
+    "enable_thinking": null
+   },
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": null,
+   "kwargs": {
+    "enable_thinking": 0
+   },
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": "",
+   "kwargs": {
+    "enable_thinking": 0
+   },
+   "none_effort": true,
+   "thinking_on": true
+  },
+  {
+   "force": "[TOOL_CALLS]f[ARGS]",
+   "kwargs": {
+    "enable_thinking": 0
+   },
+   "none_effort": true,
+   "thinking_on": true
+  }
+ ]
+}

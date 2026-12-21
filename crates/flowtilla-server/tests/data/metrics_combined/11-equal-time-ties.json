@@ -1,0 +1,172 @@
+{
+ "name": "11-equal-time-ties",
+ "input": {
+  "now": 1765411200.0,
+  "max_loaded": 2,
+  "shown": "model-a",
+  "services": [
+   {
+    "model": "model-a",
+    "loaded": true,
+    "loading": false,
+    "asleep": false,
+    "status": {},
+    "live_reqs": [],
+    "history": [
+     {
+      "time": 1765411100.0,
+      "prompt_tokens": 512,
+      "output_tokens": 64
+     },
+     {
+      "time": 1765411140.0,
+      "prompt_tokens": 512,
+      "output_tokens": 96
+     },
+     {
+      "time": 1765411160.0,
+      "prompt_tokens": 512,
+      "output_tokens": 128
+     },
+     {
+      "time": 1765411180.0,
+      "prompt_tokens": 512,
+      "output_tokens": 160
+     }
+    ],
+    "rate": 0.0,
+    "base_live": {
+     "state": "idle",
+     "tok_s": null,
+     "queued": 0,
+     "queue": []
+    },
+    "base_requests": []
+   },
+   {
+    "model": "model-b",
+    "loaded": true,
+    "loading": false,
+    "asleep": false,
+    "status": {},
+    "live_reqs": [],
+    "history": [
+     {
+      "time": 1765411110.0,
+      "prompt_tokens": 1024,
+      "output_tokens": 48
+     },
+     {
+      "time": 1765411140.0,
+      "prompt_tokens": 1024,
+      "output_tokens": 80
+     },
+     {
+      "time": 1765411160.0,
+      "prompt_tokens": 1024,
+      "output_tokens": 112
+     },
+     {
+      "time": 1765411170.0,
+      "prompt_tokens": 1024,
+      "output_tokens": 144
+     }
+    ],
+    "rate": 0.0,
+    "base_live": {
+     "state": "idle",
+     "tok_s": null,
+     "queued": 0,
+     "queue": []
+    },
+    "base_requests": []
+   }
+  ],
+  "active": [
+   "model-a",
+   "model-b"
+  ]
+ },
+ "expected": {
+  "live": {
+   "state": "idle",
+   "tok_s": null,
+   "queued": 0,
+   "queue": [],
+   "models": [
+    {
+     "model": "model-a",
+     "state": "idle",
+     "prompt_tokens": null,
+     "generated": null,
+     "elapsed_s": null,
+     "tok_s": null,
+     "phase": null,
+     "prefill_tok_s_mean": null
+    },
+    {
+     "model": "model-b",
+     "state": "idle",
+     "prompt_tokens": null,
+     "generated": null,
+     "elapsed_s": null,
+     "tok_s": null,
+     "phase": null,
+     "prefill_tok_s_mean": null
+    }
+   ]
+  },
+  "requests": [],
+  "slots": [],
+  "loaded_requests": [
+   {
+    "time": 1765411180.0,
+    "prompt_tokens": 512,
+    "output_tokens": 160,
+    "model": "model-a"
+   },
+   {
+    "time": 1765411170.0,
+    "prompt_tokens": 1024,
+    "output_tokens": 144,
+    "model": "model-b"
+   },
+   {
+    "time": 1765411160.0,
+    "prompt_tokens": 512,
+    "output_tokens": 128,
+    "model": "model-a"
+   },
+   {
+    "time": 1765411160.0,
+    "prompt_tokens": 1024,
+    "output_tokens": 112,
+    "model": "model-b"
+   },
+   {
+    "time": 1765411140.0,
+    "prompt_tokens": 512,
+    "output_tokens": 96,
+    "model": "model-a"
+   },
+   {
+    "time": 1765411140.0,
+    "prompt_tokens": 1024,
+    "output_tokens": 80,
+    "model": "model-b"
+   },
+   {
+    "time": 1765411110.0,
+    "prompt_tokens": 1024,
+    "output_tokens": 48,
+    "model": "model-b"
+   },
+   {
+    "time": 1765411100.0,
+    "prompt_tokens": 512,
+    "output_tokens": 64,
+    "model": "model-a"
+   }
+  ]
+ }
+}

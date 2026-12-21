@@ -705,12 +705,13 @@ pub(crate) async fn detokenize(State(shared): State<Shared>, req: Request) -> Re
     }
 }
 
-/// Python: `serve/handler.py:1574-1581` `_apply_template` - the chat template
-/// rendered for `messages` (and optional `tools`, `reasoning_effort`, ...)
-/// without generating or taking a slot. `template_request` is
-/// `openai_to_messages` + `forced_call` + `thinking_kwargs` (1579-1580) and the
-/// port's `render` is `svc.render_text` (1581); either refusal is the
-/// `invalid_request_error` 400 of 863-867, and the answer is `{"prompt": ...}`.
+/// Python: `serve/handler_raw.py::RawRoutes._apply_template` - the chat
+/// template rendered for `messages` (and optional `tools`,
+/// `reasoning_effort`, ...) without generating or taking a slot.
+/// `template_request` is `openai_to_messages` + `forced_call` +
+/// `check_format` + `thinking_kwargs` and the port's `render` is
+/// `svc.render_text`; either refusal is the `invalid_request_error` 400, and
+/// the answer is `{"prompt": ...}`.
 ///
 /// `thinking_kwargs` (B2) reads the SERVER's default effort (`--reasoning-effort`,
 /// `serve/service.py:1397-1405`): a request that names no effort and no thinking
@@ -722,11 +723,12 @@ pub(crate) async fn apply_template(State(shared): State<Shared>, req: Request) -
         Ok(front) => front,
         Err(answer) => return answer,
     };
-    let (messages, tools, reasoning) = match template_request(&fields, &shared.cfg.chat_defaults_of(model)) {
-        Ok(request) => request,
-        Err(message) => return text_error(&message),
-    };
-    match port.render(&messages, &tools, &reasoning) {
+    let (messages, tools, reasoning, response_format) =
+        match template_request(&fields, &shared.cfg.chat_defaults_of(model)) {
+            Ok(request) => request,
+            Err(message) => return text_error(&message),
+        };
+    match port.render(&messages, &tools, &reasoning, response_format.as_ref()) {
         Ok(prompt) => json_response(StatusCode::OK, &json!({"prompt": prompt}).to_string()),
         Err(message) => text_error(&message),
     }

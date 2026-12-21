@@ -881,11 +881,12 @@ async fn a_stop_takes_no_new_work_and_answers_what_the_queue_held() {
     );
 }
 
-/// The engines end in the Python's order: F11 closes the replicas of the
-/// residents and only then the parked ones, because - the Python's own comment,
-/// `serve/router.py` L776 - "the loaded model ends first: a parked one gets its
-/// VRAM back to exit". And the shutdown of engines that answer is prompt: the
-/// bound is what a wedged engine costs, not what every shutdown pays.
+/// The engines end in the Python's order: `serve/router.py::Router.stop`
+/// closes the replicas of the residents and only then the parked ones, and
+/// the parked one is closed through `unload` - resume, then `QUIT`, as
+/// `serve/engine/process.py::ProcessEngine.close` does - not evicted.
+/// And the shutdown of engines that answer is prompt: the bound is what
+/// a wedged engine costs, not what every shutdown pays.
 #[tokio::test(start_paused = true)]
 async fn a_shutdown_ends_the_loaded_model_before_the_parked_one() {
     let mut core = Core::new(Config::default());
@@ -895,7 +896,7 @@ async fn a_shutdown_ends_the_loaded_model_before_the_parked_one() {
     let loaded = Arc::new(Engine::over(Start::Answers, 4242, Arc::clone(&seq)));
     let parked = Arc::new(Engine::over(Start::Answers, 4343, Arc::clone(&seq)));
     let loaded_unload = Arc::clone(&loaded);
-    let parked_evict = Arc::clone(&parked);
+    let parked_unload = Arc::clone(&parked);
     let handle = Router::spawn(
         core,
         backends(vec![
@@ -910,12 +911,14 @@ async fn a_shutdown_ends_the_loaded_model_before_the_parked_one() {
     let waited = at.elapsed();
 
     let unloaded = loaded_unload.unload_at.load(Ordering::SeqCst);
-    let evicted = parked_evict.evict_at.load(Ordering::SeqCst);
+    let parked_unloaded = parked_unload.unload_at.load(Ordering::SeqCst);
+    let parked_evicted = parked_unload.evict_at.load(Ordering::SeqCst);
     assert_ne!(unloaded, 0, "the loaded model's engine was ended");
-    assert_ne!(evicted, 0, "the parked model's engine was thrown away");
+    assert_ne!(parked_unloaded, 0, "the parked model's engine was ended");
+    assert_eq!(parked_evicted, 0, "the parked model's engine was not evicted");
     assert!(
-        unloaded < evicted,
-        "the loaded model ended first ({unloaded}) and the parked one after it ({evicted}): \
+        unloaded < parked_unloaded,
+        "the loaded model ended first ({unloaded}) and the parked one after it ({parked_unloaded}): \
          a parked model gets its VRAM back to exit"
     );
     assert!(

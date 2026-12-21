@@ -108,6 +108,7 @@ pub fn deepseek41_dialect(stop_ids: Vec<u32>) -> ShapeDialect {
         reasoning_ban: String::new(),
         forced_call_ends_reply: flowtilla_families::deepseek41::dialect::FORCED_CALL_ENDS_REPLY,
         no_think_lead: flowtilla_families::deepseek41::dialect::NOTHINK_LEAD.to_string(),
+        none_effort: false,
     }
 }
 
@@ -127,6 +128,7 @@ pub fn gemma4_dialect(stop_ids: Vec<u32>) -> ShapeDialect {
         reasoning_ban: flowtilla_families::gemma4::dialect::REASONING_BAN.to_string(),
         forced_call_ends_reply: flowtilla_families::gemma4::dialect::FORCED_CALL_ENDS_REPLY,
         no_think_lead: flowtilla_families::gemma4::dialect::NOTHINK_LEAD.to_string(),
+        none_effort: false,
     }
 }
 
@@ -148,6 +150,7 @@ pub fn museglimmer_dialect(stop_ids: Vec<u32>) -> ShapeDialect {
         reasoning_ban: String::new(),
         forced_call_ends_reply: false,
         no_think_lead: String::new(),
+        none_effort: false,
     }
 }
 

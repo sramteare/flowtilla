@@ -55,17 +55,30 @@ pub(crate) struct RequestShape {
     pub(crate) tools: Option<Value>,
 }
 
-/// The request's `thinking`: not raw, and the request's own IR-6 switch
-/// `ReasoningSpec.thinking` - Python's `thinking_on` without the template
-/// (`basalt @ 0db0a4faa, serve/service.py 1383-1389`). The effort word no
-/// longer decides it. Two dialect rules are NOT applied here because
-/// `ShapeDialect` has no such flags yet (LE1 follow-ups): `dialect.none_effort`
-/// (a template with its own `none` level still opens a block,
-/// `serve/service.py 1388-1389`) and `minimal_off` (`serve/service.py
-/// 1391-1395`: `minimal` is off for a template without that level).
+/// The request's `thinking`: Python's `ServicePrompt.thinking_on`
+/// (`serve/service_prompt.py::ServicePrompt.thinking_on`), with the
+/// dialect's `none_effort` and the forced call's opening (`force`) as
+/// arguments. A raw (completions) request is thinking-off always. Thinking
+/// on (`ReasoningSpec.thinking`: Python's
+/// `kwargs.get("enable_thinking", True) is not False`) opens a block. With
+/// thinking off, a forced call prefilled onto the prompt bans the block;
+/// without one, `none_effort` decides: a template with its own `none`
+/// level still opens a short block. One dialect rule is NOT applied here
+/// (an LE1 follow-up): `minimal_off`
+/// (`serve/service_prompt.py::ServicePrompt.minimal_off`: `minimal` is
+/// off for a template without that level).
 #[must_use]
-pub(crate) fn thinking_of(req: &GenRequest) -> bool {
-    !req.reasoning.raw && req.reasoning.thinking
+pub(crate) fn thinking_of(req: &GenRequest, none_effort: bool, force: Option<&str>) -> bool {
+    if req.reasoning.raw {
+        return false;
+    }
+    if req.reasoning.thinking {
+        return true;
+    }
+    if force.is_some_and(|s| !s.is_empty()) {
+        return false;
+    }
+    none_effort
 }
 
 /// The request's [`ShapeConfig`] and parser tools, as `Service.run`'s
@@ -75,7 +88,26 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
     req: &GenRequest,
     facts: &SinkFacts,
 ) -> RequestShape {
-    let thinking = thinking_of(req);
+    let stops: Vec<String> = req.stop.iter().filter(|s| !s.is_empty()).cloned().collect();
+    let tools_value = tools_json(req);
+    // The forced opening and the tools to offer: `forced_call` (parse.rs
+    // 537-598, Python frontend.py 1013-1035), with the default Qwen opening
+    // (`<tool_call>\n<function=NAME>\n`, the same the dialect's
+    // `forced_opening` builds, serve/models/qwen.py 38-39). None for
+    // auto/none. A choice naming a tool the request lacks is a Python 400 at
+    // the API layer; this seam has no error door, so it falls back to the
+    // plain tools with no force.
+    let (tools, force) = match forced_call(
+        &choice_json(&req.tool_choice),
+        tools_value.as_ref().unwrap_or(&Value::Null),
+        None,
+    ) {
+        Ok(pair) => pair,
+        Err(_) => (tools_value, None),
+    };
+    // `thinking_on` needs the force, so it runs after `forced_call`; the
+    // budget below reads it, with the same results as before.
+    let thinking = thinking_of(req, model.dialect.none_effort, force.as_deref());
     // The small sampling map `request_budget`/`reasoning_budget` read, from
     // the request's own budget field (S345-373; mapping.rs 34-42 does the
     // same from the session's sampling dict). Their error is unreachable for
@@ -93,23 +125,6 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
         reasoning_budget(&sampling, model.reasoning_budget_tokens).unwrap_or_default()
     } else {
         None
-    };
-    let stops: Vec<String> = req.stop.iter().filter(|s| !s.is_empty()).cloned().collect();
-    let tools_value = tools_json(req);
-    // The forced opening and the tools to offer: `forced_call` (parse.rs
-    // 537-598, Python frontend.py 1013-1035), with the default Qwen opening
-    // (`<tool_call>\n<function=NAME>\n`, the same the dialect's
-    // `forced_opening` builds, serve/models/qwen.py 38-39). None for
-    // auto/none. A choice naming a tool the request lacks is a Python 400 at
-    // the API layer; this seam has no error door, so it falls back to the
-    // plain tools with no force.
-    let (tools, force) = match forced_call(
-        &choice_json(&req.tool_choice),
-        tools_value.as_ref().unwrap_or(&Value::Null),
-        None,
-    ) {
-        Ok(pair) => pair,
-        Err(_) => (tools_value, None),
     };
     RequestShape {
         cfg: ShapeConfig {
@@ -180,6 +195,7 @@ fn tools_json(req: &GenRequest) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::generate::ToolSpec;
     use crate::shaping::close::DialectTexts;
     use flowtilla_models::byte_tok::ByteTokenizer;
     use flowtilla_models::parse::OutputParser;
@@ -202,6 +218,7 @@ mod tests {
                 reasoning_ban: String::new(),
                 forced_call_ends_reply: false,
                 no_think_lead: String::new(),
+                none_effort: false,
             },
             marks: HashMap::new(),
             parser: OutputParser::new,
@@ -237,5 +254,93 @@ mod tests {
         assert!(shaped.cfg.caps.has_grammar, "a request with a grammar has one");
         assert_eq!(shaped.cfg.caps.soft_stops, m.caps.soft_stops, "rest copied");
         assert_eq!(shaped.cfg.caps.ban_allowed, m.caps.ban_allowed, "rest copied");
+    }
+
+    fn facts() -> SinkFacts {
+        SinkFacts {
+            max_context: 0,
+            prompt_len: 4,
+            prompt_ids: None,
+            prompt_ids_later: None,
+            prompt_clips: false,
+            batched: false,
+        }
+    }
+
+    /// `thinking_on` over the Python golden: every row's `thinking_on`
+    /// is the expected value. `enable_thinking` absent, `true`, `None`
+    /// and `0` all map to `reasoning.thinking = true` (Python's test is
+    /// `is not False`); only `false` maps to off.
+    #[test]
+    fn thinking_of_matches_the_python_thinking_on_golden() {
+        let Ok(doc) = serde_json::from_str::<Value>(include_str!("../../../tests/data/none_effort/thinking_on.json"))
+        else {
+            panic!("the none_effort golden parses");
+        };
+        let Some(rows) = doc.get("rows").and_then(Value::as_array) else {
+            panic!("the none_effort golden has a rows array");
+        };
+        assert!(!rows.is_empty(), "the golden has rows");
+        for row in rows {
+            let Some(none_effort) = row.get("none_effort").and_then(Value::as_bool) else {
+                panic!("row has a boolean none_effort: {row}");
+            };
+            let Some(kwargs) = row.get("kwargs") else {
+                panic!("row has kwargs: {row}");
+            };
+            let Some(expected) = row.get("thinking_on").and_then(Value::as_bool) else {
+                panic!("row has a boolean thinking_on: {row}");
+            };
+            let force = match row.get("force") {
+                Some(Value::Null) | None => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(other) => panic!("row force is null or a string: {other}"),
+            };
+            let mut req = GenRequest::text("hi".to_string(), 64);
+            req.reasoning.thinking = !matches!(kwargs.get("enable_thinking"), Some(Value::Bool(false)));
+            assert_eq!(
+                thinking_of(&req, none_effort, force.as_deref()),
+                expected,
+                "row {row} maps to thinking_of(none_effort={none_effort}, force={force:?})"
+            );
+        }
+    }
+
+    /// Through `request_shape`: a `none_effort` kit keeps thinking on
+    /// with thinking off and `ToolChoice::Auto` (no force), a named
+    /// forced tool bans it, and a raw request is off whatever
+    /// `none_effort` says.
+    #[test]
+    fn request_shape_applies_none_effort_and_force() {
+        let facts = facts();
+        let mut model = kit();
+        model.dialect.none_effort = true;
+
+        let mut auto = GenRequest::text("hi".to_string(), 64);
+        auto.reasoning.thinking = false;
+        assert!(
+            request_shape(&model, &auto, &facts).cfg.thinking,
+            "none_effort with no force opens a block"
+        );
+
+        let mut forced = GenRequest::text("hi".to_string(), 64);
+        forced.reasoning.thinking = false;
+        forced.tools = vec![ToolSpec::new("f".to_string(), "{}".to_string())];
+        forced.tool_choice = ToolChoice::Named("f".to_string());
+        assert!(
+            !request_shape(&model, &forced, &facts).cfg.thinking,
+            "a forced call with thinking off bans the block"
+        );
+
+        for none_effort in [false, true] {
+            let mut model = kit();
+            model.dialect.none_effort = none_effort;
+            let mut raw = GenRequest::text("hi".to_string(), 64);
+            raw.reasoning.raw = true;
+            assert!(
+                !request_shape(&model, &raw, &facts).cfg.thinking,
+                "a raw request is thinking-off with none_effort={none_effort}"
+            );
+        }
     }
 }

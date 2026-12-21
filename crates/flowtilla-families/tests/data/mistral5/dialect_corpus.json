@@ -1,0 +1,530 @@
+{
+ "effort_level": [
+  {
+   "input": "minimal",
+   "output": "low"
+  },
+  {
+   "input": "low",
+   "output": "low"
+  },
+  {
+   "input": "medium",
+   "output": "high"
+  },
+  {
+   "input": "high",
+   "output": "high"
+  },
+  {
+   "input": "xhigh",
+   "output": "max"
+  },
+  {
+   "input": "max",
+   "output": "max"
+  },
+  {
+   "input": "none",
+   "output": "none"
+  },
+  {
+   "input": "",
+   "output": ""
+  },
+  {
+   "input": "LOW",
+   "output": "LOW"
+  },
+  {
+   "input": "bogus",
+   "output": "bogus"
+  },
+  {
+   "error": "unknown reasoning effort 7: use none, low, medium, high or max",
+   "input": 7
+  },
+  {
+   "error": "unknown reasoning effort 0: use none, low, medium, high or max",
+   "input": 0
+  }
+ ],
+ "forced_opening": [
+  {
+   "input": null,
+   "output": "[TOOL_CALLS]"
+  },
+  {
+   "input": "",
+   "output": "[TOOL_CALLS]"
+  },
+  {
+   "input": "get_weather",
+   "output": "[TOOL_CALLS]get_weather[ARGS]"
+  },
+  {
+   "input": "naïve fn",
+   "output": "[TOOL_CALLS]naïve fn[ARGS]"
+  }
+ ],
+ "format_kwargs": [
+  {
+   "input": null,
+   "output": {}
+  },
+  {
+   "input": "text",
+   "output": {}
+  },
+  {
+   "input": {},
+   "output": {}
+  },
+  {
+   "input": {
+    "type": "text"
+   },
+   "output": {}
+  },
+  {
+   "input": {
+    "type": "json_object"
+   },
+   "output": {
+    "json_schema": {
+     "anyOf": [
+      {
+       "type": "object"
+      },
+      {
+       "type": "array"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "input": {
+    "json_schema": {
+     "schema": {
+      "properties": {
+       "a": {
+        "type": "integer"
+       }
+      },
+      "type": "object"
+     }
+    },
+    "type": "json_schema"
+   },
+   "output": {
+    "json_schema": {
+     "properties": {
+      "a": {
+       "type": "integer"
+      }
+     },
+     "type": "object"
+    }
+   }
+  },
+  {
+   "error": "KeyError",
+   "input": {
+    "json_schema": {},
+    "type": "json_schema"
+   }
+  },
+  {
+   "error": "KeyError",
+   "input": {
+    "type": "json_schema"
+   }
+  }
+ ],
+ "header": {
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/mistral5_dialect_fixtures.py",
+  "generated_by": "tools/mistral5_dialect_fixtures.py"
+ },
+ "literal_tags": [
+  {
+   "controls": [],
+   "output": [
+    [
+     "<|vision_start|>",
+     986627
+    ],
+    [
+     "</tool_response>",
+     986634
+    ],
+    [
+     "<tool_response>",
+     986633
+    ],
+    [
+     "<|vision_end|>",
+     986629
+    ],
+    [
+     "<|image_pad|>",
+     986628
+    ],
+    [
+     "<|video_pad|>",
+     986630
+    ],
+    [
+     "</tool_call>",
+     986631
+    ],
+    [
+     "<tool_call>",
+     986632
+    ],
+    [
+     "</think>",
+     986626
+    ],
+    [
+     "<think>",
+     986625
+    ]
+   ]
+  },
+  {
+   "controls": [
+    "[THINK]",
+    "[/THINK]",
+    "[TOOL_CALLS]",
+    "[ARGS]",
+    "</s>",
+    "[INST]"
+   ],
+   "output": [
+    [
+     "<|vision_start|>",
+     986627
+    ],
+    [
+     "</tool_response>",
+     986634
+    ],
+    [
+     "<tool_response>",
+     986633
+    ],
+    [
+     "<|vision_end|>",
+     986629
+    ],
+    [
+     "<|image_pad|>",
+     986628
+    ],
+    [
+     "<|video_pad|>",
+     986630
+    ],
+    [
+     "</tool_call>",
+     986631
+    ],
+    [
+     "[TOOL_CALLS]",
+     986642
+    ],
+    [
+     "<tool_call>",
+     986632
+    ],
+    [
+     "</think>",
+     986626
+    ],
+    [
+     "[/THINK]",
+     986641
+    ],
+    [
+     "<think>",
+     986625
+    ],
+    [
+     "[THINK]",
+     986640
+    ],
+    [
+     "[ARGS]",
+     986643
+    ],
+    [
+     "[INST]",
+     986645
+    ],
+    [
+     "</s>",
+     986644
+    ]
+   ]
+  }
+ ],
+ "spec": {
+  "answer_lead": "",
+  "call_newlines": 0,
+  "caps": {
+   "supports_parallel_tool_calls": true,
+   "supports_preserve_reasoning": true,
+   "supports_reasoning_effort": true,
+   "supports_system_role": true,
+   "supports_tool_calls": true
+  },
+  "forced_call_ends_reply": false,
+  "image_pad": "[IMG]",
+  "image_start": "",
+  "in_engine_vision": true,
+  "marked_controls": [],
+  "minimal_effort": false,
+  "name": "mistral5",
+  "none_effort": true,
+  "nothink_lead": "",
+  "reasoning_ban": "[THINK]",
+  "reasoning_close": "[/THINK]",
+  "reasoning_wrap_up": "",
+  "stop_texts": [
+   "</s>"
+  ],
+  "template_source": "mistral5 encoder (serve/models/mistral5.py)",
+  "thinks_in_blocks": false,
+  "uses_template_source": false,
+  "video_marker": "",
+  "video_max_tokens": 0,
+  "video_pad": "",
+  "vision_layers_key": "mistral5.vision.block_count"
+ },
+ "vision_check": [
+  {
+   "meta": {},
+   "result": "ok",
+   "vision": null
+  },
+  {
+   "meta": {
+    "gguf_kv": null
+   },
+   "result": "ok",
+   "vision": null
+  },
+  {
+   "meta": {
+    "gguf_kv": {}
+   },
+   "result": "ok",
+   "vision": null
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 0
+    }
+   },
+   "result": "ok",
+   "vision": null
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 30
+    }
+   },
+   "result": "ok",
+   "vision": null
+  },
+  {
+   "meta": {},
+   "result": "ok",
+   "vision": ""
+  },
+  {
+   "meta": {
+    "gguf_kv": null
+   },
+   "result": "ok",
+   "vision": ""
+  },
+  {
+   "meta": {
+    "gguf_kv": {}
+   },
+   "result": "ok",
+   "vision": ""
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 0
+    }
+   },
+   "result": "ok",
+   "vision": ""
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 30
+    }
+   },
+   "result": "ok",
+   "vision": ""
+  },
+  {
+   "meta": {},
+   "result": "this model file has no image encoder; drop --vision",
+   "vision": "dynamic"
+  },
+  {
+   "meta": {
+    "gguf_kv": null
+   },
+   "result": "this model file has no image encoder; drop --vision",
+   "vision": "dynamic"
+  },
+  {
+   "meta": {
+    "gguf_kv": {}
+   },
+   "result": "this model file has no image encoder; drop --vision",
+   "vision": "dynamic"
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 0
+    }
+   },
+   "result": "this model file has no image encoder; drop --vision",
+   "vision": "dynamic"
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 30
+    }
+   },
+   "result": "ok",
+   "vision": "dynamic"
+  },
+  {
+   "meta": {},
+   "result": "this model's images are encoded in the engine: --vision dynamic, not cpu",
+   "vision": "cpu"
+  },
+  {
+   "meta": {
+    "gguf_kv": null
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not cpu",
+   "vision": "cpu"
+  },
+  {
+   "meta": {
+    "gguf_kv": {}
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not cpu",
+   "vision": "cpu"
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 0
+    }
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not cpu",
+   "vision": "cpu"
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 30
+    }
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not cpu",
+   "vision": "cpu"
+  },
+  {
+   "meta": {},
+   "result": "this model's images are encoded in the engine: --vision dynamic, not 0",
+   "vision": "0"
+  },
+  {
+   "meta": {
+    "gguf_kv": null
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not 0",
+   "vision": "0"
+  },
+  {
+   "meta": {
+    "gguf_kv": {}
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not 0",
+   "vision": "0"
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 0
+    }
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not 0",
+   "vision": "0"
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 30
+    }
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not 0",
+   "vision": "0"
+  },
+  {
+   "meta": {},
+   "result": "this model's images are encoded in the engine: --vision dynamic, not off",
+   "vision": "off"
+  },
+  {
+   "meta": {
+    "gguf_kv": null
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not off",
+   "vision": "off"
+  },
+  {
+   "meta": {
+    "gguf_kv": {}
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not off",
+   "vision": "off"
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 0
+    }
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not off",
+   "vision": "off"
+  },
+  {
+   "meta": {
+    "gguf_kv": {
+     "mistral5.vision.block_count": 30
+    }
+   },
+   "result": "this model's images are encoded in the engine: --vision dynamic, not off",
+   "vision": "off"
+  }
+ ]
+}

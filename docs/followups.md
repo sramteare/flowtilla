@@ -2,6 +2,41 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Router keeps a live resident on a held card (2026-12-21)
+
+- `crates/flowtilla-router/src/choice.rs::place` keeps a model whose engine is live (`Resident`, `Loading` or `Parked`) on its active placement, even when its pick went stale and its active card became held. This diverges from `serve/router.py::Router._place`'s code (not its docstring, which says a model whose active placement is live keeps what it has): the Python code re-picks in R1.7 step 2 and ends the engine synchronously through `serve/service.py::Service.use` into `swap_out`, which the Rust core cannot do synchronously, so moving `active` first would meet the replica mid-unload. The hold on that card instead ends the resident through the hold's drain (rule R2.4, a graceful unload), after which the model picks again. A parity sweep must not change this back. — open (by design; revisit only with a synchronous move)
+- LOW (Opus review of stability (a)): a card "held" only by an outside process (rule R1.1(b), over `outside_mib`, no card hold) has no drain, so a live resident with a stale pick now stays on that busy card, where `serve/router.py::Router._placement_of` step 2 would move it. Not starvation (no holder waits). — open
+- LOW (same review): the live check in `choice::place` counts a `Parked` replica of the model wherever it is parked; it matters only if a parked copy can stand outside the model cache, which no path does today. — open
+- LOW (same review): the `end_with_flush.rs` core-level stop tests assert only that no kill is emitted; the positive "the engine is closed" checks live in the actor-level tests of the same file. `engine/tests/disk_tier_unload.rs` runs about 25 s of real time. — open
+
+## Python's other per-route socket timeouts are not ported (2026-12-21, STABILITY)
+
+- The two UI streams now arm Python's 5 s `handler.connection.settimeout(5)`
+  (`serve/util/ui_state.py::stream_state`, `serve/api/logs.py`) as
+  `TCP_USER_TIMEOUT` on the stream's own socket. Python's other per-route
+  socket timeouts are not ported: the 2 s control-body read
+  (`serve/handler_pages.py`, the control routes' body read) and the body
+  drain (`serve/handler.py`, `DRAIN_BODY_S`); they bound reads, and a slow
+  body sender holds a handler task until the client gives up.
+
+## Stats frame model order (2026-12-21, P4.8 combined console metrics)
+
+- Stats frame model order: Python orders `live.models` and `loaded_models` by last grant (`Router.active` is an
+  OrderedDict, `move_to_end` on every granted turn: least recently used first); Rust uses the input's order (config
+  order of the loaded models), because Flowtilla's router keeps `residents` in load order (design rule T12) and the
+  server has no view of it. True parity needs a router last-granted view. Display only; equal-time ties in
+  `loaded_requests` follow the same order.
+- Pool slot numbering (DeepSeek review of the same PR): v0.10.0 numbers a pool's slots across the pool
+  (`serve/router_status.py::RouterStatus._pool_slots` and `_slot_offsets`: a replica's request and slot rows get
+  the replica's offset added), in `requests`, `slots` and the combined `loaded_requests`. The Rust pool merge was
+  ported from basalt @ 0db0a4faa, before that renumbering, so pooled inputs keep each replica's own slot numbers.
+  The live input never builds pools (`router_object` writes `pools: {}`), so the live server is not affected;
+  port `_pool_slots`/`_slot_offsets` into the pool merge with a pooled golden when pools go live.
+
+## swap_log task id under plain cargo test (2026-12-21, found while testing #319)
+
+- `crates/flowtilla-router/tests/swap_log.rs` `a_dead_effect_task_leaves_its_start_saying_the_lost_end` (line 1045) asserts the tokio task id in the text (`task 2`, lines 1077 and 1109); tokio task ids come from one process-wide counter, so under plain `cargo test` (all tests in one process) it reads `task 12`-`task 27` and fails; it passes only under nextest (one process per test). Match the id as any number, or read it from the panicking task's `JoinError::id()`.
+
 ## Durable traces with OpenTelemetry (the user, 2026-12-17)
 
 - Spans per request (TM11, `telemetry/spans.rs`) and the OTLP exporter (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, server
@@ -147,7 +182,8 @@ LOW review findings that did not block a commit. Newest first.
 - DONE (p1/flaky2): ds_holds_fixes.rs:329 a_parked_repeat_with_a_dead_pid_is_refused_at_its_own_waiter has the same paused-clock exposure as the fixed actor_pid tests (a dead-pid probe on spawn_blocking + a parked settle lets tokio jump the clock over PID_PROBE_WAIT): move it to actor_pid.rs's spin helpers (settle_reading / beat_reading), or move those helpers into tests/common (MEDIUM: can flake the gate).
 - lane-a prep (LOW): sampling_keys.json header says 'the reference converts' logit_bias keys; it is the generator that converts {int(k): float(v)}. Fix the wording with LA1.
 - DONE (p1/lintreason): lint_allows.py crashes on an attribute with `reason = "..."` (e.g. #[expect(dead_code, reason = "...")]), reported by lane-bc: the lint list parser must skip key = value items (MEDIUM: the gate crashes instead of judging; blocks #[expect(.., reason)] use).
-- LC3 LOWs (lane-bc review, merged 7ed32d1): (1) gates.rs own_page/same_host read Origin/Host with to_str - a non-ASCII Origin skips the own-page check on /load,/unload,/sleep,/wake (read lossily like foreign_page); (2) trim_ascii_whitespace doc claims VT trimming it does not do, and differs from Python .strip() over Latin-1 (fails closed; fix doc, record the deviation); (3) an empty Origin gives 403 on /v1 POSTs where Python skips the check (handler.py:304); (4) 'Content-Length: 5, 5' skips the pre-check where Python answers 400 'invalid Content-Length'; (5) absolute-form targets are routed with CORS where Python 404s (not a bypass); (6) lan_addresses gives only the default-route IPv4 (security.py:71-75 resolves the hostname; fails closed); (8) cors_is_off_by_default's /health assertion cannot fail; (9) cors_rejects_control_chars's first loop only exercises hyper; (10) no tests pin bearer case-insensitivity, the x-api-key fallback, Bearer trimming, OPTIONS to an unknown non-/v1 path; (11) chat.rs Content-Length pre-check builds its 413 inline instead of body_too_large(cap); (12) a lone  in a key file is not a line end (Python universal newlines).
+- LC3 LOWs (lane-bc review, merged 7ed32d1): (1) gates.rs own_page/same_host read Origin/Host with to_str - a non-ASCII Origin skips the own-page check on /load,/unload,/sleep,/wake (read lossily like foreign_page); (2) trim_ascii_whitespace doc claims VT trimming it does not do, and differs from Python .strip() over Latin-1 (fails closed; fix doc, record the deviation); (3) an empty Origin gives 403 on /v1 POSTs where Python skips the check (handler.py:304); (4) 'Content-Length: 5, 5' skips the pre-check where Python answers 400 'invalid Content-Length'; (5) absolute-form targets are routed with CORS where Python 404s (not a bypass); (6) lan_addresses gives only the default-route IPv4 (security.py:71-75 resolves the hostname; fails closed); (8) cors_is_off_by_default's /health assertion cannot fail; (9) cors_rejects_control_chars's first loop only exercises hyper; (10) no tests pin bearer case-insensitivity, the x-api-key fallback, Bearer trimming, OPTIONS to an unknown non-/v1 path; (11) chat.rs Content-Length pre-check builds its 413 inline instead of body_too_large(cap); (12) a lone 
+ in a key file is not a line end (Python universal newlines).
 - LC5 brief MUST compute ServerConfig.host_names with security::host_names_for at start-up from allowed_hosts and trusted_origins (LC3 LOW 7: nothing keeps them in step otherwise), and drop the security.rs dead_code entry from tools/lint-allows.toml when it wires the start-up helpers. — DONE LC5a (`startup::host_names_of` over `security::host_names_for`; the dead_code allows are gone)
 - LC3 needs a DeepSeek review in the next review window (lane-bc: independent Claude review found no HIGH/MEDIUM).
 - LB0 LOWs (lane-bc, merged caa96e1): the vLLM fixtures are unchecked (no vLLM source on this machine; the README says so) - record real payloads in a GPU window; a huge chunk-size line in a request body makes the fake allocate it (the client is our own adapter); Step::Close sends FIN with no RST option; the fake has no write timeout on a client that stops reading.
@@ -155,7 +191,8 @@ LOW review findings that did not block a commit. Newest first.
 - LA5 part 1 LOWs (lane-a, merged 4658c88): split emits gap pieces where Python's findall drops them (unreachable: the pattern covers every character); Python's isdigit/int accept non-ASCII digits, the port does not; corpus case pc_span_negative maps a negative code-point offset to a misleading plain_bytes (fix the generator with LA5 part 2). Claude reran both corpus tests on phase1 with the pack (14:45): tokenizer_corpus and plain_cut_corpus PASS, 13/13.
 - LB3 LOWs (lane-bc, merged 89f9ee8): SSE CR-only line ends are not split; the SSE decoder rescans its buffer (quadratic up to 16 MiB); a 200 non-SSE body (engine ignored stream:true) ends as 'ended before it finished'; SGLang 'abort'/'server_interrupted' finishes map to done(Error) rather than an error; logprobs:0 gives nothing on llama.cpp, and llama.cpp refuses logprobs+tools+stream (surfaces as its 400); seed u64 vs llama.cpp's u32; top_logprobs > 20 (vLLM limit); an assistant tool-call-only message sends content: [] where OpenAI uses null; end() is reported before the aborted connection task has closed the socket; stream.rs is ~640 code lines, over lane-bc's own ~400 target (fold the head-bound helpers). LB3 needs a DeepSeek review in the next window.
 - C1 (merged 880c1d8): a build with the router's `internals` feature OFF (how the server binary builds) gives 42 warnings (module-root re-exports and items only the router's tests reach); no check.sh step compiles that configuration with -D warnings. Add a fast step `cargo check -p flowtilla-server` (internals off) and clear the warnings with pub(crate)/cfg(test) moves or listed allows (MEDIUM: production build hygiene).
-- LA1 LOWs (lane-a, merged 98e07e5): fields() does not split on  and U+001C-001F as Python's split() does (the prototype's choice: CR is data); the wire parser accepts some lines Python raises on (`T 5 junk`, `BADM 0 01`, bad optional DONE fields); split_err turns an i64 overflow into 0 and keeps duplicate keys; strip_prefix("ERR") vs Python's line[4:] for `ERR:x`; duplicate logit_bias ids are all sent; PMATCH keeps pairs past the batch size where Python ignores them; the wire-codec fuzz target waits for morning question 15.
+- LA1 LOWs (lane-a, merged 98e07e5): fields() does not split on 
+ and U+001C-001F as Python's split() does (the prototype's choice: CR is data); the wire parser accepts some lines Python raises on (`T 5 junk`, `BADM 0 01`, bad optional DONE fields); split_err turns an i64 overflow into 0 and keeps duplicate keys; strip_prefix("ERR") vs Python's line[4:] for `ERR:x`; duplicate logit_bias ids are all sent; PMATCH keeps pairs past the batch size where Python ignores them; the wire-codec fuzz target waits for morning question 15.
 - LB1 LOWs (lane-bc, merged 1e65551): llama-server's default split mode is layer, so its caps.multi_card 'tensor_parallel' is really pipeline-style; SGLang's /health runs a 1-token generation per poll and its 503 also means unhealthy/exiting; Maya's /health answers 200 while reloading or unloaded; vLLM, SGLang and Maya are multi-process, so P1/LB4 must signal the process group (P1 does); config gpu_shares accepts nan/inf/negatives silently; llama-server --alias splits on commas. Pending: append spec.engine_words and render the profile's cwd once P0a round 4 lands.
 - PRE-PR check.sh all at phase1-close (41b2076): every step PASS except mutants: the 1200 s budget covered only flowtilla-config and flowtilla-api (alphabetical), and 149 mutants survived there (config/cli.rs 59, api/openai.rs 43, config/sampling.rs 11, api/affinity.rs 11, config/schema.rs 8, config/placements.rs 8, config/profile.rs 7, api/errors.rs 2). Test-strength gap, not a behaviour bug: a hardening task per crate (config cli/schema first; api/openai after LC1 rewrites it), each run with MUTANTS_BUDGET_S raised and the crate filtered, every surviving mutant killed by a test or listed with a reason (MEDIUM). The other crates were not reached by the budget at all.
 - Docs review E-25 (LOW): rustdoc comments still name old paths or the pre-P0a design in `engine/src/backend.rs` (around lines 67-69) and `engine/src/openai_child/profile.rs` (lines 122 and 156); fix in the next round that touches those files.
@@ -532,7 +569,7 @@ Test dependencies
   `third_on_card` reads residents from their standing cards and never picks, but `cards_of`, `free_of` and `load_of`
   still can. Fix: read a resident's standing cards (active placement, else replica cards) in those readers, or
   thread a visited set through the pick. Test: two residents with stale picks and held active placements on one card.
-  — open
+  — done (residents with an active placement are read on its cards in `cards_of`; tests/cards_of_recursion.rs)
 
 ## Python-JSON value type for tool-call arguments (2026-12-21, T2.7 reviews)
 

@@ -16,7 +16,7 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
@@ -28,6 +28,7 @@ use tokio::time::Instant;
 use super::body::{json_response, msg_body};
 use super::gates;
 use super::{status, ServerConfig, Shared};
+use crate::conn::ConnInfo;
 
 /// How many UI streams may run at once: Python's `BoundedSemaphore(8)`
 /// (`serve/util/ui_state.py` 12).
@@ -44,8 +45,19 @@ pub const UI_STATE_REFRESH: Duration = Duration::from_secs(1);
 /// (`timeout=10`, `serve/util/ui_state.py` 64).
 pub const UI_STATE_HEARTBEAT: Duration = Duration::from_secs(10);
 
+/// The socket timeout armed on the stream's own socket before the loop:
+/// `serve/util/ui_state.py::stream_state` sets `handler.connection.settimeout(5)`
+/// first, so a client that stops reading is disconnected (the kernel resets
+/// the connection once unsent data has waited this long, `TCP_USER_TIMEOUT`).
+pub const UI_STATE_SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The bound on one frame's hand-off to its client: Python puts the same 5 s
-/// on the connection before the loop (`handler.connection.settimeout(5)`).
+/// on the connection before the loop (`serve/util/ui_state.py::stream_state`),
+/// so a blocked write raises and the `finally` releases the slot. The Rust
+/// body has no socket timeout of its own - when hyper stops polling it (a
+/// stalled write), only the producing task can end: it `send_timeout`s each
+/// frame with this bound, and on timeout the task ends and its permit goes
+/// back with it (the permit rides the producer's job, not the body).
 pub const UI_STATE_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The bound on one key read: the router's views are in-process and answer at
@@ -127,6 +139,12 @@ impl UiState {
     pub fn latest(&self) -> (u64, Option<Arc<String>>) {
         let published = self.published.borrow();
         (published.version, published.frame.clone())
+    }
+
+    /// Whether the frame-publishing worker task is currently running.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
     }
 
     /// Ends the worker and every stream, as `UIState.close` does on server
@@ -381,11 +399,34 @@ impl UiStateRoutes {
         }
     }
 
-    /// The app's route state over the `Shared` it already built.
-    pub(crate) fn from_shared(shared: Shared) -> Self {
-        Self {
-            state: Arc::new(UiState::new(shared, UiStateIntervals::default())),
+    /// The app's route state over the `Shared` it already built. When
+    /// `drain` is `Some`, a watcher waits on it and closes the publisher
+    /// when the drain flips (or the sender goes away), ending every open
+    /// stream instead of letting the drain wait the whole grace bound -
+    /// the Rust form of `serve/handler.py::Server.shutdown` calling
+    /// `UIState.close` (`serve/util/ui_state.py::UIState.close`). Only
+    /// spawned inside a tokio runtime; with no runtime there is no task
+    /// to watch on, and `None` spawns nothing (tests mounting the routes
+    /// directly close the state themselves).
+    pub(crate) fn from_shared(shared: Shared, drain: Option<watch::Receiver<bool>>) -> Self {
+        let state = Arc::new(UiState::new(shared, UiStateIntervals::default()));
+        if let Some(mut drain) = drain {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let watched = Arc::clone(&state);
+                handle.spawn(async move {
+                    loop {
+                        if *drain.borrow_and_update() {
+                            break;
+                        }
+                        if drain.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                    watched.close();
+                });
+            }
         }
+        Self { state }
     }
 
     /// The publisher behind the route, for a test that inspects its client
@@ -419,6 +460,13 @@ async fn stream_get(State(routes): State<UiStateRoutes>, req: Request) -> Respon
             &msg_body("Too many UI streams (maximum 8)"),
         );
     };
+    // The 5 s socket timeout (`serve/util/ui_state.py::stream_state` sets
+    // `handler.connection.settimeout(5)` before its loop): arm it on this
+    // stream's own socket now that the slot is taken, so a client that
+    // stops reading is disconnected.
+    if let Some(info) = req.extensions().get::<ConnectInfo<ConnInfo>>() {
+        info.0.set_stream_timeout(UI_STATE_SOCKET_TIMEOUT);
+    }
     state.start();
     let (frames_tx, frames_rx) = mpsc::channel(1);
     tokio::spawn(ui_stream_task(StreamJob {
@@ -428,28 +476,27 @@ async fn stream_get(State(routes): State<UiStateRoutes>, req: Request) -> Respon
         heartbeat: state.intervals.heartbeat,
         write_timeout: state.intervals.write_timeout,
         frames: frames_tx,
+        permit,
     }));
-    let stream = UiStream {
-        frames: frames_rx,
-        _permit: permit,
-    };
+    let stream = UiStream { frames: frames_rx };
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    // `serve/util/ui_state.py::stream_state` sets `handler.close_connection = True`: the socket closes when the stream ends, so no keep-alive connection outlives it.
+    headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
     let mut response = Response::new(Body::from_stream(stream));
     *response.headers_mut() = headers;
     response
 }
 
-/// The body stream of one UI client: the frames the producer task sends. The
-/// body ends when the producer ends, and a client that goes away drops the
-/// receiver, which ends the producer and returns its slot.
+/// The body stream of one UI client: the frames the producer task sends.
+/// The body holds no client slot - the permit rides the producer task (see
+/// [`StreamJob`]), so a stalled write ends the task and returns the slot even
+/// while hyper still holds this body. The body ends when the producer ends,
+/// and a client that goes away drops the receiver, which ends the producer.
 struct UiStream {
     frames: mpsc::Receiver<String>,
-    /// The stream's client slot: released when the body ends or the client
-    /// drops it, as Python's `stream_state` `finally` gives its semaphore back.
-    _permit: OwnedSemaphorePermit,
 }
 
 impl Stream for UiStream {
@@ -465,8 +512,12 @@ impl Stream for UiStream {
     }
 }
 
-/// Everything one stream's producer needs; its permit rides along and goes
-/// back when the task ends.
+/// Everything one stream's producer needs. The permit is part of it: the
+/// producer ends - and gives the slot back - with it, as Python's
+/// `serve/util/ui_state.py::stream_state` `finally` releases `state.clients`
+/// when its own loop ends (the 5 s socket timeout makes a blocked write
+/// raise). Holding it in the body instead would keep the slot while hyper
+/// stops polling a stalled write, locking out every later client with 503.
 struct StreamJob {
     /// The publisher kept alive for as long as the client's stream runs, so a
     /// handler's response body outlives the router state extraction.
@@ -476,12 +527,15 @@ struct StreamJob {
     heartbeat: Duration,
     write_timeout: Duration,
     frames: mpsc::Sender<String>,
+    permit: OwnedSemaphorePermit,
 }
 
-/// The frame producer of one UI client (`serve/util/ui_state.py` 57-76): sends
-/// a new frame whenever the shared version moves, a heartbeat when the stream
-/// has been idle for the heartbeat interval, and ends on the stop signal, a
-/// gone body or the write bound. The slot returns with the task.
+/// The frame producer of one UI client (`serve/util/ui_state.py::stream_state`):
+/// sends a new frame whenever the shared version moves, a heartbeat when the
+/// stream has been idle for the heartbeat interval, and ends on the stop
+/// signal, a gone body or the write bound. The slot returns with the task:
+/// the permit is held here, not in the body, so the write bound ending this
+/// task gives the slot back even while the body is still held by hyper.
 async fn ui_stream_task(job: StreamJob) {
     let StreamJob {
         state: _state,
@@ -490,6 +544,7 @@ async fn ui_stream_task(job: StreamJob) {
         heartbeat,
         write_timeout,
         frames,
+        permit: _permit,
     } = job;
     let mut version = 0_u64;
     let mut heartbeat_at = Instant::now() + heartbeat;

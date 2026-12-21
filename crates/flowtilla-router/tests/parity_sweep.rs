@@ -612,8 +612,10 @@ fn sleep_control_is_busy_with_two_residents() {
 }
 
 /// Python: tests/test_router.py::CoResidentRoutes::test_stop_closes_every_resident
-/// adapted: closing a resident's engine is the `Effect::Kill` of its process:
-/// the stop must name every resident's pid, not only the current one's.
+/// adapted: Python's `serve/router.py::Router.stop` kills nothing - the
+/// actor closes every resident's engine through its backend, so `Event::Stop`
+/// must kill neither resident's pid. That every resident is in fact closed
+/// is pinned at the actor level.
 #[test]
 fn stop_closes_every_resident() {
     let mut driver = driver_co();
@@ -637,8 +639,8 @@ fn stop_closes_every_resident() {
     let b_pid = pid_of(&driver, b_replica).expect("B's process");
     let effects = driver.step(Event::Stop);
     let killed = common::killed(&effects);
-    assert!(killed.contains(&a_pid), "A's engine is closed: {killed:?}");
-    assert!(killed.contains(&b_pid), "B's engine is closed: {killed:?}");
+    assert!(!killed.contains(&a_pid), "the stop kills nothing: {killed:?}");
+    assert!(!killed.contains(&b_pid), "the stop kills nothing: {killed:?}");
     assert!(driver.core().stopping);
 }
 

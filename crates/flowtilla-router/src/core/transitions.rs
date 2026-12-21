@@ -184,20 +184,7 @@ pub fn replica_pid(state: &ReplicaState) -> Option<u32> {
 /// The generation a replica's state is at.
 #[must_use]
 pub fn replica_generation(state: &ReplicaState) -> Option<Generation> {
-    match state {
-        ReplicaState::Cold => None,
-        ReplicaState::Loading { generation, .. }
-        | ReplicaState::Resident { generation, .. }
-        | ReplicaState::Parked { generation, .. }
-        | ReplicaState::Asleep { generation, .. }
-        | ReplicaState::Waking { generation, .. }
-        | ReplicaState::Parking { generation, .. }
-        | ReplicaState::Sleeping { generation, .. }
-        | ReplicaState::Unloading { generation, .. }
-        | ReplicaState::Exiting { generation, .. }
-        | ReplicaState::Killing { generation, .. }
-        | ReplicaState::Stuck { generation, .. } => Some(*generation),
-    }
+    state.generation()
 }
 
 /// The placement a replica's state carries, or `None` where it carries none
