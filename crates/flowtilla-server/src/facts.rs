@@ -417,7 +417,9 @@ impl EngineFacts {
     #[allow(clippy::option_option, reason = "the table's None over the watch's Option")]
     #[must_use]
     pub fn model_video_state(&self, model: flowtilla_router::api::ModelId) -> Option<Option<String>> {
-        self.replica_of.get(&model).and_then(|replica| self.video_state(*replica))
+        self.replica_of
+            .get(&model)
+            .and_then(|replica| self.video_state(*replica))
     }
 
     /// Whether the model reads video RIGHT NOW, as the three status routes read
