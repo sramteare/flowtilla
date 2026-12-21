@@ -6,7 +6,7 @@
 
 #![allow(clippy::doc_markdown, clippy::expect_used, clippy::unwrap_used)]
 
-use flowtilla_api::documents::expand_documents;
+use flowtilla_api::documents::{expand_documents, NONPRINTABLE_RANGES};
 use serde_json::Value;
 
 fn parts() -> Vec<Value> {
@@ -49,6 +49,27 @@ fn parts_match_the_python_goldens() {
 }
 
 #[test]
+fn nonprintable_ranges_match_the_golden_table() {
+    let data: Value =
+        serde_json::from_str(include_str!("data/documents/p41_documents.json")).expect("the golden file is JSON");
+    let golden: Vec<(u32, u32)> = data["nonprintable_ranges"]
+        .as_array()
+        .expect("the golden file has a nonprintable_ranges list")
+        .iter()
+        .map(|pair| {
+            let pair = pair.as_array().expect("a range is a pair");
+            (
+                u32::try_from(pair[0].as_u64().expect("range lo is a number"))
+                    .expect("range lo fits in u32"),
+                u32::try_from(pair[1].as_u64().expect("range hi is a number"))
+                    .expect("range hi fits in u32"),
+            )
+        })
+        .collect();
+    assert_eq!(&golden, NONPRINTABLE_RANGES);
+}
+
+#[test]
 fn rust_differs_cases_are_pinned() {
     let cases = parts();
     let mut names: Vec<&str> = cases
@@ -70,6 +91,7 @@ fn rust_differs_cases_are_pinned() {
             "input_file_file_url",
             "pdf_application_pdf",
             "pdf_empty_media",
+            "pdf_leading_0b_empty_media",
             "pdf_leading_whitespace_empty_media",
             "pdf_octet_stream_media",
             "pk_bytes_naming_word_part",

@@ -290,7 +290,488 @@
    },
    "rust_differs": "PDF documents are not read by this server yet (text documents are)",
    "rust_error": "document 'document': PDF documents are not read by this server yet (text documents are)"
+  },
+  {
+   "name": "two_documents",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nONE\n</document>\n\n",
+        "type": "text"
+       },
+       {
+        "text": "\n\n<document name=\"document\">\nTWO\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "data": "ONE",
+         "type": "text"
+        },
+        "type": "document"
+       },
+       {
+        "source": {
+         "data": "TWO",
+         "type": "text"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "top_level_file_block_dropped",
+   "out": {
+    "messages": []
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {
+         "file_data": "data:text/plain;base64,aGk=",
+         "filename": "x.txt"
+        },
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "top_level_input_file_block_dropped",
+   "out": {
+    "messages": []
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file_data": "data:text/plain;base64,aGk=",
+        "type": "input_file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "docx_document",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\n\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "data": "UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAARAAAAd29yZC9kb2N1bWVudC54bWw8eC8+UEsDBBQAAAAAAAAAIQArhCYSBAAAAAQAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDx4Lz5QSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAEQAAAAAAAAAAAAAAgAEAAAAAd29yZC9kb2N1bWVudC54bWxQSwECFAMUAAAAAAAAACEAK4QmEgQAAAAEAAAAEwAAAAAAAAAAAAAAgAEzAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLBQYAAAAAAgACAIAAAABoAAAAAAA=",
+         "media_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+         "type": "base64"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "rust_differs": "Office documents are not read by this port",
+   "rust_error": "document 'document': Word (.docx) documents are not read by this server yet (text documents are)"
+  },
+  {
+   "name": "url_document",
+   "out": {
+    "error": "document 'report.pdf': image source refused by server policy: the client's address is unknown, so an http(s) URL needs --image-url-host HOST on the server. A data: URL always works."
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "type": "url",
+         "url": "https://example.com/report.pdf"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "rust_differs": "URL documents are not fetched by this port",
+   "rust_error": "document 'report.pdf': documents named by URL or path are not read by this server yet; send the file's bytes"
+  },
+  {
+   "name": "refusal_no_source",
+   "out": {
+    "error": "a document block needs a source object"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_file_source",
+   "out": {
+    "error": "document: this server keeps no files, so a file_id cannot be read; send the file's bytes as a base64 source"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "file_id": "file-1",
+         "type": "file"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_url_without_url",
+   "out": {
+    "error": "a url document needs source.url"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "type": "url"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_unknown_source",
+   "out": {
+    "error": "document source type 'bogus' is not supported (base64, text and content are)"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "type": "bogus"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_pages_on_text",
+   "out": {
+    "error": "document 'document': pages are named in PDF documents only"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "pages": "1",
+        "source": {
+         "data": "bm90IGEgcGRm",
+         "media_type": "text/plain",
+         "type": "base64"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_non_utf8",
+   "out": {
+    "error": "document 'document' is not UTF-8 text"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "data": "/w==",
+         "media_type": "text/plain",
+         "type": "base64"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_invalid_base64",
+   "out": {
+    "error": "document source.data is not valid base64"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "data": "!!!",
+         "media_type": "text/plain",
+         "type": "base64"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_non_string_media",
+   "out": {
+    "error": "a document's source.media_type must be a string"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "data": "eA==",
+         "media_type": 42,
+         "type": "base64"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_text_non_string",
+   "out": {
+    "error": "a text document's source.data must be a string"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "data": 123,
+         "type": "text"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_content_bad_block",
+   "out": {
+    "error": "a content document holds text and image blocks only"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "content": [
+          {
+           "source": "x",
+           "type": "video"
+          }
+         ],
+         "type": "content"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
   }
+ ],
+ "nonprintable_ranges": [
+  [
+   0,
+   31
+  ],
+  [
+   127,
+   160
+  ],
+  [
+   173,
+   173
+  ],
+  [
+   1536,
+   1541
+  ],
+  [
+   1564,
+   1564
+  ],
+  [
+   1757,
+   1757
+  ],
+  [
+   1807,
+   1807
+  ],
+  [
+   2192,
+   2193
+  ],
+  [
+   2274,
+   2274
+  ],
+  [
+   5760,
+   5760
+  ],
+  [
+   6158,
+   6158
+  ],
+  [
+   8192,
+   8207
+  ],
+  [
+   8232,
+   8239
+  ],
+  [
+   8287,
+   8292
+  ],
+  [
+   8294,
+   8303
+  ],
+  [
+   12288,
+   12288
+  ],
+  [
+   57344,
+   63743
+  ],
+  [
+   65279,
+   65279
+  ],
+  [
+   65529,
+   65531
+  ],
+  [
+   69821,
+   69821
+  ],
+  [
+   69837,
+   69837
+  ],
+  [
+   78896,
+   78911
+  ],
+  [
+   113824,
+   113827
+  ],
+  [
+   119155,
+   119162
+  ],
+  [
+   917505,
+   917505
+  ],
+  [
+   917536,
+   917631
+  ],
+  [
+   983040,
+   1048573
+  ],
+  [
+   1048576,
+   1114109
+  ]
  ],
  "openai": [
   {
@@ -511,6 +992,244 @@
    },
    "rust_differs": "URL documents are not fetched by this port",
    "rust_error": "document 'report.txt': documents named by URL or path are not read by this server yet; send the file's bytes"
+  },
+  {
+   "name": "input_file_document_alone",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nINPUT FILE\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file_data": "data:text/plain;base64,SU5QVVQgRklMRQ==",
+        "type": "input_file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "input_file_document_beside_text",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "before",
+        "type": "text"
+       },
+       {
+        "text": "\n\n<document name=\"document\">\nIN\n</document>\n\n",
+        "type": "text"
+       },
+       {
+        "text": "after",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "before",
+        "type": "text"
+       },
+       {
+        "file_data": "data:text/plain;base64,SU4=",
+        "type": "input_file"
+       },
+       {
+        "text": "after",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "document_part_in_chat",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nCHAT DOC\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": {
+         "data": "CHAT DOC",
+         "type": "text"
+        },
+        "type": "document"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "file_document_line_wrapped_base64",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nhello\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {
+         "file_data": "aGVs\nbG8="
+        },
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_missing_file_object",
+   "out": {
+    "error": "a file part needs a \"file\" object with file_data"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_file_no_data",
+   "out": {
+    "error": "a file part needs file_data (a data: URL with the file's bytes) or file_url"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {},
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_non_string_file_data",
+   "out": {
+    "error": "file: file_data must be a string"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {
+         "file_data": 123
+        },
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_pages_on_text",
+   "out": {
+    "error": "document 'document': pages are named in PDF documents only"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {
+         "file_data": "data:text/plain;base64,bm90IGEgcGRm",
+         "pages": "1"
+        },
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_image_png_media",
+   "out": {
+    "error": "document 'document': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "file": {
+         "file_data": "data:image/png;base64,iVBORw=="
+        },
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   }
   }
  ],
  "parts": [
@@ -733,6 +1452,86 @@
    "content": [
     {
      "file": {
+      "file_data": "QR=="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_trailing_bits_qr",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nA\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "QUJ="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_trailing_bits_quj",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nAB\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "QQ="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_one_padding_char_qq",
+   "out": {
+    "error": "file file_data is not valid base64"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "QQ==QQ=="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_double_data_qq_qq",
+   "out": {
+    "error": "file file_data is not valid base64"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "Q==="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_single_char_q",
+   "out": {
+    "error": "file file_data is not valid base64"
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
       "file_data": 123
      },
      "type": "file"
@@ -824,6 +1623,25 @@
     "items": [
      {
       "text": "<document name=\"document\">\nempty media\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "file": {
+      "file_data": "data:text/plain;base64\u001f,aGk="
+     },
+     "type": "file"
+    }
+   ],
+   "name": "file_data_base64_param_trailing_1f",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nhi\n</document>",
       "type": "text"
      }
     ]
@@ -1837,6 +2655,167 @@
   {
    "content": [
     {
+     "source": {
+      "data": "c1",
+      "type": "text"
+     },
+     "title": "t\u0080\u009f",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_with_c1_controls",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"t\u0080\u009f\">\nc1\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "nel",
+      "type": "text"
+     },
+     "title": "a\u0085b",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_with_85",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"a\u0085b\">\nnel\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "eA==",
+      "media_type": "image/png",
+      "type": "base64"
+     },
+     "title": "a\u00a0b",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_nbsp_in_error",
+   "out": {
+    "error": "document 'a\\xa0b': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "eA==",
+      "media_type": "image/png",
+      "type": "base64"
+     },
+     "title": "a\u3000b",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_ideographic_space_in_error",
+   "out": {
+    "error": "document 'a\\u3000b': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "eA==",
+      "media_type": "image/png",
+      "type": "base64"
+     },
+     "title": "a\u2003b",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_em_space_in_error",
+   "out": {
+    "error": "document 'a\\u2003b': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "eA==",
+      "media_type": "image/png",
+      "type": "base64"
+     },
+     "title": "a\u0890b",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_arabic_format_in_error",
+   "out": {
+    "error": "document 'a\\u0890b': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "eA==",
+      "media_type": "image/png",
+      "type": "base64"
+     },
+     "title": "a\udb40\udc01b",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_tag_in_error",
+   "out": {
+    "error": "document 'a\\U000e0001b': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "eA==",
+      "media_type": "image/png",
+      "type": "base64"
+     },
+     "title": "t\u0080\u009f",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_c1_in_error",
+   "out": {
+    "error": "document 't\\x80\\x9f': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "eA==",
+      "media_type": "image/png",
+      "type": "base64"
+     },
+     "title": "a\u0085b",
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_title_85_in_error",
+   "out": {
+    "error": "document 'a\\x85b': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+   }
+  },
+  {
+   "content": [
+    {
      "context": "See below",
      "source": {
       "data": "with context",
@@ -2039,6 +3018,24 @@
       "type": "text"
      }
     ]
+   },
+   "rust_differs": "PDF documents are not read by this server yet (text documents are)",
+   "rust_error": "document 'document': PDF documents are not read by this server yet (text documents are)"
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "CyVQREYtMS40IHg=",
+      "media_type": "",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "pdf_leading_0b_empty_media",
+   "out": {
+    "error": "document 'document' could not be read as a PDF: Stream has ended unexpectedly"
    },
    "rust_differs": "PDF documents are not read by this server yet (text documents are)",
    "rust_error": "document 'document': PDF documents are not read by this server yet (text documents are)"
@@ -2261,6 +3258,47 @@
     "items": [
      {
       "text": "<document name=\"document\">\nspaced\n\nend\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "bGVhZGluZyAxZg==",
+      "media_type": "\u001ftext/plain",
+      "type": "base64"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "anthropic_base64_media_leading_1f",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\nleading 1f\n</document>",
+      "type": "text"
+     }
+    ]
+   }
+  },
+  {
+   "content": [
+    {
+     "source": {
+      "data": "a\u001c\nb\u001f",
+      "type": "text"
+     },
+     "type": "document"
+    }
+   ],
+   "name": "clean_python_whitespace_1c_1f",
+   "out": {
+    "items": [
+     {
+      "text": "<document name=\"document\">\na\nb\n</document>",
       "type": "text"
      }
     ]
@@ -2703,6 +3741,211 @@
    },
    "rust_differs": "URL documents are not fetched by this port",
    "rust_error": "document 'x.txt': documents named by URL or path are not read by this server yet; send the file's bytes"
+  },
+  {
+   "name": "input_file_in_tool_output_list",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nOUT LIST\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "tool"
+     }
+    ]
+   },
+   "req": {
+    "input": [
+     {
+      "call_id": "c1",
+      "output": [
+       {
+        "file_data": "data:text/plain;base64,T1VUIExJU1Q=",
+        "type": "input_file"
+       }
+      ],
+      "type": "function_call_output"
+     }
+    ]
+   }
+  },
+  {
+   "name": "input_file_in_instructions",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nINSTR\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "system"
+     }
+    ]
+   },
+   "req": {
+    "input": [],
+    "instructions": [
+     {
+      "file_data": "data:text/plain;base64,SU5TVFI=",
+      "type": "input_file"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_no_data",
+   "out": {
+    "code": "unsupported_parameter",
+    "error": "only files given as file_data (a data: URL with the file's bytes) or file_url are read; this server keeps no files",
+    "param": "input[0].content[0].file_data"
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "type": "input_file"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_non_utf8",
+   "out": {
+    "code": null,
+    "error": "document 'document' is not UTF-8 text",
+    "param": null
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "data:text/plain;base64,/w==",
+        "type": "input_file"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_media_not_read",
+   "out": {
+    "code": null,
+    "error": "document 'document': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)",
+    "param": null
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "data:image/png;base64,iVBORw==",
+        "type": "input_file"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   }
+  },
+  {
+   "name": "refusal_pages_on_text",
+   "out": {
+    "code": null,
+    "error": "document 'document': pages are named in PDF documents only",
+    "param": null
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "data:text/plain;base64,bm90IGEgcGRm",
+        "pages": "1",
+        "type": "input_file"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   }
+  },
+  {
+   "name": "line_wrapped_base64_accepted",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\">\nhello\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "aGVs\nbG8=",
+        "type": "input_file"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   }
+  },
+  {
+   "name": "pdf_input_file",
+   "out": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "<document name=\"document\" pages=\"1\">\n[page 1]\nHello\n</document>",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "req": {
+    "input": [
+     {
+      "content": [
+       {
+        "file_data": "data:application/pdf;base64,JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA0NCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDEwMCA3MDAgVGQgKEhlbGxvKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMyOCAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjM5OAolJUVPRgo=",
+        "type": "input_file"
+       }
+      ],
+      "role": "user",
+      "type": "message"
+     }
+    ]
+   },
+   "rust_differs": "PDF documents are not read by this server yet (text documents are)",
+   "rust_error": "document 'document': PDF documents are not read by this server yet (text documents are)"
   }
  ]
 }

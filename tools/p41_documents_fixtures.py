@@ -21,6 +21,9 @@ Writes crates/flowtilla-api/tests/data/documents/p41_documents.json:
     "responses"  `serve.api.responses.input_messages(req)`, a ResponsesError
                  recorded as {"error", "param", "code"} and a plain ValueError
                  as {"error", "param": None, "code": None}.
+    "nonprintable_ranges"  merged [lo, hi] code point ranges where
+                 `not chr(c).isprintable()` and `unicodedata.category(chr(c))`
+                 is not "Cn" (surrogates skipped), for `py_str_repr`.
 
 API messages are recorded as {"role", "content": norm_content(...)} (see below).
 
@@ -36,6 +39,7 @@ import io
 import json
 import os
 import sys
+import unicodedata
 import zipfile
 from pathlib import Path
 import importlib.util as _pin_importlib
@@ -127,6 +131,25 @@ def url_rust_error(name: str) -> str:
             "send the file's bytes")
 
 
+def nonprintable_ranges() -> list:
+    ranges = []
+    start = prev = None
+    for code in range(0x110000):
+        if 0xD800 <= code <= 0xDFFF:
+            continue
+        if not chr(code).isprintable() and unicodedata.category(chr(code)) != "Cn":
+            if start is None:
+                start = prev = code
+            elif code == prev + 1:
+                prev = code
+            else:
+                ranges.append([start, prev])
+                start = prev = code
+    if start is not None:
+        ranges.append([start, prev])
+    return ranges
+
+
 # ---------------------------------------------------------------- part shapes
 
 
@@ -200,6 +223,13 @@ def parts() -> list:
         parts_case("file_data_line_wrapped_base64_spaces", [file_part({"file_data": "aGVs bG8="})]),
         parts_case("file_data_invalid_base64", [file_part({"file_data": "!!!not-base64!!!"})]),
         parts_case("file_data_unpadded_base64", [file_part({"file_data": "QQ"})]),
+        # Non-canonical trailing bits are accepted by `base64.b64decode`;
+        # missing or excess padding is refused.
+        parts_case("file_data_trailing_bits_qr", [file_part({"file_data": "QR=="})]),
+        parts_case("file_data_trailing_bits_quj", [file_part({"file_data": "QUJ="})]),
+        parts_case("file_data_one_padding_char_qq", [file_part({"file_data": "QQ="})]),
+        parts_case("file_data_double_data_qq_qq", [file_part({"file_data": "QQ==QQ=="})]),
+        parts_case("file_data_single_char_q", [file_part({"file_data": "Q==="})]),
         parts_case("file_data_non_string", [file_part({"file_data": 123})]),
         parts_case("file_data_empty_then_file_id", [file_part({"file_data": "", "file_id": "file-9"})]),
         parts_case("file_data_empty_only", [file_part({"file_data": ""})]),
@@ -211,6 +241,11 @@ def parts() -> list:
         ]),
         parts_case("file_data_empty_media_base64", [
             file_part({"file_data": "data:;base64," + b64(b"empty media")}),
+        ]),
+        # Python `str.strip()` whitespace includes U+001F, so the parameter
+        # is still `base64`.
+        parts_case("file_data_base64_param_trailing_1f", [
+            file_part({"file_data": "data:text/plain;base64\x1f,aGk="}),
         ]),
         # file_url: refused by this port (URL/path fetch), checked before the fetch.
         parts_case(
@@ -342,6 +377,31 @@ def parts() -> list:
         parts_case("anthropic_title_with_double_quote", [doc_text("quoted", title='say "hi"')]),
         parts_case("anthropic_title_with_both_quotes", [doc_text("quoted", title="both ' and \"x\"")]),
         parts_case("anthropic_title_with_control_chars", [doc_text("ctrl", title="a\x01\x02b\x7fc")]),
+        # `_quoted` replaces only U+0000-U+001F and U+007F, so C1 controls stay.
+        parts_case("anthropic_title_with_c1_controls", [doc_text("c1", title="t\x80\x9f")]),
+        parts_case("anthropic_title_with_85", [doc_text("nel", title="a\x85b")]),
+        # `repr()` of a name in an error: Zs and Cf characters are escaped.
+        parts_case("anthropic_title_nbsp_in_error", [
+            doc_base64(b64(b"x"), "image/png", title="a\xa0b"),
+        ]),
+        parts_case("anthropic_title_ideographic_space_in_error", [
+            doc_base64(b64(b"x"), "image/png", title="a\u3000b"),
+        ]),
+        parts_case("anthropic_title_em_space_in_error", [
+            doc_base64(b64(b"x"), "image/png", title="a\u2003b"),
+        ]),
+        parts_case("anthropic_title_arabic_format_in_error", [
+            doc_base64(b64(b"x"), "image/png", title="a\u0890b"),
+        ]),
+        parts_case("anthropic_title_tag_in_error", [
+            doc_base64(b64(b"x"), "image/png", title="a\U000e0001b"),
+        ]),
+        parts_case("anthropic_title_c1_in_error", [
+            doc_base64(b64(b"x"), "image/png", title="t\x80\x9f"),
+        ]),
+        parts_case("anthropic_title_85_in_error", [
+            doc_base64(b64(b"x"), "image/png", title="a\x85b"),
+        ]),
         parts_case("anthropic_context_given", [doc_text("with context", context="See below")]),
         parts_case("anthropic_context_empty", [doc_text("no context", context="")]),
         parts_case("anthropic_context_non_string", [doc_text("no context", context=42)]),
@@ -367,6 +427,10 @@ def parts() -> list:
         ], rust_differs=PDF_REASON, rust_error=pdf_rust_error()),
         parts_case("pdf_leading_whitespace_empty_media", [
             doc_base64(b64(b"  \n" + PDF_BYTES), ""),
+        ], rust_differs=PDF_REASON, rust_error=pdf_rust_error()),
+        # Python `bytes.lstrip()` also strips \x0b.
+        parts_case("pdf_leading_0b_empty_media", [
+            doc_base64(b64(b"\x0b%PDF-1.4 x"), ""),
         ], rust_differs=PDF_REASON, rust_error=pdf_rust_error()),
         parts_case("pdf_non_pdf_bytes_application_pdf", [
             doc_base64(b64(b"hello not a pdf"), "application/pdf"),
@@ -412,6 +476,13 @@ def parts() -> list:
         ]),
         parts_case("clean_file_data_text", [
             file_part({"file_data": data_url("text/plain", b"  spaced  \r\n\r\n\r\nend  \n")}),
+        ]),
+        # Python whitespace U+001C-U+001F in `_read`'s media strip and `_clean`'s rstrip/strip.
+        parts_case("anthropic_base64_media_leading_1f", [
+            doc_base64(b64(b"leading 1f"), "\x1ftext/plain"),
+        ]),
+        parts_case("clean_python_whitespace_1c_1f", [
+            doc_text("a\x1c\nb\x1f"),
         ]),
         # expand_documents padding.
         parts_case("padding_document_first", [
@@ -556,6 +627,69 @@ def anthropic_cases() -> list:
         anthropic_case("pdf_document", {"messages": [
             {"role": "user", "content": [doc_base64(b64(PDF_BYTES), "application/pdf")]},
         ]}, rust_differs=PDF_REASON, rust_error=pdf_rust_error()),
+        anthropic_case("two_documents", {"messages": [
+            {"role": "user", "content": [doc_text("ONE"), doc_text("TWO")]},
+        ]}),
+        anthropic_case("top_level_file_block_dropped", {"messages": [
+            {"role": "user", "content": [
+                file_part({"file_data": data_url("text/plain", b"hi"), "filename": "x.txt"}),
+            ]},
+        ]}),
+        anthropic_case("top_level_input_file_block_dropped", {"messages": [
+            {"role": "user", "content": [
+                input_file_part(file_data=data_url("text/plain", b"hi")),
+            ]},
+        ]}),
+        anthropic_case("docx_document", {"messages": [
+            {"role": "user", "content": [doc_base64(b64(DOCX_BYTES), WORD_MEDIA)]},
+        ]}, rust_differs="Office documents are not read by this port",
+            rust_error=office_rust_error("document", "Word (.docx)")),
+        anthropic_case("url_document", {"messages": [
+            {"role": "user", "content": [
+                {"type": "document", "source": {"type": "url", "url": "https://example.com/report.pdf"}},
+            ]},
+        ]}, rust_differs="URL documents are not fetched by this port",
+            rust_error=url_rust_error("report.pdf")),
+        anthropic_case("refusal_no_source", {"messages": [
+            {"role": "user", "content": [{"type": "document"}]},
+        ]}),
+        anthropic_case("refusal_file_source", {"messages": [
+            {"role": "user", "content": [
+                {"type": "document", "source": {"type": "file", "file_id": "file-1"}},
+            ]},
+        ]}),
+        anthropic_case("refusal_url_without_url", {"messages": [
+            {"role": "user", "content": [
+                {"type": "document", "source": {"type": "url"}},
+            ]},
+        ]}),
+        anthropic_case("refusal_unknown_source", {"messages": [
+            {"role": "user", "content": [
+                {"type": "document", "source": {"type": "bogus"}},
+            ]},
+        ]}),
+        anthropic_case("refusal_pages_on_text", {"messages": [
+            {"role": "user", "content": [
+                doc_base64(b64(b"not a pdf"), "text/plain", pages="1"),
+            ]},
+        ]}),
+        anthropic_case("refusal_non_utf8", {"messages": [
+            {"role": "user", "content": [doc_base64(b64(b"\xff"), "text/plain")]},
+        ]}),
+        anthropic_case("refusal_invalid_base64", {"messages": [
+            {"role": "user", "content": [doc_base64("!!!", "text/plain")]},
+        ]}),
+        anthropic_case("refusal_non_string_media", {"messages": [
+            {"role": "user", "content": [
+                {"type": "document", "source": {"type": "base64", "media_type": 42, "data": b64(b"x")}},
+            ]},
+        ]}),
+        anthropic_case("refusal_text_non_string", {"messages": [
+            {"role": "user", "content": [doc_text(123)]},
+        ]}),
+        anthropic_case("refusal_content_bad_block", {"messages": [
+            {"role": "user", "content": [doc_content([{"type": "video", "source": "x"}])]},
+        ]}),
     ]
 
 
@@ -594,6 +728,45 @@ def openai_cases() -> list:
             {"role": "user", "content": [file_part({"file_url": "https://example.com/report.txt"})]},
         ]}, rust_differs="URL documents are not fetched by this port",
             rust_error=url_rust_error("report.txt")),
+        openai_case("input_file_document_alone", {"messages": [
+            {"role": "user", "content": [
+                input_file_part(file_data=data_url("text/plain", b"INPUT FILE")),
+            ]},
+        ]}),
+        openai_case("input_file_document_beside_text", {"messages": [
+            {"role": "user", "content": [
+                {"type": "text", "text": "before"},
+                input_file_part(file_data=data_url("text/plain", b"IN")),
+                {"type": "text", "text": "after"},
+            ]},
+        ]}),
+        openai_case("document_part_in_chat", {"messages": [
+            {"role": "user", "content": [doc_text("CHAT DOC")]},
+        ]}),
+        openai_case("file_document_line_wrapped_base64", {"messages": [
+            {"role": "user", "content": [
+                file_part({"file_data": "aGVs\nbG8="}),
+            ]},
+        ]}),
+        openai_case("refusal_missing_file_object", {"messages": [
+            {"role": "user", "content": [{"type": "file"}]},
+        ]}),
+        openai_case("refusal_file_no_data", {"messages": [
+            {"role": "user", "content": [file_part({})]},
+        ]}),
+        openai_case("refusal_non_string_file_data", {"messages": [
+            {"role": "user", "content": [file_part({"file_data": 123})]},
+        ]}),
+        openai_case("refusal_pages_on_text", {"messages": [
+            {"role": "user", "content": [
+                file_part({"file_data": data_url("text/plain", b"not a pdf"), "pages": "1"}),
+            ]},
+        ]}),
+        openai_case("refusal_image_png_media", {"messages": [
+            {"role": "user", "content": [
+                file_part({"file_data": data_url("image/png", b"\x89PNG")}),
+            ]},
+        ]}),
     ]
 
 
@@ -638,6 +811,43 @@ def responses_cases() -> list:
             ]},
         ]}, rust_differs="URL documents are not fetched by this port",
             rust_error=url_rust_error("x.txt")),
+        responses_case("input_file_in_tool_output_list", {"input": [
+            {"type": "function_call_output", "call_id": "c1", "output": [
+                {"type": "input_file", "file_data": data_url("text/plain", b"OUT LIST")},
+            ]},
+        ]}),
+        responses_case("input_file_in_instructions", {
+            "instructions": [input_file_part(file_data=data_url("text/plain", b"INSTR"))],
+            "input": [],
+        }),
+        responses_case("refusal_no_data", {"input": [
+            {"type": "message", "role": "user", "content": [input_file_part()]},
+        ]}),
+        responses_case("refusal_non_utf8", {"input": [
+            {"type": "message", "role": "user", "content": [
+                input_file_part(file_data=data_url("text/plain", b"\xff")),
+            ]},
+        ]}),
+        responses_case("refusal_media_not_read", {"input": [
+            {"type": "message", "role": "user", "content": [
+                input_file_part(file_data=data_url("image/png", b"\x89PNG")),
+            ]},
+        ]}),
+        responses_case("refusal_pages_on_text", {"input": [
+            {"type": "message", "role": "user", "content": [
+                input_file_part(file_data=data_url("text/plain", b"not a pdf"), pages="1"),
+            ]},
+        ]}),
+        responses_case("line_wrapped_base64_accepted", {"input": [
+            {"type": "message", "role": "user", "content": [
+                input_file_part(file_data="aGVs\nbG8="),
+            ]},
+        ]}),
+        responses_case("pdf_input_file", {"input": [
+            {"type": "message", "role": "user", "content": [
+                input_file_part(file_data=data_url("application/pdf", PDF_BYTES)),
+            ]},
+        ]}, rust_differs=PDF_REASON, rust_error=pdf_rust_error()),
     ]
 
 
@@ -647,6 +857,7 @@ def render() -> str:
         "anthropic": anthropic_cases(),
         "openai": openai_cases(),
         "responses": responses_cases(),
+        "nonprintable_ranges": nonprintable_ranges(),
     }
     return json.dumps(data, indent=1, sort_keys=True) + "\n"
 
