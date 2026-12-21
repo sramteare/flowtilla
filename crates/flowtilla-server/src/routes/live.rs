@@ -92,6 +92,10 @@ struct LiveEntry {
     /// The client's own id (`x-client-request-id`), an answer-now's other
     /// name for the request (Python `LiveRequest.client_id`).
     client_id: Option<String>,
+    /// The request's `/api/monitor` row id when telemetry records it: a
+    /// Flowtilla addition, so the web page's Answer now can name a request it
+    /// read there (the monitor draws its own ids, never the response id).
+    monitor_id: Option<String>,
     /// The conversation the request belongs to, the raw session string
     /// (Python `LiveRequest.session`).
     session: Option<String>,
@@ -212,6 +216,7 @@ impl LiveRegistry {
             LiveEntry {
                 request_id,
                 client_id,
+                monitor_id: None,
                 session,
                 state: LiveState::Queued,
                 thinking,
@@ -219,6 +224,15 @@ impl LiveRegistry {
             },
         );
         id
+    }
+
+    /// Record the request's `/api/monitor` row id, so answer-now finds it by
+    /// that id too.
+    pub fn set_monitor_id(&self, id: LiveId, monitor_id: String) {
+        let mut inner = self.lock();
+        if let Some(entry) = inner.live.get_mut(&id) {
+            entry.monitor_id = Some(monitor_id);
+        }
     }
 
     /// The turn is granted: record whether the request runs with thinking.
@@ -267,7 +281,11 @@ impl LiveRegistry {
     pub fn close(&self, id: LiveId) {
         let mut inner = self.lock();
         let Some(entry) = inner.live.remove(&id) else { return };
-        for key in [Some(entry.request_id.clone()), entry.client_id.clone()] {
+        for key in [
+            Some(entry.request_id.clone()),
+            entry.client_id.clone(),
+            entry.monitor_id.clone(),
+        ] {
             let Some(key) = key else { continue };
             inner.finished.retain(|(known, _)| *known != key);
             inner.finished.push_back((key, entry.request_id.clone()));
@@ -358,6 +376,13 @@ impl LiveRegistry {
                         .values()
                         .rev()
                         .find(|entry| entry.client_id.as_deref() == Some(request_id))
+                })
+                .or_else(|| {
+                    inner
+                        .live
+                        .values()
+                        .rev()
+                        .find(|entry| entry.monitor_id.as_deref() == Some(request_id))
                 });
         }
         // The session's newest live request.
@@ -493,6 +518,21 @@ mod tests {
             .answer_now(Some("client-9"), None)
             .expect("the client id names it");
         assert_eq!(ok.request_id, "chatcmpl-1");
+    }
+
+    #[test]
+    fn answer_now_finds_a_request_by_its_monitor_id() {
+        let registry = LiveRegistry::new();
+        let id = open(&registry, "chatcmpl-1", None, None, Some(true));
+        registry.set_monitor_id(id, "00000000002a".into());
+        registry.prompt(id);
+        registry
+            .answer_now(Some("00000000002a"), None)
+            .expect("the monitor id names it");
+        registry.close(id);
+        let err = registry.answer_now(Some("00000000002a"), None).expect_err("finished");
+        assert_eq!((err.status, err.code), (409, "not_thinking"));
+        assert_eq!(err.state, Some(LiveState::Finished));
     }
 
     #[test]
