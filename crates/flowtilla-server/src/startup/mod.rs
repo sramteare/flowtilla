@@ -136,6 +136,7 @@ pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config 
         idle_sleep: idle_bound(settings.idle_sleep()),
         idle_unload: idle_bound(settings.idle_unload()),
         replace_grace: replace_grace_of(settings.args.replace_grace),
+        replace_drain: settings.args.replace_drain,
         swap_fewest_tokens: swap_fewest_tokens_of(settings.args.swap_policy.as_deref()),
         swap_fairness: swap_fairness_of(settings.args.swap_fairness.as_deref()),
         ..flowtilla_router::api::Config::default()
@@ -1863,6 +1864,22 @@ mod tests {
         let router = router_from_words(&[]);
         assert!(!router.swap_fewest_tokens);
         assert_eq!(router.swap_fairness, 3);
+    }
+
+    #[test]
+    fn replace_drain_reaches_router_config() {
+        assert!(router_from_words(&["--replace-drain"]).replace_drain);
+        assert!(!router_from_words(&[]).replace_drain);
+        let given = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"replace-drain": true}
+        });
+        let (_cli, settings) = file_settings(&[], &given, "replace-drain-server-section.json");
+        assert!(
+            router_config(&settings).replace_drain,
+            "the file key reaches the router"
+        );
     }
 
     #[test]

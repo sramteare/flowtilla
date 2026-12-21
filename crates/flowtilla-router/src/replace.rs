@@ -183,7 +183,10 @@ fn displaced(core: &Core, model: ModelId, placement: PlacementId) -> bool {
 /// engine is being ended for it.
 ///
 /// - A queued turn of the model wins: that turn loads it, so the entry goes
-///   and nothing more is done.
+///   and nothing more is done - except for a Shrink whose ending is still in
+///   flight (not yet Cold): the queued turn cannot load the model until the
+///   swap's or hold's ending answers, and dropping the entry then would let
+///   [`shrink_mark`] mark and log it again on the next event.
 /// - Else every replica is Cold, the model is out of [`Core::residents`] and
 ///   the unload's claim is gone: the ending finished - the entry goes, and a
 ///   preload turn is queued so the load picks again and lands on the preferred
@@ -208,11 +211,6 @@ fn reload(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
             // not drop it.
             continue;
         }
-        if queued(core, model) {
-            // The queued turn will load it; nothing more to do.
-            core.replacing.remove(&model);
-            continue;
-        }
         let all_cold = core.models.get(&model).is_some_and(|entry| {
             entry.replicas.iter().all(|replica| {
                 core.replicas
@@ -220,6 +218,12 @@ fn reload(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
                     .is_some_and(|replica_entry| matches!(replica_entry.state, ReplicaState::Cold))
             })
         });
+        let shrink_in_flight = kind == ReplaceKind::Shrink && !all_cold;
+        if queued(core, model) && !shrink_in_flight {
+            // The queued turn will load it; nothing more to do.
+            core.replacing.remove(&model);
+            continue;
+        }
         let all_resident = core.models.get(&model).is_some_and(|entry| {
             entry.replicas.iter().all(|replica| {
                 core.replicas

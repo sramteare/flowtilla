@@ -15,6 +15,7 @@ use crate::schema::{self, error, ConfigError, ConfigFile};
 
 /// The server's own command-line options; a `--config` file names the same
 /// options without the dashes.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Parser, Default)]
 pub struct ServerArgs {
     /// the TCP port to listen on
@@ -52,6 +53,9 @@ pub struct ServerArgs {
     /// (Python `--idle-unload`, `serve/config.py:816`: a float of seconds)
     #[arg(long, allow_hyphen_values = true)]
     pub idle_unload: Option<f64>,
+    /// drain a busy model to move it back to a preferred placement (needs --replace-grace; off by default)
+    #[arg(long)]
+    pub replace_drain: bool,
     /// re-place a resident model on a more preferred placement once it has had no requests this many seconds; 0 = off
     #[arg(long, allow_hyphen_values = true)]
     pub replace_grace: Option<f64>,

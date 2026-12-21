@@ -19,6 +19,7 @@ use crate::core::types::{
 };
 
 /// The configuration values the rules read (R1.1, R3.1, R4.7).
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// Whether a model whose cards are all free loads beside the others (T3,
