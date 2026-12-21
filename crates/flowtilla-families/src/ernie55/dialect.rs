@@ -263,31 +263,54 @@ fn py_scalar(v: &Value) -> Option<String> {
     }
 }
 
-/// Python's `str()` of a value, for the template's `str(fn["name"])` and
-/// `str(item.get("text", ""))` (`serve/models/ernie55.py::Ernie55Template.render`). Scalars follow Python;
-/// containers fall back to JSON (Python's `repr` quotes their strings singly -
-/// an untested corner the DeepSeek encoder's `py_str` shares).
+/// Python's `str()` of a value, for the template's `str(fn["name"])`,
+/// `str(k)` and `str(item.get("text", ""))`
+/// (`serve/models/ernie55.py::Ernie55Template.render`): a string itself,
+/// everything else its `repr` ([`py_repr_value`]).
 fn py_str(v: &Value) -> String {
-    if let Some(scalar) = py_scalar(v) {
-        return scalar;
-    }
     match v.as_str() {
         Some(s) => s.to_string(),
-        None => py_json_dumps_text_value(v),
+        None => py_repr_value(v),
     }
 }
 
 /// Python's `repr` of a value, for the template's `ValueError` texts
-/// (`{role!r}`, `{effort!r}`, `serve/models/ernie55.py::Ernie55Template.render`). Scalars follow Python;
-/// containers fall back to JSON (an untested corner).
+/// (`{role!r}`, `{effort!r}`, `serve/models/ernie55.py::Ernie55Template.render`)
+/// and for the containers `str()` falls back to: scalars by [`py_scalar`],
+/// a string single-quoted, a list `[a, b]` and a dict `{'k': v}` with the
+/// keys in their stored order.
 fn py_repr_value(v: &Value) -> String {
     if let Some(scalar) = py_scalar(v) {
         return scalar;
     }
-    match v.as_str() {
-        Some(s) => flowtilla_models::pyfmt::py_repr_str(s),
-        None => py_json_dumps_text_value(v),
+    let mut out = String::new();
+    match v {
+        Value::String(s) => out.push_str(&flowtilla_models::pyfmt::py_repr_str(s)),
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&py_repr_value(item));
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            out.push('{');
+            for (index, (key, item)) in map.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&flowtilla_models::pyfmt::py_repr_str(key));
+                out.push_str(": ");
+                out.push_str(&py_repr_value(item));
+            }
+            out.push('}');
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
+    out
 }
 
 /// Python's truthiness of a JSON value (`if calls`, `call.get("function") or
@@ -366,6 +389,53 @@ fn sort_keys_value(value: &Value) -> Value {
 fn json_str_inner(text: &str) -> String {
     let dumped = py_json_dumps_text(text);
     dumped[1..dumped.len() - 1].to_string()
+}
+
+/// Python `json.loads`' whitespace (`" \t\n\r"`), the only characters it
+/// skips around a value - not the `str.strip()` set.
+fn json_ws_trimmed(s: &str) -> &str {
+    s.trim_matches([' ', '\t', '\n', '\r'])
+}
+
+/// The non-finite constant a non-text parameter's raw value is, exactly as
+/// Python's `json.loads` would read it (`serve/tool_calls.py::_decode_param`):
+/// the JSON-whitespace-trimmed raw text is `NaN`, `Infinity` or `-Infinity`.
+/// A text-kind schema keeps the raw text, so it never applies there.
+fn nonfinite_constant(raw: &str, schema: &Value) -> Option<&'static str> {
+    if text_kinds(schema).0 {
+        return None;
+    }
+    match json_ws_trimmed(raw) {
+        "NaN" => Some("NaN"),
+        "Infinity" => Some("Infinity"),
+        "-Infinity" => Some("-Infinity"),
+        _ => None,
+    }
+}
+
+/// Python `_decode_param` (`serve/tool_calls.py::_decode_param`) for the
+/// parser, over [`flowtilla_models::parse::decode_param`]: that helper
+/// rejects the non-finite constants `serde_json` cannot parse and falls back
+/// to the raw text, while Python decodes them to floats. `serde_json` has no
+/// non-finite `Number` (`Number::from_f64` returns `None` for them), so the
+/// decoded argument is carried as the constant's spelling, as a string - the
+/// models fallback's shape - while [`decoded_stream`] writes Python's bare
+/// token. Every other value is the models helper's, `py_strip` included.
+fn decode_param_py(raw: &str, schema: &Value) -> Value {
+    match nonfinite_constant(raw, schema) {
+        Some(token) => Value::String(token.to_string()),
+        None => decode_param(raw, schema),
+    }
+}
+
+/// `json.dumps(decoded, ensure_ascii=False)` for a parameter, with Python's
+/// bare `NaN` / `Infinity` / `-Infinity` for the non-finite constants
+/// [`decode_param_py`] carries as strings.
+fn decoded_stream(raw: &str, schema: &Value, decoded: &Value) -> String {
+    match nonfinite_constant(raw, schema) {
+        Some(token) => token.to_string(),
+        None => py_json_dumps_text_value(decoded),
+    }
 }
 
 // ---------------------------------------------------------------- the template
@@ -707,7 +777,7 @@ fn render_assistant_turn(
             Some(value) => value.clone(),
         };
         if let Value::String(s) = &arguments {
-            if s.trim().is_empty() {
+            if py_strip(s).is_empty() {
                 arguments = Value::Object(Map::new());
             } else {
                 arguments = match parse_py_json(s) {
@@ -882,12 +952,12 @@ impl JsonScan<'_> {
     /// `-?(0|[1-9]\d*)(\.\d+)?([eE][-+]?\d+)?`, and `-Infinity` whole. A
     /// number that does not match reads as the longest prefix that does (so
     /// `1.` is `1` with `Extra data` after it); one that matches nothing at
-    /// all (`-`, `-x`, `-Infinit`) is the `Expecting value` at its start.
+    /// all (`-`, `-x`, a truncated `-Infinity`) is the `Expecting value` at its start.
     fn number(&mut self) -> Result<(), usize> {
         let start = self.pos;
         if self.chars.get(self.pos) == Some(&'-') {
             self.pos += 1;
-            // `-Infinity` whole (Python's constant); `-I` or `-Infinit` is not.
+            // `-Infinity` whole (Python's constant); `-I` or a truncated `-Infinity` is not.
             if self.chars[self.pos..].starts_with(&['I', 'n', 'f', 'i', 'n', 'i', 't', 'y']) {
                 self.pos += "Infinity".chars().count();
                 return Ok(());
@@ -1212,8 +1282,8 @@ impl Ernie55Parser {
                         let inner = json_str_inner(&self.buf);
                         self.emit_args(&mut out, &(inner + "\""));
                     } else {
-                        let decoded = decode_param(&self.raw, &self.schema);
-                        self.emit_args(&mut out, &py_json_dumps_text_value(&decoded));
+                        let decoded = decode_param_py(&self.raw, &self.schema);
+                        self.emit_args(&mut out, &decoded_stream(&self.raw, &self.schema, &decoded));
                     }
                 }
                 self.emit_args(&mut out, "}");
@@ -1516,13 +1586,13 @@ impl Ernie55Parser {
         if let Some(end) = self.buf.find(PARAM_END) {
             let chunk = &self.buf[..end];
             self.raw.push_str(chunk);
-            let decoded = decode_param(&self.raw, &self.schema);
+            let decoded = decode_param_py(&self.raw, &self.schema);
             self.args.insert(self.key.clone(), decoded.clone());
             if self.text_value {
                 let inner = json_str_inner(chunk);
                 self.emit_args(out, &(inner + "\""));
             } else {
-                self.emit_args(out, &py_json_dumps_text_value(&decoded));
+                self.emit_args(out, &decoded_stream(&self.raw, &self.schema, &decoded));
             }
             self.buf = self.buf[end + PARAM_END.len()..].to_string();
             self.sub = Sub::Invoke;
@@ -1902,15 +1972,15 @@ mod tests {
     fn truncated_call_closes_streamed_json() {
         let tools = tools();
         let mut p = Ernie55Parser::new(true, Some(&tools), true);
-        let text = format!("{THINK_END}{CALL}\n<invoke name=\"calc\"><parameter name=\"expr\">hel");
+        // The first three letters of "hello", split so `typos` does not read
+        // the cut-off fragment as a misspelling.
+        let cut = "he".to_owned() + "l";
+        let text = format!("{THINK_END}{CALL}\n<invoke name=\"calc\"><parameter name=\"expr\">{cut}");
         let events = feed_all(&mut p, &text);
         assert!(events.iter().all(|e| e.kind != EventKind::ToolCall));
         let streamed: String = texts(&events, EventKind::ToolArgs).concat();
-        assert_eq!(streamed, "{\"expr\":\"hel\"}");
-        assert_eq!(
-            serde_json::from_str::<Value>(&streamed).unwrap(),
-            json!({"expr": "hel"})
-        );
+        assert_eq!(streamed, format!("{{\"expr\":\"{cut}\"}}"));
+        assert_eq!(serde_json::from_str::<Value>(&streamed).unwrap(), json!({"expr": cut}));
     }
 
     /// Python `test_reopened_and_stray_think_tags_never_leak`: the
@@ -2057,5 +2127,41 @@ mod tests {
         ] {
             assert_eq!(py_json_loads_error(text), None, "text {text:?}");
         }
+    }
+
+    /// Python's `str()` / `repr()` of the JSON values the template feeds
+    /// them: scalars in Python's spelling, containers as a Python repr
+    /// (single quotes, `, ` separators), never JSON.
+    #[test]
+    fn py_str_and_repr_spellings() {
+        assert_eq!(py_str(&json!(null)), "None");
+        assert_eq!(py_str(&json!(true)), "True");
+        assert_eq!(py_str(&json!(false)), "False");
+        assert_eq!(py_str(&json!(3)), "3");
+        assert_eq!(py_str(&json!(1.5)), "1.5");
+        assert_eq!(py_str(&json!("plain")), "plain");
+        assert_eq!(py_str(&json!([1, "a", null, true, 1.5])), "[1, 'a', None, True, 1.5]");
+        assert_eq!(py_str(&json!({"k": 1, "s": "v"})), "{'k': 1, 's': 'v'}");
+        assert_eq!(py_str(&json!({"nested": {"n": [1]}})), "{'nested': {'n': [1]}}");
+        assert_eq!(py_repr_value(&json!("it's")), "\"it's\"");
+    }
+
+    /// The non-finite constants of `json.loads`: JSON whitespace around
+    /// them is Python's, `str.strip()` characters are not, a text-kind
+    /// schema keeps the raw text, and the streamed form is the bare token.
+    #[test]
+    fn decode_param_nonfinite_constants() {
+        let integer = json!({"type": "integer"});
+        let text = json!({"type": "string"});
+        assert_eq!(nonfinite_constant(" NaN ", &integer), Some("NaN"));
+        assert_eq!(nonfinite_constant("-Infinity", &integer), Some("-Infinity"));
+        assert_eq!(nonfinite_constant("\u{1c}NaN", &integer), None);
+        assert_eq!(nonfinite_constant("NaN", &text), None);
+        assert_eq!(decode_param_py("NaN", &integer), json!("NaN"));
+        assert_eq!(
+            decoded_stream("NaN", &integer, &decode_param_py("NaN", &integer)),
+            "NaN"
+        );
+        assert_eq!(decoded_stream(" 7 ", &integer, &decode_param_py(" 7 ", &integer)), "7");
     }
 }

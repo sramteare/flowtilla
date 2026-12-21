@@ -89,7 +89,7 @@ fn the_render_goldens_match() {
     }
     assert_eq!(
         renders.len(),
-        52,
+        75,
         "the corpus carries the render cases: {}",
         renders.len()
     );
@@ -197,7 +197,7 @@ fn the_parser_goldens_match() {
     }
     assert_eq!(
         parsers.len(),
-        144,
+        374,
         "the corpus carries the parser cases: {}",
         parsers.len()
     );

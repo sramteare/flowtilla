@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import subprocess
@@ -75,6 +76,22 @@ WEATHER_TOOLS = [{
     "parameters": {
         "type": "object",
         "properties": {"city": {"type": "string"}, "days": {"type": "integer"}},
+    },
+}]
+
+# A tool with one integer, one number, one boolean and one string parameter:
+# the typed keys of the Python-built-in cases below (and `unknown`, absent
+# from its properties, is the untyped key).
+WS_TOOLS = [{
+    "name": "ws",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "count": {"type": "integer"},
+            "ratio": {"type": "number"},
+            "flag": {"type": "boolean"},
+            "label": {"type": "string"},
+        },
     },
 }]
 
@@ -256,11 +273,161 @@ RENDER_CASES = [
             {"function": {"name": "ping"}},
         ]},
     ], {"enable_thinking": False}),
+    # Python `str.strip()` with no argument: every `str.isspace()` character,
+    # including U+001C-U+001F, U+0085, U+00A0 and U+3000, which Rust's `trim`
+    # does not strip. Preserve-thinking is on in every case here.
+    ("reasoning_only_1c_1f", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a", "reasoning_content": chr(0x1c) + chr(0x1f)},
+    ], {"preserve_thinking": True}),
+    ("reasoning_only_85", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a", "reasoning_content": chr(0x85)},
+    ], {"preserve_thinking": True}),
+    ("reasoning_only_3000", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a", "reasoning_content": chr(0x3000)},
+    ], {"preserve_thinking": True}),
+    ("reasoning_only_a0", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a", "reasoning_content": chr(0xa0)},
+    ], {"preserve_thinking": True}),
+    ("reasoning_padded_1c_1f", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a", "reasoning_content": " " + chr(0x1c) + " x " + chr(0x1f) + " "},
+    ], {"preserve_thinking": True}),
+    # `arguments.strip()` decides the empty string case; `json.loads` then
+    # takes only " \t\n\r" as whitespace, so U+001F around `{}` is an error
+    # while U+001C and U+2028 alone are blank.
+    ("tool_args_string_1c", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": chr(0x1c)}},
+        ]},
+    ], {}),
+    ("tool_args_string_2028", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": chr(0x2028)}},
+        ]},
+    ], {}),
+    ("tool_args_string_1f_braces_1f", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": chr(0x1f) + "{}" + chr(0x1f)}},
+        ]},
+    ], {}),
+    # `str(fn["name"])`: None, True, a number, a list and a dict are their
+    # Python repr, not JSON.
+    ("tool_name_none", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": None, "arguments": {}}},
+        ]},
+    ], {}),
+    ("tool_name_true", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": True, "arguments": {}}},
+        ]},
+    ], {}),
+    ("tool_name_3", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": 3, "arguments": {}}},
+        ]},
+    ], {}),
+    ("tool_name_1_5", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": 1.5, "arguments": {}}},
+        ]},
+    ], {}),
+    ("tool_name_list", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": [1, "a"], "arguments": {}}},
+        ]},
+    ], {}),
+    ("tool_name_dict", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": {"k": 1}, "arguments": {}}},
+        ]},
+    ], {}),
+    # `str(k)` for a dict (not string) argument: single-key cases, so the
+    # `sorted(arguments)` order cannot hide a spelling difference. The
+    # stored messages carry the key as its `str()` spelling (see
+    # `_stored_messages`); the render is taken from the original key.
+    ("tool_key_none", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": {None: "v"}}},
+        ]},
+    ], {}),
+    ("tool_key_true", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": {True: "v"}}},
+        ]},
+    ], {}),
+    ("tool_key_3", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": {3: "v"}}},
+        ]},
+    ], {}),
+    ("tool_key_1_5", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": {1.5: "v"}}},
+        ]},
+    ], {}),
+    # `str(item.get("text", ""))` for a content part.
+    ("content_part_text_none", [{"role": "user", "content": [{"type": "text", "text": None}]}], {}),
+    ("content_part_text_false", [{"role": "user", "content": [{"type": "text", "text": False}]}], {}),
+    ("content_part_text_2", [{"role": "user", "content": [{"type": "text", "text": 2}]}], {}),
+    # `body.strip("\n")` strips exactly newline characters from the joined
+    # turns; the content's own leading/trailing newlines and CRLFs stay.
+    ("body_content_newlines", [{"role": "user", "content": "\n\nq\n\n"}], {}),
+    ("body_content_crlf", [{"role": "user", "content": "\r\nq\r\n"}], {}),
 ]
 
 
+def _stored_messages(messages):
+    """The messages as the goldens file can hold them.
+
+    A tool call's argument keys as their `str()` spelling: serde_json object
+    keys are strings, so a non-string Python key (None, True, 3, 1.5) cannot
+    survive the file, while the render uses only `str(k)`, so the spelling is
+    the render-relevant key. Nested argument values keep their keys:
+    `json.dumps` in `_json` coerces them the same way the file does.
+    """
+    if not isinstance(messages, list):
+        return messages
+    stored = []
+    for msg in messages:
+        if not isinstance(msg, dict) or not isinstance(msg.get("tool_calls"), list):
+            stored.append(msg)
+            continue
+        calls = []
+        for call in msg["tool_calls"]:
+            if not isinstance(call, dict):
+                calls.append(call)
+                continue
+            fn = call.get("function") if isinstance(call.get("function"), dict) else call
+            assert isinstance(fn, dict)
+            if not isinstance(fn.get("arguments"), dict):
+                calls.append(call)
+                continue
+            fn_stored = dict(fn, arguments={str(k): v for k, v in fn["arguments"].items()})
+            calls.append(dict(call, function=fn_stored) if "function" in call else fn_stored)
+        stored.append(dict(msg, tool_calls=calls))
+    return stored
+
+
 def render_case(name, messages, kwargs):
-    case = {"name": name, "messages": messages, "kwargs": kwargs}
+    case = {"name": name, "messages": _stored_messages(messages), "kwargs": kwargs}
     try:
         out = T.render(messages, **kwargs)
         case["ok"] = True
@@ -270,6 +437,24 @@ def render_case(name, messages, kwargs):
         case["error"] = type(e).__name__
         case["message"] = str(e)
     return case
+
+
+def _stored_value(value):
+    """A decoded argument as the goldens file can hold it.
+
+    Python's `json.loads` accepts NaN and Infinity, but serde_json has no
+    non-finite Number (`Number::from_f64` returns None), and the models
+    `decode_param` fallback carries the raw spelling as a string. The
+    goldens therefore record a non-finite float in that same spelling; the
+    streamed `tool_args` (checked separately) carry Python's bare token.
+    """
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+    if isinstance(value, dict):
+        return {k: _stored_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_stored_value(v) for v in value]
+    return value
 
 
 def parse_case(name, text, thinking=True, cuts=None, tools=None, stream_tools=True):
@@ -285,7 +470,7 @@ def parse_case(name, text, thinking=True, cuts=None, tools=None, stream_tools=Tr
     events += p.finish()
     reasoning = "".join(e.text for e in events if e.kind == "reasoning")
     content = "".join(e.text for e in events if e.kind == "content")
-    calls = [{"name": e.call.name, "arguments": e.call.arguments} for e in events if e.kind == "tool_call"]
+    calls = [{"name": e.call.name, "arguments": _stored_value(e.call.arguments)} for e in events if e.kind == "tool_call"]
     streamed, order = {}, []
     for e in events:
         if e.kind == "tool_start":
@@ -402,6 +587,51 @@ V010_CASES = [
      False, f'{CALL}\n<invoke name="ca\nlc"><parameter name="expr">1</parameter></invoke>\n{CALL_END}', TOOLS),
 ]
 
+# Python-built-in cases: `lstrip()` with no argument before the four tags
+# (every `str.isspace()` character, not only Rust's whitespace set),
+# `_decode_param`'s `strip()` / `json.loads` for typed and untyped keys,
+# and a text value carrying U+2028 and NUL. Each is fed whole and at the
+# existing step cuts (1, 2, 3, 7) in `build()`.
+W_CASES = []
+for _label, _ws in [
+    ("1c", chr(0x1c)), ("85", chr(0x85)), ("3000", chr(0x3000)),
+    ("a0", chr(0xa0)), ("0b", chr(0x0b)), ("0c", chr(0x0c)),
+]:
+    W_CASES.append((
+        f"ws_before_invoke_{_label}", True,
+        f'{THINK_END}{CALL}{_ws}<invoke name="ws"><parameter name="count">1</parameter></invoke>\n{CALL_END}',
+        WS_TOOLS))
+    W_CASES.append((
+        f"ws_before_parameter_{_label}", True,
+        f'{THINK_END}{CALL}\n<invoke name="ws">{_ws}<parameter name="count">1</parameter></invoke>\n{CALL_END}',
+        WS_TOOLS))
+    W_CASES.append((
+        f"ws_before_invoke_end_{_label}", True,
+        f'{THINK_END}{CALL}\n<invoke name="ws"><parameter name="count">1</parameter>{_ws}</invoke>\n{CALL_END}',
+        WS_TOOLS))
+    W_CASES.append((
+        f"ws_before_call_end_{_label}", True,
+        f'{THINK_END}{CALL}\n<invoke name="ws"><parameter name="count">1</parameter></invoke>{_ws}{CALL_END}',
+        WS_TOOLS))
+for _key, _kind in [("count", "integer"), ("ratio", "number"), ("flag", "boolean"), ("unknown", "untyped")]:
+    for _vlabel, _value in [
+        ("space_null", " null "), ("1c_null", chr(0x1c) + "null" + chr(0x1c)),
+        ("NaN", "NaN"), ("Infinity", "Infinity"), ("-Infinity", "-Infinity"),
+    ]:
+        W_CASES.append((
+            f"decode_{_kind}_{_key}_{_vlabel}", True,
+            f'{THINK_END}{CALL}\n<invoke name="ws"><parameter name="{_key}">{_value}</parameter></invoke>\n{CALL_END}',
+            WS_TOOLS))
+_ws_special = "x" + chr(0x2028) + "y" + chr(0x00) + "z"
+W_CASES.append((
+    "value_2028_and_nul_label", True,
+    f'{THINK_END}{CALL}\n<invoke name="ws"><parameter name="label">{_ws_special}</parameter></invoke>\n{CALL_END}',
+    WS_TOOLS))
+W_CASES.append((
+    "value_2028_and_nul_unknown", True,
+    f'{THINK_END}{CALL}\n<invoke name="ws"><parameter name="unknown">{_ws_special}</parameter></invoke>\n{CALL_END}',
+    WS_TOOLS))
+
 # The parallel-calls case at three split regimes (the Python test's cuts).
 PARALLEL_TEXT = (
     f"let me compute{THINK_END}Running tools."
@@ -426,6 +656,11 @@ def build():
             cuts = list(range(step, len(text), step))
             parsers.append(parse_case(f"{name}_step{step}", text, thinking=thinking, cuts=cuts, tools=TOOLS))
     for name, thinking, text, tools in V010_CASES:
+        parsers.append(parse_case(name, text, thinking=thinking, tools=tools))
+        for step in (1, 2, 3, 7):
+            cuts = list(range(step, len(text), step))
+            parsers.append(parse_case(f"{name}_step{step}", text, thinking=thinking, cuts=cuts, tools=tools))
+    for name, thinking, text, tools in W_CASES:
         parsers.append(parse_case(name, text, thinking=thinking, tools=tools))
         for step in (1, 2, 3, 7):
             cuts = list(range(step, len(text), step))
