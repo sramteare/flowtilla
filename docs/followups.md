@@ -6,6 +6,15 @@ LOW review findings that did not block a commit. Newest first.
 
 - The graceful-stop drain goes beyond basalt v0.10.0: on the first SIGTERM/SIGINT the server enters a `Settling` phase, stops admitting turn requests and waits up to `--stop-drain-s` seconds (default 300) for admitted ones to finish before the router stop. Python (`serve/server.py::main`) runs `serve/router.py::Router.stop` at once on the first signal, which cuts running replies. The bound is new (no Python option); a second signal during `Settling` skips the wait. While draining, `/health` reports `"draining": true` (with `draining_active`).
 
+## Engine-death lines (2026-12-21)
+
+- Intentional divergence from Python: the actor logs an engine death at once, when the process exit arrives unasked (`crates/flowtilla-router/src/actor/core_task.rs::Actor::log_unplanned_exit`: `[server] warning: {model}: its engine ended: {note} (the next request restarts it, log {path})`). Python notices a death only at the next request or load, through `serve/service_load.py::ServiceLoad._say_died` and the restart branch of `serve/service_load.py::ServiceLoad.load`; the Rust restart line at the load and the mid-request line in `crates/flowtilla-server/src/routes/turn.rs::log_engine_death` are those Python lines, and the immediate line is beyond Python. A planned end (unload, stop, re-place, park, sleep) logs no death line.
+- LOW: the VRAM give-up skip in `schedule/fail.rs::fail_head` matches the text `(min_free_vram_mib)`; a typed flag would be safer.
+- LOW: `asked_pids` (actor): an entry whose `ProcessExited` never arrives stays; a reused pid could mute a later death.
+- LOW: `asked_end` (actor): an entry stays when the replica is `Cold` with its tree cleared at exit time; the set grows.
+- LOW: the restart line's fallback text when no death note: Python's `ServiceLoad.load` prints `the engine stopped (exit code {code})`; check ours matches.
+- LOW: `a_planned_unload_logs_no_death_line` would also pass if the exit report never arrived.
+
 ## Router keeps a live resident on a held card (2026-12-21)
 
 - `crates/flowtilla-router/src/choice.rs::place` keeps a model whose engine is live (`Resident`, `Loading` or `Parked`) on its active placement, even when its pick went stale and its active card became held. This diverges from `serve/router.py::Router._place`'s code (not its docstring, which says a model whose active placement is live keeps what it has): the Python code re-picks in R1.7 step 2 and ends the engine synchronously through `serve/service.py::Service.use` into `swap_out`, which the Rust core cannot do synchronously, so moving `active` first would meet the replica mid-unload. The hold on that card instead ends the resident through the hold's drain (rule R2.4, a graceful unload), after which the model picks again. A parity sweep must not change this back. — open (by design; revisit only with a synchronous move)
@@ -574,3 +583,20 @@ Test dependencies
   still can. Fix: read a resident's standing cards (active placement, else replica cards) in those readers, or
   thread a visited set through the pick. Test: two residents with stale picks and held active placements on one card.
   — done (residents with an active placement are read on its cards in `cards_of`; tests/cards_of_recursion.rs)
+
+## Python-JSON value type for tool-call arguments (2026-12-21, T2.7 reviews)
+
+- Shared-layer gap, found porting ERNIE 5.5 Flash (T2.7) and present in every family: `ToolCall.arguments` is a
+  `serde_json::Value` (`crates/flowtilla-models/src/parse.rs`), and request arguments and tools are parsed into
+  `serde_json::Value` before any dialect sees them. Python's `json.loads` gives values that type cannot hold:
+  `NaN`/`Infinity`/`-Infinity` (nested too), overflowing floats (`1e400` is `inf`), integers outside i64/u64 (exact
+  digits), and `-0` (the int 0; serde reads `-0.0`). Affected:
+  - finished tool calls in every ported family (`deepseek41`, `gemma4`, `museglimmer`, `qwen`, `qwen4`, `ernie55`);
+  - the chat shaping sinks that print `arguments` (`flowtilla-engine/src/shaping/sink/deltas.rs`);
+  - template `str()`/`_json` of request arguments.
+- ERNIE's family-private `PyJson` (`ernie55/pyjson.rs`) fixes the streamed text and string arguments only. Its goldens
+  test names the remaining cases in `SHARED_ARGUMENTS_DEVIATIONS` and `RENDER_DEVIATIONS`.
+- Fix: a Python-JSON value type (non-finite floats, big ints, int-versus-float) for `ToolCall.arguments` and request
+  arguments, serialised as Python's `json.dumps` spells them. Then shrink the ERNIE deviation lists and add the same
+  cases to the other families' goldens. Not stability work; after checkpoint 12.
+  — open

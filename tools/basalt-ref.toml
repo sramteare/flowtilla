@@ -138,6 +138,26 @@ rust = [
   "crates/flowtilla-families/src/deepseek41/dialect.rs",
 ]
 
+[goldens.ernie55_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-families/tests/data/ernie55/goldens.json"]
+args = []
+family = "render"
+python = [
+  "serve/models/ernie55.py::Ernie55Parser",
+  "serve/models/ernie55.py::Ernie55Parser.feed",
+  "serve/models/ernie55.py::Ernie55Parser.finish",
+  "serve/models/ernie55.py::Ernie55Template",
+  "serve/models/ernie55.py::Ernie55Template.render",
+]
+rust = [
+  "crates/flowtilla-families/src/ernie55/dialect.rs",
+  "crates/flowtilla-families/src/ernie55/engines/basalt.rs",
+  "crates/flowtilla-families/src/ernie55/engines/mod.rs",
+  "crates/flowtilla-families/src/ernie55/mod.rs",
+  "crates/flowtilla-families/tests/ernie55_goldens.rs",
+]
+
 [goldens.err_kind_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-engine/tests/data/basalt_err_kind/cases.json"]

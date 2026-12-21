@@ -18,7 +18,7 @@
  {
   "arch": "ernie55",
   "expected": {
-   "error": "not_ported"
+   "ok": "ernie55"
   },
   "protocol": null,
   "template": null
@@ -58,7 +58,7 @@
  {
   "arch": "mistral5",
   "expected": {
-   "error": "not_ported"
+   "ok": "mistral5"
   },
   "protocol": null,
   "template": null

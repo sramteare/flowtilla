@@ -180,6 +180,31 @@ lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "the in-file `#[cfg(test)] mod tests` asserts on parser output; a panic there is the test failing"
 
 [[allow]]
+path = "crates/flowtilla-families/src/ernie55/dialect.rs"
+lints = ["clippy::cast_possible_truncation"]
+reason = "literal_tags: OWN_TOKENS has 17 entries, so the mark index never passes 16 and fits the char offset"
+
+[[allow]]
+path = "crates/flowtilla-families/src/ernie55/dialect.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "Ernie55Parser's four bools are the Python parser's four switches, each its own"
+
+[[allow]]
+path = "crates/flowtilla-families/src/ernie55/dialect.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "render_header and render_assistant_turn take the template's distinct switches and turn inputs, each read once"
+
+[[allow]]
+path = "crates/flowtilla-families/src/ernie55/dialect.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the in-file `#[cfg(test)] mod tests` asserts on parser and template output; a panic there is the test failing"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/ernie55_goldens.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the goldens test asserts on render and parser output; a panic there is the test failing"
+
+[[allow]]
 path = "crates/flowtilla-server/src/routes/ui_state.rs"
 lints = ["clippy::too_many_lines"]
 reason = "state_key folds every input of the web UI's state frame (model states, load progress, queue and swap, transitions, slots) into one change key, read in one place"
