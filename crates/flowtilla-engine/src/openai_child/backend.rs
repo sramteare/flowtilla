@@ -2157,6 +2157,11 @@ impl Backend for OpenAiChildBackend {
             |launch| launch.fingerprint.clone(),
         )
     }
+
+    /// The child's log file: [`Self::log_path`] (the inherent method).
+    fn log_path(&self) -> Option<std::path::PathBuf> {
+        Some(self.log_path())
+    }
 }
 
 /// The owner thread's report that its child ended, waited for at most

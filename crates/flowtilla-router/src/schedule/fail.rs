@@ -196,7 +196,21 @@ pub(crate) fn fail_head(core: &mut Core, head: ModelId, error: &Outcome, effects
             core.errors.insert(head, error.to_string());
         }
     }
-    let failure = load_failure(&name_of(core, head), error);
+    let name = name_of(core, head);
+    let failure = load_failure(&name, error);
+    // Python's `_swap` failure branch (`serve/router.py::Router._swap`) logs
+    // the failed load once, before failing the batch; `fail_batch` below
+    // runs per waiting request, so this is the one place per failed load.
+    // The VRAM give-up (`crate::schedule::vram::on_tick`) already logged
+    // its own `{name} did not load: {error}` line before calling in here,
+    // so its refusal - the one `GpuBusy` naming `min_free_vram_mib` - is
+    // not logged a second time.
+    let vram_logged = matches!(error, Outcome::GpuBusy { message, .. } if message.contains("(min_free_vram_mib)"));
+    if !vram_logged {
+        effects.push(Effect::Log {
+            line: format!("[server] error: {name} did not load: {error}"),
+        });
+    }
     // No boot error here: `Service.boot_error` is `ensure_loaded`'s alone
     // (`serve/service.py` L456-457), and a worker head - a swap's target, a
     // preload's (F8) - is not an `ensure_loaded`. The F9 path (`/v1/load`) is the
