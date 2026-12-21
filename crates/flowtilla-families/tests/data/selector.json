@@ -58,7 +58,7 @@
  {
   "arch": "mistral5",
   "expected": {
-   "error": "not_ported"
+   "ok": "mistral5"
   },
   "protocol": null,
   "template": null
