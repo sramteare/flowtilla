@@ -75,10 +75,10 @@ fn refuses(body: Value) -> String {
 }
 
 /// `count_tokens_request`, panicking on a refusal the test does not want.
-fn counted(body: Value) -> (Vec<ChatMessage>, Vec<ToolSpec>, ReasoningSpec) {
+fn counted(body: Value) -> (Vec<ChatMessage>, Vec<ToolSpec>, ReasoningSpec, Option<Value>) {
     let fields = obj(body);
     match count_tokens_request(&fields, &ChatDefaults::default(), true) {
-        Ok((messages, tools, reasoning)) => (messages, tools, reasoning),
+        Ok((messages, tools, reasoning, format)) => (messages, tools, reasoning, format),
         Err(message) => panic!("the count must translate, refused with: {message}"),
     }
 }
@@ -259,8 +259,11 @@ fn first_error(case: &Value, variant: &str) -> Option<String> {
         .next()
 }
 
-/// The first failing check of `basalt @ 0db0a4faa serve/handler.py` 1584-1589 `_count_tokens`: the
-/// messages, the tool choice and the stop, and nothing else.
+/// The first failing check of `serve/handler_raw.py::RawRoutes._count_tokens`:
+/// the messages, the tool choice, the stop, and then the format
+/// (`anthropic_format`). The format step's grammar-gate error is the
+/// generation route's `require_grammar`, which `_count_tokens` never calls,
+/// so a format that is only grammar-gated still counts.
 fn count_error(case: &Value, variant: &str) -> Option<String> {
     [variant, "forced", "stop"]
         .iter()
@@ -268,6 +271,13 @@ fn count_error(case: &Value, variant: &str) -> Option<String> {
         .filter_map(Value::as_str)
         .map(str::to_string)
         .next()
+        .or_else(|| {
+            case["format"]
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|error| !error.contains("need grammar enabled"))
+                .map(str::to_string)
+        })
 }
 
 /// The corpus's `--grammar` and `--reasoning-effort` for one case
@@ -560,8 +570,8 @@ fn the_corpus_translates_as_the_python_does() {
 
 /// Every case of the corpus against `count_tokens_request`: the same conversation
 /// and tools, the same reasoning level and no budget, and the first failing check of
-/// `basalt @ 0db0a4faa serve/handler.py` 1584-1589 - the messages, the tool choice and the stop, and
-/// nothing else. A bad budget is not a 400 on that route, because `_count_tokens`
+/// `serve/handler_raw.py::RawRoutes._count_tokens` - the messages, the tool
+/// choice, the stop and the format. A bad budget is not a 400 on that route, because `_count_tokens`
 /// never calls `reasoning_budget`.
 #[test]
 fn the_corpus_counts_tokens_as_the_python_does() {
@@ -585,7 +595,7 @@ fn the_corpus_counts_tokens_as_the_python_does() {
                     panic!("{name}: the corpus refuses with {error}, it counted {translated:?}")
                 }
                 (None, Err(message)) => panic!("{name}: the corpus counts, it refused with {message}"),
-                (None, Ok((messages, tools, reasoning))) => {
+                (None, Ok((messages, tools, reasoning, _))) => {
                     assert_eq!(
                         canonical(&messages_json(messages)),
                         canonical(&case[variant]["messages"]),
@@ -937,7 +947,7 @@ fn a_developer_message_keeps_its_role_at_any_position() {
     assert_eq!(messages_of(&request)[1].role, Role::Developer);
     assert_eq!(messages_of(&request)[1].reasoning_content.as_deref(), Some("hmm"));
     // The count route carries the same roles.
-    let (messages, _tools, _reasoning) = counted(json!({"messages": [
+    let (messages, _tools, _reasoning, _) = counted(json!({"messages": [
         {"role": "user", "content": "a"},
         {"role": "developer", "content": "b"}]}));
     assert_eq!(messages[1].role, Role::Developer);
@@ -1295,7 +1305,7 @@ fn tool_results_are_restored_to_their_calls_order() {
         (json!("t1"), json!("t2"))
     );
     // The token-count route restores it too: the same translation.
-    let (messages, _, _) = counted(json!({"tools": tools, "messages": [
+    let (messages, _, _, _) = counted(json!({"tools": tools, "messages": [
         {"role": "assistant", "content": calls},
         {"role": "user", "content": results(["t2", "t1"])}]}));
     assert_eq!(messages_json(&messages)[1]["tool_call_id"], "t1");
@@ -1542,7 +1552,7 @@ fn a_video_block_is_carried_in_a_message() {
         );
     }
     // The token-count route carries it too: it renders the same prompt.
-    let (messages, _tools, _reasoning) =
+    let (messages, _tools, _reasoning, _) =
         counted(json!({"messages": [{"role": "user", "content": [{"type": "video", "source": "v"}]}]}));
     assert_eq!(
         messages[0].content,
@@ -1638,7 +1648,7 @@ fn a_video_block_is_carried_in_a_tool_result() {
         );
     }
     // A single video object as the whole content is one block, and carried.
-    let (messages, _tools, _reasoning) = counted(json!({"messages": [
+    let (messages, _tools, _reasoning, _) = counted(json!({"messages": [
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
                                       "content": {"type": "video", "source": "v"}}]}]}));
     assert_eq!(
@@ -1691,7 +1701,7 @@ fn a_video_block_is_carried_in_system() {
             "kind {kind} beside text"
         );
     }
-    let (messages, _tools, _reasoning) = counted(json!({
+    let (messages, _tools, _reasoning, _) = counted(json!({
         "system": [{"type": "video", "source": "v"}], "messages": [{"role": "user", "content": "u"}]}));
     assert_eq!(
         messages[0].content,
@@ -2437,7 +2447,7 @@ fn count_tokens_reads_the_same_prompt_as_the_request() {
     let tool = json!({"name": "Bash", "input_schema": {"type": "object"}});
     let body = json!({"system": "You are terse.", "tools": [tool],
                       "messages": [{"role": "user", "content": "how many tokens is this?"}]});
-    let (messages, tools, reasoning) = counted(body.clone());
+    let (messages, tools, reasoning, _) = counted(body.clone());
     let request = translates(body.clone());
     assert_eq!(
         canonical(&messages_json(&messages)),
@@ -2449,7 +2459,6 @@ fn count_tokens_reads_the_same_prompt_as_the_request() {
     let plain = json!({"messages": [{"role": "user", "content": "u"}]});
     for extra in [
         json!({"max_tokens": -2}),
-        json!({"output_config": {"format": {"type": "x"}}}),
         json!({"reasoning_budget_tokens": "x"}),
         json!({"temperature": -1}),
         json!({"logprobs": "yes"}),
@@ -2464,10 +2473,18 @@ fn count_tokens_reads_the_same_prompt_as_the_request() {
         );
         assert_eq!(counted(Value::Object(fields)).0.len(), 1, "extra {extra}");
     }
-    // What both check: the messages, the tool choice and the stop.
+    // What both check: the messages, the tool choice, the stop and the
+    // format (the count's `anthropic_format`, after `stop_strings`).
     assert_eq!(
         count_refuses(json!({"messages": [{"role": 5}]})),
         "each message must have a string role"
+    );
+    assert_eq!(
+        count_refuses(json!({
+            "messages": [{"role": "user", "content": "u"}],
+            "output_config": {"format": {"type": "x"}}
+        })),
+        "output_config.format.type must be json_schema"
     );
     assert_eq!(
         count_refuses(json!({"messages": [{"role": "user", "content": "u"}], "stop_sequences": [1]})),
@@ -2476,7 +2493,7 @@ fn count_tokens_reads_the_same_prompt_as_the_request() {
     // `think_unasked` false reaches the count too: the unasked request is the
     // opt-in off there as well, so the count carries the switch off.
     let fields = obj(json!({"messages": [{"role": "user", "content": "u"}]}));
-    let (_, _, reasoning) = count_tokens_request(&fields, &ChatDefaults::default(), false)
+    let (_, _, reasoning, _) = count_tokens_request(&fields, &ChatDefaults::default(), false)
         .unwrap_or_else(|error| panic!("the count must translate: {error}"));
     assert_eq!(
         reasoning,
@@ -2497,7 +2514,7 @@ fn the_count_route_carries_no_reasoning_budget() {
     let messages = json!([{"role": "user", "content": "u"}]);
     // The request's own budget: the level is kept, the budget is not.
     let body = json!({"messages": messages, "thinking": {"type": "enabled", "budget_tokens": 30}});
-    let (_, _, reasoning) = counted(body.clone());
+    let (_, _, reasoning, _) = counted(body.clone());
     assert_eq!(
         reasoning,
         ReasoningSpec {
@@ -2531,7 +2548,7 @@ fn the_count_route_carries_no_reasoning_budget() {
         json!({"messages": messages}),
     ] {
         let fields = obj(body.clone());
-        let (_, _, reasoning) = count_tokens_request(&fields, &budgeted, true)
+        let (_, _, reasoning, _) = count_tokens_request(&fields, &budgeted, true)
             .unwrap_or_else(|error| panic!("the count must translate: {error}"));
         assert_eq!(reasoning.budget_tokens, None, "body {body}");
         // The request route reads the same fields, and the server default under them.
@@ -2540,7 +2557,7 @@ fn the_count_route_carries_no_reasoning_budget() {
     }
     // A budget the checker would refuse is still not a 400 on the count route.
     let fields = obj(json!({"messages": messages, "reasoning_budget_tokens": "x"}));
-    let (_, _, reasoning) = count_tokens_request(&fields, &ChatDefaults::default(), true)
+    let (_, _, reasoning, _) = count_tokens_request(&fields, &ChatDefaults::default(), true)
         .unwrap_or_else(|error| panic!("the count must translate: {error}"));
     assert_eq!(reasoning.budget_tokens, None);
 }

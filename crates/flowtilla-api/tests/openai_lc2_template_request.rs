@@ -25,7 +25,7 @@ fn obj(body: Value) -> Map<String, Value> {
 
 // A body through `template_request`, panicking on a refusal the test does not
 // want.
-fn templated(body: Value) -> (Vec<ChatMessage>, Vec<ToolSpec>, ReasoningSpec) {
+fn templated(body: Value) -> (Vec<ChatMessage>, Vec<ToolSpec>, ReasoningSpec, Option<Value>) {
     match template_request(&obj(body), &ChatDefaults::default()) {
         Ok(ask) => ask,
         Err(e) => panic!("the body must translate: {e}"),
@@ -55,7 +55,7 @@ fn one_tool() -> Value {
 fn one_user_message_is_one_turn_with_no_tools_and_the_default_ask() {
     // 1579: openai_to_messages - the conversation as the template gets it; the
     // body named no tools and no reasoning word, so both come back empty.
-    let (messages, tools, reasoning) = templated(json!({"messages": [{"role": "user", "content": "hi"}]}));
+    let (messages, tools, reasoning, _) = templated(json!({"messages": [{"role": "user", "content": "hi"}]}));
     assert_eq!(messages.len(), 1);
     assert_eq!(
         messages[0],
@@ -79,10 +79,10 @@ fn a_none_tool_choice_offers_the_template_no_tools() {
         "tools": [one_tool()],
         "tool_choice": "none",
     });
-    let (_, tools, _) = templated(body.clone());
+    let (_, tools, _, _) = templated(body.clone());
     assert!(tools.is_empty(), "a none choice offers no tools, as in chat_request");
     // The same body without the choice does offer the tool.
-    let (_, offered, _) = templated(json!({"messages": [{"role": "user", "content": "hi"}], "tools": [one_tool()]}));
+    let (_, offered, _, _) = templated(json!({"messages": [{"role": "user", "content": "hi"}], "tools": [one_tool()]}));
     assert_eq!(offered.len(), 1);
     assert_eq!(offered[0].name, "get_time");
 }
@@ -101,7 +101,7 @@ fn the_reasoning_effort_reaches_the_ask_as_chat_reads_it() {
     // 1581: thinking_kwargs(kw) - the effort the template renders with, which
     // is the reasoning word the same body gives the chat request.
     let body = json!({"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "low"});
-    let (_, _, reasoning) = templated(body.clone());
+    let (_, _, reasoning, _) = templated(body.clone());
     assert_eq!(reasoning.effort.as_deref(), Some("low"));
     let req = chat(body).expect("a valid chat body must translate");
     assert_eq!(reasoning, req.reasoning, "one reasoning translation for both routes");

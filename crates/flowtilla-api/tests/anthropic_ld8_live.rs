@@ -593,8 +593,8 @@ fn the_live_shapes_translate_as_the_python_does() {
 /// `basalt @ 0db0a4faa serve/handler.py` 1584-1589 - the comparison
 /// `the_corpus_counts_tokens_as_the_python_does` makes for the golden corpus.
 ///
-/// A bad cap, format, grammar, budget or sampling is not a 400 on this route, so
-/// those steps are not compared here; [`count_error`] names the three that are.
+/// A bad cap, grammar, budget or sampling is not a 400 on this route, so
+/// those steps are not compared here; [`count_error`] names the checks that are.
 #[test]
 fn the_live_shapes_count_tokens_as_the_python_does() {
     let entries = expected_files();
@@ -620,7 +620,7 @@ fn the_live_shapes_count_tokens_as_the_python_does() {
             let counted = count_tokens_request(&fields, &defaults, think_unasked);
             match (&expected, &counted) {
                 (Some(error), Err(message)) => assert_eq!(message, error, "{name}: the first failing check"),
-                (Some(error), Ok((messages, tools, _))) => {
+                (Some(error), Ok((messages, tools, _, _))) => {
                     panic!(
                         "{name}: the expectations refuse with {error}, it counted {} messages and {} tools",
                         messages.len(),
@@ -628,7 +628,7 @@ fn the_live_shapes_count_tokens_as_the_python_does() {
                     )
                 }
                 (None, Err(message)) => panic!("{name}: the expectations count, it refused with {message}"),
-                (None, Ok((messages, tools, reasoning))) => {
+                (None, Ok((messages, tools, reasoning, _))) => {
                     assert_eq!(
                         canonical(&messages_json(messages)),
                         canonical(&case[variant]["messages"]),

@@ -17,6 +17,7 @@ use std::sync::Arc;
 use flowtilla_engine::basalt::render::{encode_rendered, render_text, RenderModel, RenderedText};
 use flowtilla_engine::generate::{ChatMessage, GenRequest, Prompt, ReasoningSpec, ToolChoice, ToolSpec};
 use flowtilla_models::bpe::Bpe;
+use serde_json::Value;
 
 /// What one model does with text: its tokenizer and its chat template, as the
 /// server reads them for the text routes.
@@ -35,19 +36,28 @@ pub trait ModelText: Send + Sync {
     fn detokenize(&self, ids: &[u32]) -> Result<String, String>;
 
     /// The chat template rendered for `messages`, `tools` and the reasoning
-    /// ask, as the prompt text; `Err` is the template's refusal.
+    /// ask, as the prompt text; `Err` is the template's refusal. The
+    /// `response_format` is the request's checked format (`render_format`'s
+    /// chat-shaped value), which the render states in the prompt.
     ///
     /// # Errors
     ///
     /// The template's own refusal text - the `Err` the `/apply-template` route
     /// answers as the 400 `invalid_request_error`.
-    fn render(&self, messages: &[ChatMessage], tools: &[ToolSpec], reasoning: &ReasoningSpec)
-        -> Result<String, String>;
+    fn render(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        reasoning: &ReasoningSpec,
+        response_format: Option<&Value>,
+    ) -> Result<String, String>;
 
     /// The token count of the rendered prompt of `messages`, `tools` and the
     /// reasoning ask (Anthropic's `/v1/messages/count_tokens`, Python
-    /// `serve/handler.py` 1584-1589 `_count_tokens`:
-    /// `len(svc.encode_prompt(messages, tools, kw))`).
+    /// `serve/handler_raw.py::RawRoutes._count_tokens`:
+    /// `len(svc.encode_prompt(messages, tools, kw))`), with the request's
+    /// checked `response_format` stated in the prompt as [`ModelText::render`]
+    /// states it.
     ///
     /// The default is the count the routes ran before the port grew this
     /// method - the prompt rendered and tokenized whole with special tokens
@@ -67,8 +77,9 @@ pub trait ModelText: Send + Sync {
         messages: &[ChatMessage],
         tools: &[ToolSpec],
         reasoning: &ReasoningSpec,
+        response_format: Option<&Value>,
     ) -> Result<u32, String> {
-        let prompt = self.render(messages, tools, reasoning)?;
+        let prompt = self.render(messages, tools, reasoning, response_format)?;
         Ok(u32::try_from(self.tokenize(&prompt, true).len()).unwrap_or(u32::MAX))
     }
 }
@@ -120,10 +131,10 @@ impl BasaltText {
     /// translation ([`template_request`](flowtilla_api::openai::request::template_request)
     /// / [`count_tokens_request`](flowtilla_api::anthropic::request::count_tokens_request))
     /// already dropped the tools for a none choice and checked the choice, and
-    /// Python's `_apply_template` / `_count_tokens` discard the forced opening
-    /// (`tools, _ = forced_call(...)`, `serve/handler.py` 1580, 1587) - so the
-    /// template sees the tools either way and no tail is ever part of the
-    /// prompt these two routes answer.
+    /// Python's `RawRoutes._apply_template` / `RawRoutes._count_tokens`
+    /// (`serve/handler_raw.py`) discard the forced opening
+    /// (`tools, _ = forced_call(...)`) - so the template sees the tools either
+    /// way and no tail is ever part of the prompt these two routes answer.
     ///
     /// `max_context` is [`u32::MAX`] only because `render_text` asks for one to
     /// settle `max_new` (the engine's own text path passes the same shape,
@@ -139,12 +150,14 @@ impl BasaltText {
         messages: &[ChatMessage],
         tools: &[ToolSpec],
         reasoning: &ReasoningSpec,
+        response_format: Option<&Value>,
     ) -> Result<RenderedText, String> {
         let model = self.render.as_ref().ok_or(NO_TEMPLATE)?;
         let mut request = GenRequest::new(Prompt::Messages(messages.to_vec()), 0);
         request.tools = tools.to_vec();
         request.tool_choice = ToolChoice::Auto;
         request.reasoning = reasoning.clone();
+        request.response_format = response_format.cloned();
         let (text, _max_new) = render_text(model, &request, u32::MAX).map_err(|e| e.to_string())?;
         Ok(text)
     }
@@ -183,20 +196,21 @@ impl ModelText for BasaltText {
     }
 
     /// Python's `svc.render_text(messages, tools, thinking_kwargs(kw))[0]`
-    /// (`serve/handler.py` 1581): the rendered prompt body, the tail apart -
-    /// the count routes discard the forced opening, so the body is the whole
-    /// answer.
+    /// (`serve/handler_raw.py::RawRoutes._apply_template`): the rendered
+    /// prompt body, the tail apart - the count routes discard the forced
+    /// opening, so the body is the whole answer.
     fn render(
         &self,
         messages: &[ChatMessage],
         tools: &[ToolSpec],
         reasoning: &ReasoningSpec,
+        response_format: Option<&Value>,
     ) -> Result<String, String> {
-        Ok(self.rendered(messages, tools, reasoning)?.body)
+        Ok(self.rendered(messages, tools, reasoning, response_format)?.body)
     }
 
     /// Python's `len(svc.encode_prompt(messages, tools, kw))`
-    /// (`serve/handler.py` 1589): the rendered prompt encoded with its plain
+    /// (`serve/handler_raw.py::RawRoutes._count_tokens`): the rendered prompt encoded with its plain
     /// spans and cuts (`serve/service.py` 1407-1417 - the segment encoder's
     /// data spans stay plain text and each segment tokenizes on its own), the
     /// tail apart as `render` is. `encode_rendered` is the engine's one encode
@@ -207,9 +221,10 @@ impl ModelText for BasaltText {
         messages: &[ChatMessage],
         tools: &[ToolSpec],
         reasoning: &ReasoningSpec,
+        response_format: Option<&Value>,
     ) -> Result<u32, String> {
         let model = self.render.as_ref().ok_or(NO_TEMPLATE)?;
-        let text = self.rendered(messages, tools, reasoning)?;
+        let text = self.rendered(messages, tools, reasoning, response_format)?;
         let ids = encode_rendered(model, &text).map_err(|e| e.to_string())?;
         Ok(u32::try_from(ids.len()).unwrap_or(u32::MAX))
     }

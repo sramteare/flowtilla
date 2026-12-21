@@ -555,44 +555,49 @@ pub fn completions_request(
     })
 }
 
+#[allow(clippy::type_complexity)]
 /// The `/apply-template` body going down: what the model's chat template needs
-/// to render a prompt - the messages, the tools and the reasoning ask - with
-/// no generation, no cap and no sampling.
+/// to render a prompt - the messages, the tools, the reasoning ask and the
+/// response format - with no generation, no cap and no sampling.
 ///
-/// Python: `serve/handler.py` 1576-1581 `_apply_template` (basalt-live-main @
-/// 0db0a4faa): `openai_to_messages(req)` (`serve/frontend.py` 678) gives the
-/// messages ([`messages_to_chat`]) and the tools ([`tools_of`]);
-/// `forced_call(req.get("tool_choice"), tools, ...)` (`serve/frontend.py` 1014)
+/// Python: `serve/handler_raw.py::RawRoutes._apply_template`:
+/// `openai_to_messages(req)` gives the messages ([`messages_to_chat`]) and
+/// the tools ([`tools_of`]); `forced_call(req.get("tool_choice"), tools, ...)`
 /// is [`tool_choice_of`], and - exactly as [`chat_request`] reads it - a
-/// `ToolChoice::None` choice offers no tools to the template;
-/// `svc.thinking_kwargs(kw)` (`serve/service.py` 1397) is [`reasoning_of`] on
-/// the server's [`ChatDefaults`].
+/// `ToolChoice::None` choice offers no tools to the template; then
+/// `check_format(req.get("response_format"))` is [`check_format`] and
+/// `dialect.format_kwargs(...)` is [`render_format`]'s chat-shaped format;
+/// `svc.thinking_kwargs(kw)` is [`reasoning_of`] on the server's
+/// [`ChatDefaults`].
 ///
 /// # Errors
 ///
 /// The Python's own `ValueError` text for every refusal, which is the message
 /// of the 400 `invalid_request_error` the route answers with: the messages of
 /// [`messages_to_chat`], the tools of [`tools_of`] and the choice of
-/// [`tool_choice_of`], then the reasoning words of [`reasoning_of`], in that
-/// order.
+/// [`tool_choice_of`], then the format of [`check_format`], then the reasoning
+/// words of [`reasoning_of`], in that order.
 pub fn template_request(
     fields: &Map<String, Value>,
     defaults: &ChatDefaults,
-) -> Result<(Vec<ChatMessage>, Vec<ToolSpec>, ReasoningSpec), String> {
-    // 1579: openai_to_messages(req) - the messages and the tools.
+) -> Result<(Vec<ChatMessage>, Vec<ToolSpec>, ReasoningSpec, Option<Value>), String> {
+    // `RawRoutes._apply_template`: openai_to_messages(req) - the messages and
+    // the tools.
     let messages = messages_to_chat(fields)?;
     let tools = tools_of(fields)?;
-    // 1580: forced_call(req.get("tool_choice"), tools, ...) - a bad choice is a
-    // 400, and serve/frontend.py 1020-1021 returns (None, None) for "none", so
-    // a none choice offers no tools to the template either.
+    // `forced_call(req.get("tool_choice"), tools, ...)` - a bad choice is a
+    // 400, and forced_call returns (None, None) for "none", so a none choice
+    // offers no tools to the template either.
     let tools = if matches!(tool_choice_of(fields, &tools)?, ToolChoice::None) {
         Vec::new()
     } else {
         tools
     };
-    // 1581: thinking_kwargs(kw) - the reasoning ask the template renders with.
+    // `check_format(req.get("response_format"))` - before `thinking_kwargs`.
+    let format = check_format(fields.get("response_format"))?;
+    // `thinking_kwargs(kw)` - the reasoning ask the template renders with.
     let reasoning = reasoning_of(fields, defaults)?;
-    Ok((messages, tools, reasoning))
+    Ok((messages, tools, reasoning, render_format(&format)))
 }
 
 /// `n` (`serve/api/openai.py` 26-31 `checked_n`): this server answers one

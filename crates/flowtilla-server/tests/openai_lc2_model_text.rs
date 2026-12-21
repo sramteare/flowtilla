@@ -44,6 +44,7 @@ impl ModelText for ByteTok {
         messages: &[ChatMessage],
         tools: &[ToolSpec],
         reasoning: &ReasoningSpec,
+        _response_format: Option<&serde_json::Value>,
     ) -> Result<String, String> {
         Ok(format!(
             "{} messages, {} tools, effort {:?}",
@@ -103,7 +104,7 @@ fn the_port_renders_the_ask_it_was_handed() {
     // in, the prompt text comes out.
     let port = ByteTok;
     let prompt = port
-        .render(&[], &[], &ReasoningSpec::default())
+        .render(&[], &[], &ReasoningSpec::default(), None)
         .expect("the fake template never refuses");
     assert_eq!(prompt, "0 messages, 0 tools, effort None");
 }
