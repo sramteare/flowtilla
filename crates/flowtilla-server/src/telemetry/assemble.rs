@@ -29,12 +29,9 @@ use std::fmt::Write as _;
 use flowtilla_api::errors::py_string;
 use serde_json::{Map, Value};
 
-use crate::telemetry::combined::{self, CombinedModel, RunStateIn};
+use crate::telemetry::combined::{self, py_round1, CombinedModel, RunStateIn, REQUESTS_SHOWN};
 use crate::telemetry::{prom, totals};
 
-/// `REQUESTS_SHOWN`: the finished requests `/metrics` lists
-/// (basalt @ 0db0a4faa `serve/service.py` 79).
-pub(crate) const REQUESTS_SHOWN: usize = 12;
 /// `BEST_MIN_OUT`: output tokens for the best decode rate
 /// (basalt @ 0db0a4faa `serve/service.py` 81).
 const BEST_MIN_OUT: i64 = 256;
@@ -500,16 +497,6 @@ fn rfc6901(part: &str) -> String {
 }
 
 // ------------------------------------------------------------------------------------------------ Python semantics
-
-/// Python's `round(x, 1)`: the exact binary value decides, a tie goes to the
-/// even neighbour, and a non-finite `x` is itself. Basalt: `builtins.round`
-/// as `serve/service.py` 1228-1229 and `serve/router.py` 809, 813 use it.
-pub(crate) fn py_round1(x: f64) -> f64 {
-    if !x.is_finite() {
-        return x;
-    }
-    format!("{x:.1}").parse::<f64>().unwrap_or(x)
-}
 
 /// Python's `int(x)` of a finite float: the truncation toward zero, through
 /// the exact decimal text (the `{:.0}` of the truncated value prints it

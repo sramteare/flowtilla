@@ -19,7 +19,19 @@ use std::cmp::Ordering;
 
 use serde_json::{Map, Number, Value};
 
-use crate::telemetry::assemble::{py_round1, REQUESTS_SHOWN};
+/// `REQUESTS_SHOWN`: the finished requests `/metrics` lists
+/// (basalt @ 0db0a4faa `serve/service.py` 79).
+pub(crate) const REQUESTS_SHOWN: usize = 12;
+
+/// Python's `round(x, 1)`: the exact binary value decides, a tie goes to the
+/// even neighbour, and a non-finite `x` is itself. Basalt: `builtins.round`
+/// as `serve/service.py` 1228-1229 and `serve/router.py` 809, 813 use it.
+pub(crate) fn py_round1(x: f64) -> f64 {
+    if !x.is_finite() {
+        return x;
+    }
+    format!("{x:.1}").parse::<f64>().unwrap_or(x)
+}
 
 /// The inputs `serve/service_status.py::ServiceStatus.run_state` reads:
 /// the service's `status` dict, its `live_reqs` values in insertion
