@@ -395,8 +395,15 @@ class CiteCheckTest(unittest.TestCase):
 
     def test_bare_symbol_form_passes(self):
         env = self.serve_list_env(["serve/x.py"])
-        self.write(LIB, "// baseline\n// x.py::Name\n")
+        self.write(LIB, "// baseline\n// x.py::Name (was x.py:12)\n")
         self.assert_passes(self.check(env_extra=env))
+
+    def test_bare_symbol_for_other_name_does_not_exempt(self):
+        env = self.serve_list_env(["serve/x.py", "serve/y.py"])
+        self.write(LIB, "// baseline\n// y.py::Name, x.py:12\n")
+        rc = self.check(env_extra=env)
+        self.assert_bare_flagged(rc)
+        self.assertNotIn("serve/y.py::Symbol", rc.stdout)
 
     def test_serve_symbol_exempts_bare_on_same_line(self):
         env = self.serve_list_env(["serve/x.py"])
@@ -410,7 +417,7 @@ class CiteCheckTest(unittest.TestCase):
 
     def test_path_prefixed_or_suffixed_names_are_not_bare(self):
         env = self.serve_list_env(["serve/x.py"])
-        for line in ("// tools/x.py:5\n", "// my_x.py:5\n"):
+        for line in ("// tools/x.py:5\n", "// my_x.py:5\n", "// foo-x.py:5\n", "// foo\\x.py:5\n"):
             with self.subTest(line=line.strip()):
                 self.write(LIB, "// baseline\n" + line)
                 self.assert_passes(self.check(env_extra=env))

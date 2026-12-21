@@ -108,7 +108,7 @@ LINE_SUFFIX_RE = re.compile(
 # A bare <name>.py token: not preceded by `/`, a word character or `.`,
 # so `serve/x.py` and `tools/x.py` keep their own path (or none) and
 # `my_x.py` is matched as the whole name `my_x`, never as bare `x.py`.
-BARE_RE = re.compile(r"(?<![\w/.])([A-Za-z_][A-Za-z0-9_]*)\.py(?![\w])")
+BARE_RE = re.compile(r"(?<![\w/.\\-])([A-Za-z_][A-Za-z0-9_]*)\.py(?![\w])")
 
 # The bare ::Name form: <name>.py::Name (dotted segments allowed).
 BARE_SYMBOL_RE = re.compile(
