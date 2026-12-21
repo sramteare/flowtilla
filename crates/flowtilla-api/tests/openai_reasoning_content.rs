@@ -192,7 +192,7 @@ fn documents_expand_through_the_decoded_messages() {
     // The expansion runs on the DECODED message list - `messages_to_chat`'s
     // `messages_of` decode - so every shape `_object_list` accepts is
     // expanded, including a double-encoded JSON-string `messages`
-    // (frontend.py 563-566).
+    // (`serve/frontend.py::_object_list`).
     // A `file` part beside a text part: set off by blank lines.
     let req = chat(json!({"messages": [{"role": "user", "content": [
         {"type": "text", "text": "hi"},
