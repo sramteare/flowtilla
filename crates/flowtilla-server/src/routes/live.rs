@@ -331,6 +331,16 @@ impl LiveRegistry {
             });
         }
         let inner = self.lock();
+        if let Some(id) = request_id.filter(|id| !id.is_empty()) {
+            if Self::ambiguous(&inner, id) {
+                return Err(AnswerNowRefused {
+                    status: 409,
+                    code: "ambiguous_request",
+                    message: format!("{id} names more than one running request; name it by its response id"),
+                    state: None,
+                });
+            }
+        }
         let Some(entry) = Self::find(&inner, request_id, session) else {
             return Err(Self::find_refusal(&inner, request_id, session));
         };
@@ -392,6 +402,31 @@ impl LiveRegistry {
             .values()
             .rev()
             .find(|entry| entry.session.as_deref() == session)
+    }
+
+    /// True where `request_id` names a live request by its `/api/monitor` id
+    /// and more than one live request answers to it by any key (its response
+    /// id, client id or monitor id): answer-now then refuses rather than
+    /// guess. A lookup no monitor id matches is never ambiguous here (Python's
+    /// rule: the response id, else the newest client-id match).
+    fn ambiguous(inner: &Inner, request_id: &str) -> bool {
+        let by_monitor = inner
+            .live
+            .values()
+            .any(|entry| entry.monitor_id.as_deref() == Some(request_id));
+        if !by_monitor {
+            return false;
+        }
+        inner
+            .live
+            .values()
+            .filter(|entry| {
+                entry.request_id == request_id
+                    || entry.client_id.as_deref() == Some(request_id)
+                    || entry.monitor_id.as_deref() == Some(request_id)
+            })
+            .count()
+            > 1
     }
 
     /// The refusal for a lookup no live request answers (Python's `_find`
@@ -533,6 +568,33 @@ mod tests {
         let err = registry.answer_now(Some("00000000002a"), None).expect_err("finished");
         assert_eq!((err.status, err.code), (409, "not_thinking"));
         assert_eq!(err.state, Some(LiveState::Finished));
+    }
+
+    #[test]
+    fn answer_now_refuses_an_id_two_running_requests_answer_to() {
+        let registry = LiveRegistry::new();
+        let a = open(&registry, "chatcmpl-a", None, Some("00000000002a"), Some(true));
+        let b = open(&registry, "chatcmpl-b", None, None, Some(true));
+        registry.set_monitor_id(b, "00000000002a".into());
+        registry.prompt(a);
+        registry.prompt(b);
+        let err = registry
+            .answer_now(Some("00000000002a"), None)
+            .expect_err("an ambiguous id is refused");
+        assert_eq!((err.status, err.code), (409, "ambiguous_request"));
+    }
+
+    #[test]
+    fn two_client_id_matches_keep_the_newest_as_python_does() {
+        let registry = LiveRegistry::new();
+        let first = open(&registry, "chatcmpl-1", None, Some("same"), Some(true));
+        let second = open(&registry, "chatcmpl-2", None, Some("same"), Some(true));
+        registry.prompt(first);
+        registry.prompt(second);
+        let answer = registry
+            .answer_now(Some("same"), None)
+            .expect("the newest client-id match answers");
+        assert_eq!(answer.request_id, "chatcmpl-2");
     }
 
     #[test]
