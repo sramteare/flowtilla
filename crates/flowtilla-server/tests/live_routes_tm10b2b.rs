@@ -564,6 +564,7 @@ impl Replay {
                 monitor: Some(Arc::clone(&self.hub)),
                 totals: None,
                 telemetry: None,
+                drain: None,
             },
             ..ServerConfig::default()
         };

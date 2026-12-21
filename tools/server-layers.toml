@@ -289,8 +289,9 @@ telemetry = ["telemetry::hw", "telemetry::registry", "telemetry::monitor"]
 # TM5b: the monitor page and the files it loads - a handler as above, but it
 # asks no gate (Python checks no key before the page and the file branches,
 # `serve/handler.py` 466-503) and holds its own embedded-files table, so its
-# one edge is the shared `routes::body` the app's fallback 404 goes through.
-"routes::web" = ["routes::body"]
+# edges are the shared `routes::body` the app's fallback 404 goes through and
+# `security` for the HTML pages' CSP value (`security::frame_ancestors`).
+"routes::web" = ["routes::body", "security"]
 
 # The stats page's live state stream (`/api/state/stream`): the key gate and
 # the stream body are the shared helpers, and the metrics frame is the same

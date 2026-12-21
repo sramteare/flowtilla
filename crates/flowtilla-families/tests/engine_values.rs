@@ -18,6 +18,7 @@ fn assert_shape_eq(new: &ShapeDialect, old: &ShapeDialect) {
     assert_eq!(new.reasoning_ban, old.reasoning_ban);
     assert_eq!(new.forced_call_ends_reply, old.forced_call_ends_reply);
     assert_eq!(new.no_think_lead, old.no_think_lead);
+    assert_eq!(new.none_effort, old.none_effort);
 }
 
 fn assert_media_eq(new: &MediaDialect, old: &MediaDialect) {
@@ -90,6 +91,7 @@ fn qwen_engine_values_match_the_old_constructors() {
         reasoning_ban: String::new(),
         forced_call_ends_reply: false,
         no_think_lead: String::new(),
+        none_effort: false,
     };
     assert_shape_eq(&ShapeDialect::of(&QWEN_SPEC, ids), &old);
     let old_media = MediaDialect {
@@ -114,6 +116,7 @@ fn qwen4_engine_values_match_the_old_constructors() {
         reasoning_ban: String::new(),
         forced_call_ends_reply: false,
         no_think_lead: String::new(),
+        none_effort: false,
     };
     assert_shape_eq(&ShapeDialect::of(&QWEN4_SPEC, ids), &old);
     let old_media = MediaDialect {
@@ -138,6 +141,7 @@ fn deepseek41_engine_values_match_the_old_constructors() {
         reasoning_ban: String::new(),
         forced_call_ends_reply: flowtilla_families::deepseek41::dialect::FORCED_CALL_ENDS_REPLY,
         no_think_lead: flowtilla_families::deepseek41::dialect::NOTHINK_LEAD.to_string(),
+        none_effort: false,
     };
     assert_shape_eq(&ShapeDialect::of(&DEEPSEEK41_SPEC, ids), &old);
     let old_media = MediaDialect {
@@ -162,6 +166,7 @@ fn gemma4_engine_values_match_the_old_constructors() {
         reasoning_ban: flowtilla_families::gemma4::dialect::REASONING_BAN.to_string(),
         forced_call_ends_reply: flowtilla_families::gemma4::dialect::FORCED_CALL_ENDS_REPLY,
         no_think_lead: flowtilla_families::gemma4::dialect::NOTHINK_LEAD.to_string(),
+        none_effort: false,
     };
     assert_shape_eq(&ShapeDialect::of(&GEMMA4_SPEC, ids.clone()), &old);
     let old_media = MediaDialect {
@@ -186,6 +191,7 @@ fn museglimmer_engine_values_match_the_old_constructors() {
         reasoning_ban: String::new(),
         forced_call_ends_reply: false,
         no_think_lead: String::new(),
+        none_effort: false,
     };
     assert_shape_eq(&ShapeDialect::of(&MUSEGLIMMER_SPEC, ids), &old);
     let old_media = MediaDialect {
