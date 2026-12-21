@@ -38,7 +38,7 @@ use flowtilla_router::driver::Driver;
 
 mod common;
 
-use common::{cold_replica, drive, registered_model, settle};
+use common::{cold_replica, drive, end_turn, hold_on_card, registered_model, reserve, reserved, settle, started_ops};
 
 /// Longer than the old `OP_DRAIN_WAIT` (60 s) and shorter than the
 /// disk-tier ladder (340 s) and the op deadline (30 min).
@@ -718,10 +718,10 @@ fn end_wait_adds_five_seconds_slack_and_stop_wait_for_sums_it() {
     assert_eq!(END_WAIT_SLACK, Duration::from_secs(5));
     assert_eq!(end_wait(false), OP_DRAIN_WAIT + END_WAIT_SLACK);
     assert_eq!(end_wait(true), DISK_END_WAIT + END_WAIT_SLACK);
-    assert_eq!(stop_wait_for(0), OP_DRAIN_WAIT + Duration::from_secs(10));
+    assert_eq!(stop_wait_for(0), end_wait(true) + Duration::from_secs(10));
     assert_eq!(
         stop_wait_for(2),
-        OP_DRAIN_WAIT + end_wait(true) * 2 + Duration::from_secs(10)
+        end_wait(true) + end_wait(true) * 2 + Duration::from_secs(10)
     );
 }
 
@@ -1413,6 +1413,328 @@ fn a_resident_head_moved_in_a_swap_loads_on_the_new_placement_after_its_end_answ
             .get(&head_turn)
             .is_some_and(|turn| matches!(turn.state, TurnState::Failed)),
         "the head's turn was not refused"
+    );
+    driver.assert_invariants();
+}
+
+// ------------------------------------------------- live resident on a held card
+
+#[test]
+fn place_keeps_a_resident_with_a_stale_pick_whose_active_card_is_held() {
+    use flowtilla_router::bounds::{QUEUE_DEADLINE, WORKER_BACKOFF_S};
+    use flowtilla_router::core::types::{Hold, HoldState, Turn, TurnKind, TurnState};
+    let mut driver = Driver::new(Config::default());
+    let (model, replica, placements) = {
+        let core = driver.core_mut();
+        // Resident on card 0 (`placements[1]`); the stale pick is card 1.
+        placed_resident(core, "R", &[&[1], &[0]], 4242, Duration::ZERO)
+    };
+    driver.core_mut().choice.insert(model, placements[0]);
+    // A booked hold on card 0: the active placement is held (rule R1.1).
+    {
+        let now = driver.now();
+        let core = driver.core_mut();
+        let hold_model = core.next_model();
+        let turn = core.next_turn();
+        core.turns.insert(
+            turn,
+            Turn {
+                model: hold_model,
+                kind: TurnKind::HoldTurn,
+                holds: true,
+                own_generation: false,
+                state: TurnState::Queued {
+                    at: now,
+                    deadline: now + QUEUE_DEADLINE,
+                },
+                error: None,
+                session: None,
+                prefix: String::new(),
+                live: None,
+            },
+        );
+        core.queue.push_back(turn);
+        if core.next_deadline.is_none() {
+            core.next_deadline = Some(now + WORKER_BACKOFF_S);
+        }
+        let hold = core.next_hold();
+        core.holds.insert(
+            hold,
+            Hold {
+                model: hold_model,
+                holder: "outside".to_string(),
+                pid: None,
+                cards: std::collections::BTreeSet::from([0]),
+                state: HoldState::Booked,
+                reason: None,
+                turn,
+                drain: None,
+            },
+        );
+    }
+    let effects = flowtilla_router::choice::place(driver.core_mut(), model, &[]);
+    assert!(effects.is_empty(), "a live resident is not re-placed: {effects:?}");
+    assert_eq!(
+        driver.core().models.get(&model).and_then(|entry| entry.active),
+        Some(placements[1]),
+        "active is unchanged"
+    );
+    assert_eq!(
+        driver.core().choice.get(&model),
+        Some(&placements[0]),
+        "place sets nothing, not even the stale pick"
+    );
+    let now = driver.now();
+    let effects = flowtilla_router::placements::place(driver.core_mut(), model, now);
+    assert!(
+        effects.is_empty(),
+        "no placement line and no use_placement effect (no Kill, no StartOp): {effects:?}"
+    );
+    assert_eq!(
+        driver.core().models.get(&model).and_then(|entry| entry.active),
+        Some(placements[1])
+    );
+    // Parked on the same placement is live too.
+    {
+        let generation = driver.core_mut().next_generation();
+        driver.core_mut().replicas.get_mut(&replica).expect("replica").state = ReplicaState::Parked {
+            placement: Some(placements[1]),
+            generation,
+            held_mib: 2048,
+        };
+    }
+    let effects = flowtilla_router::choice::place(driver.core_mut(), model, &[]);
+    assert!(effects.is_empty(), "a parked resident is not re-placed: {effects:?}");
+    assert_eq!(
+        driver.core().models.get(&model).and_then(|entry| entry.active),
+        Some(placements[1])
+    );
+    // Cold is not live: the stale pick re-picks off the held card.
+    driver.core_mut().replicas.get_mut(&replica).expect("replica").state = ReplicaState::Cold;
+    let effects = flowtilla_router::choice::place(driver.core_mut(), model, &[]);
+    assert_eq!(
+        driver.core().models.get(&model).and_then(|entry| entry.active),
+        Some(placements[0]),
+        "a cold model still picks again"
+    );
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Log { line } if line.contains("R on cards [1]")
+        )),
+        "the cold re-pick says its line: {effects:?}"
+    );
+}
+
+#[test]
+fn a_held_card_resident_is_drained_by_the_hold_and_then_picks_another_card() {
+    use flowtilla_router::bounds::OP_DEADLINE;
+    use flowtilla_router::core::types::{HoldState, OpId, ReserveAnswer};
+    let mut driver = Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    let (model, replica, placements) = {
+        let core = driver.core_mut();
+        // Resident on card 0 (`placements[1]`); card 1 is the free escape.
+        placed_resident(core, "R", &[&[1], &[0]], 4242, Duration::ZERO)
+    };
+    driver.core_mut().choice.insert(model, placements[0]);
+    let run = driver.join(model);
+    assert!(
+        matches!(
+            driver.core().turns.get(&run).map(|turn| &turn.state),
+            Some(TurnState::Running { .. })
+        ),
+        "the running turn holds the drain back"
+    );
+    let effects = reserve(&mut driver, &[0], "outside", None);
+    let booked = hold_on_card(&driver, 0);
+    assert!(reserved(&effects).is_empty(), "the reserve waits for the hold");
+    assert!(
+        !started_ops(driver.effects())
+            .iter()
+            .any(|(at, kind)| *at == replica && *kind == OpKind::Unload),
+        "no unload is opened behind the running turn"
+    );
+    // `place` must not move the live resident before the drain runs.
+    let mark = driver.mark();
+    let now = driver.now();
+    let effects = flowtilla_router::placements::place(driver.core_mut(), model, now);
+    assert!(
+        effects.is_empty(),
+        "place moves nothing for a live resident: {effects:?}"
+    );
+    assert_eq!(
+        driver.core().models.get(&model).and_then(|entry| entry.active),
+        Some(placements[1])
+    );
+    end_turn(&mut driver, run);
+    assert_eq!(
+        driver.core().holds.get(&booked).expect("the hold").state,
+        HoldState::Draining
+    );
+    let unloads: Vec<OpId> = driver
+        .core()
+        .ops
+        .iter()
+        .filter(|(_, record)| record.target == replica && record.kind == OpKind::Unload)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(unloads.len(), 1, "the drain opens one graceful unload");
+    let op = unloads[0];
+    assert_eq!(
+        driver.core().ops.get(&op).expect("the unload op").deadline,
+        driver.now() + OP_DEADLINE,
+        "the drain's own bound"
+    );
+    assert!(
+        !driver
+            .effects_since(mark)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Kill { .. })),
+        "the drain ends gracefully, not with a kill: {:?}",
+        driver.effects_since(mark)
+    );
+    driver.complete_op(op, Ok(OpResult::Done));
+    assert_eq!(
+        driver.core().holds.get(&booked).expect("the hold").state,
+        HoldState::Resident,
+        "the hold gets card 0 once the unload answers"
+    );
+    assert!(
+        reserved(driver.effects())
+            .iter()
+            .any(|(hold, answer)| *hold == booked && *answer == ReserveAnswer::Ok),
+        "the reserve is answered ok: {:?}",
+        reserved(driver.effects())
+    );
+    assert!(
+        !driver.core().residents.contains(&model),
+        "R left the card for the hold"
+    );
+    // R's next request picks the free card 1, never the held card 0.
+    let mark = driver.mark();
+    let _turn = driver.join(model);
+    let during = driver.effects_since(mark).to_vec();
+    assert_eq!(
+        driver.core().models.get(&model).and_then(|entry| entry.active),
+        Some(placements[0]),
+        "R picks the free placement"
+    );
+    assert!(
+        during.iter().any(|effect| matches!(
+            effect,
+            Effect::StartOp { replica: at, kind: OpKind::Load, .. } if *at == replica
+        )),
+        "R loads on the free placement: {during:?}"
+    );
+    assert!(
+        !during.iter().any(|effect| matches!(effect, Effect::Kill { .. })),
+        "no kill on the reload: {during:?}"
+    );
+    let load_op = during.iter().find_map(|effect| match effect {
+        Effect::StartOp {
+            replica: at,
+            kind: OpKind::Load,
+            op,
+            ..
+        } if *at == replica => Some(*op),
+        Effect::Reply(_)
+        | Effect::StartOp { .. }
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
+        | Effect::RequestAccounted { .. }
+        | Effect::TotalsReset { .. }
+        | Effect::Log { .. } => None,
+    });
+    if let Some(load_op) = load_op {
+        driver.complete_op(load_op, Ok(OpResult::Loaded { measured_mib: None }));
+    }
+    assert!(
+        matches!(
+            driver.core().replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { placement: Some(at), .. }) if *at == placements[0]
+        ),
+        "R is resident on card 1, not on the held card 0"
+    );
+    driver.assert_invariants();
+}
+
+#[test]
+fn a_second_use_placement_while_a_move_is_in_flight_updates_the_destination_only() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica, placements) = {
+        let core = driver.core_mut();
+        // Resident on card 0 (`placements[2]`).
+        placed_resident(core, "A", &[&[1], &[2], &[0]], 4242, Duration::ZERO)
+    };
+    let now = driver.now();
+    let first = flowtilla_router::placements::use_placement(driver.core_mut(), model, placements[0], now);
+    assert!(
+        matches!(&first[..], [Effect::StartOp { replica: at, kind: OpKind::Unload, .. }] if *at == replica),
+        "the first move opens one Unload op: {first:?}"
+    );
+    let op = match driver.core().replicas.get(&replica).map(|entry| &entry.state) {
+        Some(ReplicaState::Unloading { op, .. }) => *op,
+        other => panic!("expected Unloading, got {other:?}"),
+    };
+    assert_eq!(driver.core().moving.get(&replica), Some(&placements[0]));
+    let second = flowtilla_router::placements::use_placement(driver.core_mut(), model, placements[1], now);
+    assert!(second.is_empty(), "no kill and no second unload: {second:?}");
+    assert_eq!(
+        driver.core().moving.get(&replica),
+        Some(&placements[1]),
+        "the recorded destination is updated"
+    );
+    assert_eq!(
+        driver.core().models.get(&model).and_then(|entry| entry.active),
+        Some(placements[2]),
+        "the books still stand on the old placement"
+    );
+    assert_eq!(
+        driver.core().replicas.get(&replica).expect("replica").cards,
+        Some(std::collections::BTreeSet::from([0])),
+        "the old card is still the replica's"
+    );
+    assert!(
+        matches!(
+            driver.core().replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Unloading { op: at, .. }) if *at == op
+        ),
+        "the same end is still in flight"
+    );
+    let all = first.iter().chain(second.iter()).collect::<Vec<_>>();
+    assert_eq!(
+        all.iter()
+            .filter(|effect| matches!(
+                effect,
+                Effect::StartOp {
+                    kind: OpKind::Unload,
+                    ..
+                }
+            ))
+            .count(),
+        1,
+        "one unload only"
+    );
+    assert!(
+        !all.iter().any(|effect| matches!(effect, Effect::Kill { .. })),
+        "no kill for a move in flight"
+    );
+    driver.complete_op(op, Ok(OpResult::Done));
+    assert!(driver.core().moving.is_empty(), "the move is answered");
+    assert_eq!(
+        driver.core().models.get(&model).and_then(|entry| entry.active),
+        Some(placements[1]),
+        "the end lands on the updated destination"
+    );
+    assert_eq!(
+        driver.core().replicas.get(&replica).expect("replica").cards,
+        Some(std::collections::BTreeSet::from([2]))
     );
     driver.assert_invariants();
 }

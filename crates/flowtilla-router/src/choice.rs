@@ -528,6 +528,22 @@ pub fn place(core: &mut Core, model: ModelId, waiting_before: &[ModelId]) -> Vec
     let Some(entry) = core.models.get(&model) else {
         return Vec::new();
     };
+    // A model whose engine is live on its active placement keeps what it has:
+    // `serve/router.py::Router._place`'s docstring says so for one whose active
+    // placement is live (loaded, loading or parked in it), although its code
+    // re-picks in R1.7 step 2 and ends the engine synchronously through
+    // `serve/service.py::Service.use` into `swap_out`, which this core cannot
+    // do synchronously: moving `active` here would hand `use_placement` a
+    // replica whose end is still in flight. The hold on that card ends the
+    // resident through the hold's drain (rule R2.4, a graceful unload), after
+    // which the model picks again.
+    let parked = core
+        .replicas
+        .values()
+        .any(|replica| replica.model == model && matches!(replica.state, ReplicaState::Parked { .. }));
+    if entry.active.is_some() && (loaded(core, model) || loading(core, model) || parked) {
+        return Vec::new();
+    }
     // A resident that has not loaded has not picked either, so it picks for real
     // here rather than standing on the first placement it was written with.
     let fresh = !entry.placements.is_empty() && entry.active.is_none() && !loaded(core, model);

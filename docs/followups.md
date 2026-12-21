@@ -2,6 +2,10 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Router keeps a live resident on a held card (2026-12-21)
+
+- `crates/flowtilla-router/src/choice.rs::place` keeps a model whose engine is live (`Resident`, `Loading` or `Parked`) on its active placement, even when its pick went stale and its active card became held. This diverges from `serve/router.py::Router._place`'s code (not its docstring, which says a model whose active placement is live keeps what it has): the Python code re-picks in R1.7 step 2 and ends the engine synchronously through `serve/service.py::Service.use` into `swap_out`, which the Rust core cannot do synchronously, so moving `active` first would meet the replica mid-unload. The hold on that card instead ends the resident through the hold's drain (rule R2.4, a graceful unload), after which the model picks again. A parity sweep must not change this back. — open (by design; revisit only with a synchronous move)
+
 ## swap_log task id under plain cargo test (2026-12-21, found while testing #319)
 
 - `crates/flowtilla-router/tests/swap_log.rs` `a_dead_effect_task_leaves_its_start_saying_the_lost_end` (line 1045) asserts the tokio task id in the text (`task 2`, lines 1077 and 1109); tokio task ids come from one process-wide counter, so under plain `cargo test` (all tests in one process) it reads `task 12`-`task 27` and fails; it passes only under nextest (one process per test). Match the id as any number, or read it from the panicking task's `JoinError::id()`.

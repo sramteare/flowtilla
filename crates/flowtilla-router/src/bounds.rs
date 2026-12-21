@@ -304,16 +304,17 @@ pub const fn end_wait(disk_tier: bool) -> Duration {
 }
 
 /// The bound [`crate::actor::RouterHandle::stop`] puts on the whole stop
-/// for a router with `engine_count` engines: the effect-task drain
-/// ([`OP_DRAIN_WAIT`]), then each engine's ladder run one after another
-/// (the Python closes them in sequence, `serve/server.py::main`'s stop
-/// path), each at its per-engine bound [`end_wait`] at the worst-case
-/// disk-tier ladder (slack included), plus the 10 s belt below. Python
-/// closes them in sequence, so a fixed bound sized for one engine would
-/// cut a second disk-tier engine's write short.
+/// for a router with `engine_count` engines: the effect-task drain at the
+/// disk-tier bound ([`end_wait`] with `true`), since a disk-tier unload
+/// in flight makes the drain wait that long, then each engine's ladder run
+/// one after another (the Python closes them in sequence,
+/// `serve/server.py::main`'s stop path), each at its per-engine bound
+/// [`end_wait`] at the worst-case disk-tier ladder (slack included), plus
+/// the 10 s belt below. Python closes them in sequence, so a fixed bound
+/// sized for one engine would cut a second disk-tier engine's write short.
 #[must_use]
 pub fn stop_wait_for(engine_count: usize) -> Duration {
-    OP_DRAIN_WAIT
+    end_wait(true)
         .saturating_add(end_wait(true).saturating_mul(u32::try_from(engine_count).unwrap_or(u32::MAX)))
         .saturating_add(Duration::from_secs(10))
 }

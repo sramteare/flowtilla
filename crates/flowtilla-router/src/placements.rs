@@ -225,6 +225,14 @@ pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId, no
     let mut seen: Vec<u32> = Vec::new();
     let mut deferred: Vec<ReplicaId> = Vec::new();
     for replica in &replicas {
+        if core.moving.contains_key(replica) {
+            // A move is already in flight for this replica: its end is
+            // running, so it is neither killed nor unloaded again; only the
+            // destination it will land on changes.
+            core.moving.insert(*replica, placement);
+            deferred.push(*replica);
+            continue;
+        }
         if core
             .replicas
             .get(replica)
