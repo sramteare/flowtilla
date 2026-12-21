@@ -1434,11 +1434,21 @@ impl Actor {
     /// Step 2 of [`Actor::finish`]: wait out the effect tasks the drain has
     /// left, bounded by the drain bound armed with the `Stop` event, then abort
     /// what the bound did not wait out (design.md §3.3: shutdown "waits
-    /// (bounded) for op tasks"). A completion that arrives while this waits
-    /// still goes through the core, so the books an ending op owns move before
-    /// the shutdown closes them.
+    /// (bounded) for op tasks"). The cap is the largest bound any in-flight
+    /// task needs: [`end_wait`]`(true)`, the disk-tier ladder, when an
+    /// in-flight op is an `Unload` or an `Evict` on a replica whose launch
+    /// has a disk tier (its `QUIT` write is not cut short), else the drain
+    /// bound armed with the `Stop` event. A completion that arrives while
+    /// this waits still goes through the core, so the books an ending op
+    /// owns move before the shutdown closes them.
     async fn drain_effect_tasks(&mut self) {
-        let bound = self.drain_at.map_or(OP_DRAIN_WAIT, |at| self.clock.until(at));
+        let mut bound = self.drain_at.map_or(OP_DRAIN_WAIT, |at| self.clock.until(at));
+        if self.core.ops.values().any(|op| {
+            matches!(op.kind, OpKind::Unload | OpKind::Evict)
+                && launch_has_disk_tier(&self.launch_spec(op.target).engine_words)
+        }) {
+            bound = bound.max(end_wait(true));
+        }
         let drained = timeout(bound, async {
             while let Some(done) = self.op_tasks.join_next().await {
                 match done {
@@ -1491,16 +1501,21 @@ impl Actor {
 
     /// Step 4 of [`Actor::finish`]: the engines, in the Python's order.
     ///
-    /// F11 (`serve/router.py` L756-786) marks every engine stopping, waits for
-    /// the sleep-control op, and then - only with a model cache - `close()`s
-    /// the replicas of the residents and after them the parked ones, because a
-    /// parked model gets its VRAM back only once the loaded one has left. The
-    /// engine seam's two endings are the same two steps: an `unload` ends the
-    /// engine that serves, an `evict` throws the parked state away. A state
-    /// that names a process no engine call can end anymore (a load the drain
-    /// left unfinished, an engine that survived its ladder, one already
-    /// ending) leaves by the hard kill, and only the actor kills
-    /// (design.md §4.1, §4.5).
+    /// F11 (`serve/router.py::Router.stop`) marks every engine stopping, waits
+    /// for the sleep-control op, and then `serve/server.py::main`'s stop path
+    /// calls each engine's `close()` (`serve/engine/process.py::ProcessEngine.close`),
+    /// loaded first, then the parked ones, because a parked model gets its
+    /// VRAM back only once the loaded one has left. `close()` resumes a
+    /// sleeping engine and then sends `QUIT` and waits its ladder - the
+    /// backend's `unload` - so `Parked` and `Asleep` with `external: false`
+    /// are closed through `unload_op`, not `evict_op` (a bare kill of a
+    /// sleeping engine). Only `Asleep` with `external: true` keeps
+    /// `evict_op`: Python's `discard` for an engine an external owner put to
+    /// sleep. Within each group the order is [`crate::park::evict::stop_order`]'s,
+    /// not the replica map's. A state that names a process no engine call can
+    /// end anymore (a load the drain left unfinished, an engine that survived
+    /// its ladder, one already ending) leaves by the hard kill, and only the
+    /// actor kills (design.md §4.1, §4.5).
     async fn stop_engines(&mut self) {
         let mut loaded = Vec::new();
         let mut parked = Vec::new();
@@ -1526,8 +1541,25 @@ impl Actor {
                 | ReplicaState::Stuck { .. } => {}
             }
         }
+        // Within each group, `stop_order`'s order rather than map order;
+        // replicas `stop_order` does not name keep their map order, after
+        // the named ones (the stable sort below preserves it).
+        let order = crate::park::evict::stop_order(&self.core);
+        let rank = |replica: &ReplicaId| order.iter().position(|named| named == replica).unwrap_or(usize::MAX);
+        loaded.sort_by_key(|replica| rank(replica));
+        parked.sort_by_key(|replica| rank(replica));
         let mut left = self.end_engines("loaded", &loaded, ReplicaBackend::unload_op).await;
-        left.extend(self.end_engines("parked", &parked, ReplicaBackend::evict_op).await);
+        for replica in parked {
+            let end = match self.core.replicas.get(&replica).map(|entry| &entry.state) {
+                Some(ReplicaState::Asleep { external: true, .. }) => ReplicaBackend::evict_op,
+                // `Parked` and `Asleep` with `external: false`: `close()`
+                // resumes a sleeping engine, then `QUIT` - `unload_op`.
+                _ => ReplicaBackend::unload_op,
+            };
+            if let Some(left_one) = self.end_one("parked", replica, end).await {
+                left.push(left_one);
+            }
+        }
         left.extend(mid_op);
         for replica in left {
             for pid in self.core.pids.get(&replica).cloned().unwrap_or_default() {
@@ -1561,27 +1593,43 @@ impl Actor {
     ) -> Vec<ReplicaId> {
         let mut left = Vec::new();
         for replica in replicas {
-            let Some(backend) = self.backends.get(replica).cloned() else {
-                // No backend can close this engine, so it is left for
-                // `stop_engines` to kill by pid - skipping it here would
-                // leave the process outliving the router.
-                left.push(*replica);
-                continue;
-            };
-            let bound = end_wait(launch_has_disk_tier(&self.launch_spec(*replica).engine_words));
-            match timeout(bound, end(backend)).await {
-                Ok(Ok(())) => tracing::info!("the {what} engine of {replica:?} ended on the shutdown's word"),
-                Ok(Err(error)) => {
-                    tracing::warn!("ending the {what} engine of {replica:?} did not end well: {error}");
-                    left.push(*replica);
-                }
-                Err(_elapsed) => {
-                    tracing::warn!("ending the {what} engine of {replica:?} overran its bound; it is left");
-                    left.push(*replica);
-                }
+            if let Some(left_one) = self.end_one(what, *replica, end).await {
+                left.push(left_one);
             }
         }
         left
+    }
+
+    /// End one engine of a shutdown group, bounded as [`Actor::end_engines`]
+    /// bounds it; `Some(replica)` when the engine did not end and is left
+    /// for [`Actor::stop_engines`]' hard kill.
+    async fn end_one(
+        &mut self,
+        what: &str,
+        replica: ReplicaId,
+        end: fn(Arc<dyn ReplicaBackend>) -> BoxedFuture<EngineResult<()>>,
+    ) -> Option<ReplicaId> {
+        let Some(backend) = self.backends.get(&replica).cloned() else {
+            // No backend can close this engine, so it is left for
+            // `stop_engines` to kill by pid - skipping it here would
+            // leave the process outliving the router.
+            return Some(replica);
+        };
+        let bound = end_wait(launch_has_disk_tier(&self.launch_spec(replica).engine_words));
+        match timeout(bound, end(backend)).await {
+            Ok(Ok(())) => {
+                tracing::info!("the {what} engine of {replica:?} ended on the shutdown's word");
+                None
+            }
+            Ok(Err(error)) => {
+                tracing::warn!("ending the {what} engine of {replica:?} did not end well: {error}");
+                Some(replica)
+            }
+            Err(_elapsed) => {
+                tracing::warn!("ending the {what} engine of {replica:?} overran its bound; it is left");
+                Some(replica)
+            }
+        }
     }
 }
 

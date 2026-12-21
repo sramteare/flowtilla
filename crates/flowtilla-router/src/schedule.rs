@@ -55,7 +55,7 @@ use std::time::Instant;
 use crate::bounds::{HISTORY_LIMIT, HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL, TOTALS_RESET_DEADLINE};
 use crate::choice;
 use crate::core::state::{Core, Tombstone, TotalsResetState};
-use crate::core::transitions::{may_end_model, replica_carries_op, replica_generation, replica_pid, turn_is_terminal};
+use crate::core::transitions::{may_end_model, replica_carries_op, replica_generation, turn_is_terminal};
 use crate::core::types::{
     Effect, Generation, HeldSettle, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload,
     ReplicaId, ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnLive, TurnStart, TurnState,
@@ -65,7 +65,7 @@ use crate::records::RequestSummary;
 
 use coresident::{load_beside, olds, waiting_before};
 use fail::{
-    cleanup_opened, end_gone, end_pick_if_idle, fail_batch, fail_end, fail_head, fail_load_turns, fail_swap, kill,
+    cleanup_opened, end_gone, end_pick_if_idle, fail_batch, fail_end, fail_head, fail_load_turns, fail_swap,
     live_load_turns, load_failure, name_of, open_unload, release, unended,
 };
 use grant::{admit, admit_residents, engine_lives, grant, grant_batch, refused, turn_of, Grant};
@@ -610,14 +610,12 @@ fn unload_resident(core: &mut Core, model: ModelId, targeted: Option<ReplicaId>,
 /// fails the queue, and `serve/server.py::main`'s stop path then calls each
 /// engine's `close()` (`serve/engine/process.py::ProcessEngine.close`), which
 /// sends `QUIT` and waits its ladder before terminating or killing. The Rust
-/// actor's `stop_engines` does that closing through each backend, so this
-/// emits no kill for an engine in a state `stop_engines` ends through its
-/// backend (`Resident`, `Parked`, `Asleep`); `stop_engines` already kills
-/// what is left (mid-op states and engines that did not end). The remaining
-/// kills below are only for replicas in other states in
-/// [`crate::park::evict::stop_order`]. Running requests are not failed
-/// here: the engine's end answers them (task 12b), and a reply that
-/// already reached its cap keeps `finish_reason: length` (task 6).
+/// actor's `stop_engines` does that closing through each backend, and, as the
+/// last resort, kills what closing leaves (mid-op states and engines that did
+/// not end). So this emits no [`Effect::Kill`] at all, in any replica state.
+/// Running requests are not failed here: the engine's end answers them
+/// (task 12b), and a reply that already reached its cap keeps
+/// `finish_reason: length` (task 6).
 pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
     core.stopping = true;
@@ -660,30 +658,11 @@ pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
     for model in picks {
         choice::end_choice(core, model);
     }
-    // F11: the engines stop, the loaded ones first (`serve/router.py::Router.stop`).
-    // Python's stop kills nothing - the actor's `stop_engines` closes each
-    // `Resident` / `Parked` / `Asleep` engine through its backend (`QUIT` and
-    // wait, then terminate, then kill), so no kill is emitted for those.
-    // `stop_engines` kills what is left, so only other states keep a kill here.
-    for replica in crate::park::evict::stop_order(core) {
-        if matches!(
-            core.replicas.get(&replica).map(|entry| &entry.state),
-            Some(ReplicaState::Resident { .. } | ReplicaState::Parked { .. } | ReplicaState::Asleep { .. })
-        ) {
-            continue;
-        }
-        // A parked engine's process is not in its state (R1.2 keeps the tree while
-        // the process is alive, `Parked` included), so the books are read after the
-        // state: the stop ends every engine it can name, parked ones last.
-        let pid = core
-            .replicas
-            .get(&replica)
-            .and_then(|entry| replica_pid(&entry.state))
-            .or_else(|| core.pids.get(&replica).and_then(|tree| tree.first().copied()));
-        if let Some(pid) = pid {
-            kill(&mut effects, pid);
-        }
-    }
+    // F11: the engines stop in the actor, not here. Python's `Router.stop`
+    // kills nothing - the actor's `stop_engines` closes each engine through
+    // its backend (`QUIT` and wait, then terminate, then kill), loaded ones
+    // first, and kills only what closing leaves as a last resort. No
+    // `Effect::Kill` is emitted here, in any replica state.
     effects
 }
 

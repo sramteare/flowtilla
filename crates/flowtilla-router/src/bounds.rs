@@ -286,14 +286,20 @@ pub const DISK_END_WAIT: Duration = Duration::from_secs(
     flowtilla_engine::bounds::QUIT_DISK_S + flowtilla_engine::bounds::TERM_S + flowtilla_engine::bounds::KILL_S,
 );
 
+/// The slack [`end_wait`] adds over the engine's own ladder: an engine
+/// that ends on its last rung is not raced into the kill list by a bound
+/// that runs out at the same instant the ladder does.
+pub const END_WAIT_SLACK: Duration = Duration::from_secs(5);
+
 /// The bound of one engine's end in the shutdown's sequence: its own
-/// ladder, the disk-tier one when `disk_tier` and the plain one otherwise.
+/// ladder, the disk-tier one when `disk_tier` and the plain one otherwise,
+/// plus [`END_WAIT_SLACK`] over that ladder.
 #[must_use]
 pub const fn end_wait(disk_tier: bool) -> Duration {
     if disk_tier {
-        DISK_END_WAIT
+        DISK_END_WAIT.saturating_add(END_WAIT_SLACK)
     } else {
-        OP_DRAIN_WAIT
+        OP_DRAIN_WAIT.saturating_add(END_WAIT_SLACK)
     }
 }
 
@@ -301,13 +307,14 @@ pub const fn end_wait(disk_tier: bool) -> Duration {
 /// for a router with `engine_count` engines: the effect-task drain
 /// ([`OP_DRAIN_WAIT`]), then each engine's ladder run one after another
 /// (the Python closes them in sequence, `serve/server.py::main`'s stop
-/// path), each at the worst-case disk-tier ladder, plus the 10 s belt
-/// below. Python closes them in sequence, so a fixed bound sized for one
-/// engine would cut a second disk-tier engine's write short.
+/// path), each at its per-engine bound [`end_wait`] at the worst-case
+/// disk-tier ladder (slack included), plus the 10 s belt below. Python
+/// closes them in sequence, so a fixed bound sized for one engine would
+/// cut a second disk-tier engine's write short.
 #[must_use]
 pub fn stop_wait_for(engine_count: usize) -> Duration {
     OP_DRAIN_WAIT
-        .saturating_add(DISK_END_WAIT.saturating_mul(u32::try_from(engine_count).unwrap_or(u32::MAX)))
+        .saturating_add(end_wait(true).saturating_mul(u32::try_from(engine_count).unwrap_or(u32::MAX)))
         .saturating_add(Duration::from_secs(10))
 }
 

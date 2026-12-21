@@ -299,6 +299,19 @@ fn parked_model(core: &mut Core, name: &str, pid: u32) -> (ModelId, ReplicaId) {
     (model, replica)
 }
 
+fn asleep_model(core: &mut Core, name: &str, pid: u32, external: bool) -> (ModelId, ReplicaId) {
+    let (model, replica) = cold_model(core, name);
+    let generation = core.next_generation();
+    core.replicas.get_mut(&replica).expect("replica").state = ReplicaState::Asleep {
+        external,
+        placement: None,
+        generation,
+        held_mib: 1024,
+    };
+    core.pids.insert(replica, vec![pid]);
+    (model, replica)
+}
+
 /// A model with placements `sets` (groups 0, 1, ...), resident on the
 /// LAST placement, with `last_request_at` set to `age` ago.
 fn placed_resident(
@@ -373,19 +386,20 @@ async fn router_stop_waits_for_a_disk_tier_resident_before_any_kill() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn router_stop_evicts_a_parked_engine_without_killing_it() {
+async fn router_stop_closes_a_parked_engine_through_unload_without_killing_it() {
     let seq = Arc::new(Seq::default());
     let record = Arc::new(EngineRecord::default());
     let kill = Arc::new(KillRecord::new(Arc::clone(&seq)));
     let mut core = Core::new(Config::default());
     let (_model, replica) = parked_model(&mut core, "B", 4343);
     let engine: Arc<dyn ReplicaBackend> =
-        Arc::new(SlowEngine::new(4343, Arc::clone(&seq), Arc::clone(&record)).quick_evict(Duration::from_secs(5)));
+        Arc::new(SlowEngine::new(4343, Arc::clone(&seq), Arc::clone(&record)).quick_unload(Duration::from_secs(5)));
     let handle = Router::spawn(core, backends(vec![(replica, engine)]), None, hooks(&kill));
     let _stopped = handle.stop().await.expect("the actor stops");
-    assert_ne!(record.evict(), 0, "the parked engine's evict was asked for");
-    assert_ne!(record.evict_done(), 0, "the evict ran to completion");
-    kill.assert_after(record.evict(), "evict");
+    assert_ne!(record.unload(), 0, "the parked engine's unload was asked for");
+    assert_ne!(record.unload_done(), 0, "the unload ran to completion");
+    assert_eq!(record.evict(), 0, "the parked engine is closed, never evicted");
+    kill.assert_none();
 }
 
 /// Python's `serve/router.py::Router.stop` kills nothing; the actor
@@ -432,7 +446,8 @@ async fn stop_asks_every_resident_backend_to_unload() {
 /// The stop order is Python's: `serve/router.py::Router.stop` closes the
 /// loaded replicas first and the parked ones after, on the stop path of
 /// `serve/server.py::main`. With the model cache on, the resident's
-/// `unload` is recorded before the parked one's `evict` - one shared
+/// `unload` is recorded before the parked one's `unload` (the parked
+/// engine is closed through `unload`, never `evict`) - one shared
 /// sequence counter stamps each fake call in causal order.
 #[tokio::test(start_paused = true)]
 async fn stop_closes_the_resident_before_the_parked_engine() {
@@ -451,7 +466,7 @@ async fn stop_closes_the_resident_before_the_parked_engine() {
         SlowEngine::new(4242, Arc::clone(&seq), Arc::clone(&resident_record)).quick_unload(Duration::from_secs(5)),
     );
     let parked_engine: Arc<dyn ReplicaBackend> = Arc::new(
-        SlowEngine::new(4343, Arc::clone(&seq), Arc::clone(&parked_record)).quick_evict(Duration::from_secs(5)),
+        SlowEngine::new(4343, Arc::clone(&seq), Arc::clone(&parked_record)).quick_unload(Duration::from_secs(5)),
     );
     let handle = Router::spawn(
         core,
@@ -464,22 +479,23 @@ async fn stop_closes_the_resident_before_the_parked_engine() {
     );
     let _stopped = handle.stop().await.expect("the actor stops");
     assert_ne!(resident_record.unload(), 0, "the resident's unload was asked for");
-    assert_ne!(parked_record.evict(), 0, "the parked engine's evict was asked for");
+    assert_ne!(parked_record.unload(), 0, "the parked engine's unload was asked for");
+    assert_eq!(parked_record.evict(), 0, "the parked engine is closed, never evicted");
     assert_ne!(
         resident_record.unload_done(),
         0,
         "the resident's unload ran to completion"
     );
     assert_ne!(
-        parked_record.evict_done(),
+        parked_record.unload_done(),
         0,
-        "the parked engine's evict ran to completion"
+        "the parked engine's unload ran to completion"
     );
     assert!(
-        resident_record.unload() < parked_record.evict(),
-        "the resident's unload (at {}) was recorded before the parked engine's evict (at {})",
+        resident_record.unload() < parked_record.unload(),
+        "the resident's unload (at {}) was recorded before the parked engine's unload (at {})",
         resident_record.unload(),
-        parked_record.evict()
+        parked_record.unload()
     );
     kill.assert_none();
 }
@@ -504,10 +520,11 @@ async fn stop_kills_a_resident_with_no_backend() {
     );
 }
 
-/// Core level: `on_stop` emits no kill for Resident / Parked / Asleep,
-/// and keeps the kill for a mid-op state.
+/// Core level: `on_stop` emits no kill in any state - Python's
+/// `serve/router.py::Router.stop` kills nothing; the actor closes every
+/// engine and kills only as a last resort.
 #[test]
-fn on_stop_emits_no_kill_for_resident_parked_or_asleep() {
+fn on_stop_emits_no_kill_in_any_state() {
     let mut core = Core::new(Config::default());
     let (_resident, _resident_replica) = resident_model(&mut core, "R", 1001);
     let (_parked, _parked_replica) = parked_model(&mut core, "P", 1002);
@@ -531,6 +548,14 @@ fn on_stop_emits_no_kill_for_resident_parked_or_asleep() {
         kind: flowtilla_router::core::types::LoadKind::Weights,
     };
     core.residents.push(mid);
+    let (_unloading, unloading_replica) = cold_model(&mut core, "U");
+    let unloading_op = core.next_op();
+    core.replicas.get_mut(&unloading_replica).expect("replica").state = ReplicaState::Unloading {
+        op: unloading_op,
+        placement: None,
+        generation: core.next_generation(),
+        pid: Some(1005),
+    };
     let effects = flowtilla_router::schedule::on_stop(&mut core, Instant::now());
     let killed: Vec<u32> = effects
         .iter()
@@ -548,16 +573,157 @@ fn on_stop_emits_no_kill_for_resident_parked_or_asleep() {
         })
         .collect();
     assert!(
-        !killed.contains(&1001) && !killed.contains(&1002) && !killed.contains(&1003),
-        "on_stop killed a Resident / Parked / Asleep engine: {killed:?}"
-    );
-    assert!(
-        killed.contains(&1004),
-        "on_stop keeps the kill for a mid-op engine: {killed:?}"
+        killed.is_empty(),
+        "on_stop killed an engine in some state (Resident 1001, Parked 1002, Asleep 1003, Loading 1004, Unloading 1005): {killed:?}"
     );
 }
 
 // ---------------------------------------------------------------- unload
+
+/// A disk-tier engine's `Unload` op is in flight and slow (past 60 s)
+/// when the stop arrives: the drain waits the disk-tier ladder, not the
+/// plain 60 s, so the unload completes and nothing is killed.
+#[tokio::test(start_paused = true)]
+async fn stop_waits_for_a_disk_tier_unload_in_flight_past_sixty_seconds() {
+    let seq = Arc::new(Seq::default());
+    let record = Arc::new(EngineRecord::default());
+    let kill = Arc::new(KillRecord::new(Arc::clone(&seq)));
+    let mut setup = Setup::new(Config::default());
+    let (model, replica, _gen) = setup.resident("A", 0, 4242);
+    setup.launch_spec(
+        model,
+        LaunchSpec::new("A", "/packs/A.basalt")
+            .with_engine_words(vec!["--conversation-cache-disk-mib".to_string(), "1024".to_string()]),
+    );
+    let engine: Arc<dyn ReplicaBackend> = Arc::new(SlowEngine::new(4242, Arc::clone(&seq), Arc::clone(&record)));
+    let handle = setup.spawn(backends(vec![(replica, engine)]), None, hooks(&kill));
+    let at = tokio::time::Instant::now();
+    let _unload_waiter = handle
+        .unload(model, None, None, None)
+        .expect("room on the bounded channel");
+    drive().await;
+    assert_ne!(record.unload(), 0, "the unload op reached the backend before the stop");
+    let _stopped = handle.stop().await.expect("the actor stops");
+    assert!(
+        at.elapsed() >= SLOW,
+        "the stop waited past the old 60 s bound for the in-flight disk-tier unload: {:?}",
+        at.elapsed()
+    );
+    assert_ne!(record.unload_done(), 0, "the in-flight unload ran to completion");
+    kill.assert_none();
+}
+
+/// An `Asleep` engine an external owner put to sleep is discarded on
+/// stop (`serve/router.py::Router.stop`: `external_sleep` -> `discard`):
+/// `evict`, never `unload`, never a kill.
+#[tokio::test(start_paused = true)]
+async fn stop_evicts_an_externally_asleep_engine() {
+    let seq = Arc::new(Seq::default());
+    let record = Arc::new(EngineRecord::default());
+    let kill = Arc::new(KillRecord::new(Arc::clone(&seq)));
+    let mut core = Core::new(Config::default());
+    let (_model, replica) = asleep_model(&mut core, "S", 4343, true);
+    let engine: Arc<dyn ReplicaBackend> =
+        Arc::new(SlowEngine::new(4343, Arc::clone(&seq), Arc::clone(&record)).quick_evict(Duration::from_secs(5)));
+    let handle = Router::spawn(core, backends(vec![(replica, engine)]), None, hooks(&kill));
+    let _stopped = handle.stop().await.expect("the actor stops");
+    assert_ne!(record.evict(), 0, "the externally asleep engine's evict was asked for");
+    assert_ne!(record.evict_done(), 0, "the evict ran to completion");
+    assert_eq!(
+        record.unload(),
+        0,
+        "the externally asleep engine is discarded, never unloaded"
+    );
+    kill.assert_none();
+}
+
+/// An `Asleep` engine the router itself put to sleep is closed on stop
+/// through `unload` (`serve/engine/process.py::ProcessEngine.close`:
+/// resume, then `QUIT`), never `evict`, never a kill.
+#[tokio::test(start_paused = true)]
+async fn stop_closes_an_internally_asleep_engine_through_unload() {
+    let seq = Arc::new(Seq::default());
+    let record = Arc::new(EngineRecord::default());
+    let kill = Arc::new(KillRecord::new(Arc::clone(&seq)));
+    let mut core = Core::new(Config::default());
+    let (_model, replica) = asleep_model(&mut core, "S", 4343, false);
+    let engine: Arc<dyn ReplicaBackend> =
+        Arc::new(SlowEngine::new(4343, Arc::clone(&seq), Arc::clone(&record)).quick_unload(Duration::from_secs(5)));
+    let handle = Router::spawn(core, backends(vec![(replica, engine)]), None, hooks(&kill));
+    let _stopped = handle.stop().await.expect("the actor stops");
+    assert_ne!(record.unload(), 0, "the asleep engine's unload was asked for");
+    assert_ne!(record.unload_done(), 0, "the unload ran to completion");
+    assert_eq!(record.evict(), 0, "the asleep engine is closed, never evicted");
+    kill.assert_none();
+}
+
+/// Loaded engines end first, then the parked ones, and within each group
+/// in `crate::park::evict::stop_order`'s order (the residents order),
+/// not in replica-map order: the replicas are booked in one order and
+/// the residents list is reversed, so map order and `stop_order` differ.
+#[tokio::test(start_paused = true)]
+async fn stop_follows_stop_order_within_loaded_and_parked_groups() {
+    let seq = Arc::new(Seq::default());
+    let kill = Arc::new(KillRecord::new(Arc::clone(&seq)));
+    let mut core = Core::new(Config::default());
+    let (res_first_model, res_first_replica) = resident_model(&mut core, "R1", 4242);
+    let (res_second_model, res_second_replica) = resident_model(&mut core, "R2", 4343);
+    let (park_first_model, park_first_replica) = parked_model(&mut core, "P1", 4444);
+    let (park_second_model, park_second_replica) = parked_model(&mut core, "P2", 4545);
+    core.residents = vec![res_second_model, res_first_model, park_second_model, park_first_model];
+    let records: Vec<Arc<EngineRecord>> = (0..4).map(|_| Arc::new(EngineRecord::default())).collect();
+    let engine_for = |pid: u32, record: &Arc<EngineRecord>| -> Arc<dyn ReplicaBackend> {
+        Arc::new(SlowEngine::new(pid, Arc::clone(&seq), Arc::clone(record)).quick_unload(Duration::from_secs(5)))
+    };
+    let handle = Router::spawn(
+        core,
+        backends(vec![
+            (res_first_replica, engine_for(4242, &records[0])),
+            (res_second_replica, engine_for(4343, &records[1])),
+            (park_first_replica, engine_for(4444, &records[2])),
+            (park_second_replica, engine_for(4545, &records[3])),
+        ]),
+        None,
+        hooks(&kill),
+    );
+    let _stopped = handle.stop().await.expect("the actor stops");
+    for record in &records {
+        assert_ne!(record.unload_done(), 0, "every engine's unload ran to completion");
+        assert_eq!(record.evict(), 0, "no engine is evicted on stop");
+    }
+    assert!(
+        records[1].unload() < records[0].unload(),
+        "the second resident (stop_order first) unloaded at {} before the first (at {})",
+        records[1].unload(),
+        records[0].unload()
+    );
+    assert!(
+        records[0].unload() < records[3].unload(),
+        "the loaded engines ended before the parked ones: resident at {}, parked at {}",
+        records[0].unload(),
+        records[3].unload()
+    );
+    assert!(
+        records[3].unload() < records[2].unload(),
+        "the second parked engine (stop_order first) unloaded at {} before the first (at {})",
+        records[3].unload(),
+        records[2].unload()
+    );
+    kill.assert_none();
+}
+
+#[test]
+fn end_wait_adds_five_seconds_slack_and_stop_wait_for_sums_it() {
+    use flowtilla_router::bounds::{end_wait, stop_wait_for, DISK_END_WAIT, END_WAIT_SLACK, OP_DRAIN_WAIT};
+    assert_eq!(END_WAIT_SLACK, Duration::from_secs(5));
+    assert_eq!(end_wait(false), OP_DRAIN_WAIT + END_WAIT_SLACK);
+    assert_eq!(end_wait(true), DISK_END_WAIT + END_WAIT_SLACK);
+    assert_eq!(stop_wait_for(0), OP_DRAIN_WAIT + Duration::from_secs(10));
+    assert_eq!(
+        stop_wait_for(2),
+        OP_DRAIN_WAIT + end_wait(true) * 2 + Duration::from_secs(10)
+    );
+}
 
 #[tokio::test(start_paused = true)]
 async fn v1_unload_waits_for_a_slow_end_before_any_kill() {
