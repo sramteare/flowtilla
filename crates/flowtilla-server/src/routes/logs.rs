@@ -39,9 +39,9 @@ pub const LOG_STREAM_POLL: Duration = Duration::from_millis(200);
 pub const LOG_STREAM_HEARTBEAT: Duration = Duration::from_secs(10);
 
 /// The socket timeout armed on the stream's own socket before the loop:
-/// `serve/api/logs.py` sets `handler.connection.settimeout(5)` first, so a
-/// client that stops reading is disconnected (the kernel resets the
-/// connection once unsent data has waited this long, `TCP_USER_TIMEOUT`).
+/// `serve/api/logs.py::stream_logs` sets `handler.connection.settimeout(5)`
+/// first, so a client that stops reading is disconnected
+/// (`TCP_USER_TIMEOUT` bounds how long sent data stays unacknowledged).
 pub const LOG_STREAM_SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The bound on one frame's hand-off to its client: the Python puts the same
@@ -326,6 +326,8 @@ async fn stream_get(State(routes): State<LogsRoutes>, req: Request) -> Response 
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    // `serve/api/logs.py::stream_logs` sets `handler.close_connection = True`: the socket closes when the stream ends, so no keep-alive connection outlives it and inherits the armed socket timeout.
+    headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     // Proxies pass each event at once (`serve/handler.py` 1048-1056 `_sse`).
     headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
     let mut response = Response::new(Body::from_stream(stream));

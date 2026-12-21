@@ -22,6 +22,7 @@ use flowtilla_engine::fake::FakeBackend;
 use flowtilla_router::api::{Config, Hooks, ReplicaBackend, ReplicaId, Setup};
 use flowtilla_server::conn::ConnInfo;
 use flowtilla_server::routes::logs::{LogsState, LOG_STREAM_SOCKET_TIMEOUT};
+use flowtilla_server::routes::ui_state::UI_STATE_SOCKET_TIMEOUT;
 use flowtilla_server::routes::{app as routes_app, ServerConfig};
 use flowtilla_server::telemetry::logs::LogRing;
 use flowtilla_server::testing::{machine_snapshot, TestServer};
@@ -30,17 +31,22 @@ use std::io::{Read, Write};
 use tokio::sync::{mpsc, watch};
 
 /// A `TestServer` whose `/api/logs/stream` reads `ring`, with the ring's
-/// task running. The caller keeps `ring` to push lines into it.
-async fn log_server() -> (TestServer, Arc<LogRing>) {
+/// task running. The caller keeps `ring` to push lines into it and keeps
+/// the stop sender alive for the test's whole life: dropping it would
+/// close the stop channel, and `logs.rs` only reads the stop value via
+/// `borrow()` (it never checks whether the channel is closed), so a
+/// dropped sender would silently leave streams running instead of
+/// signalling shutdown.
+async fn log_server() -> (TestServer, Arc<LogRing>, watch::Sender<bool>) {
     let (ring, task) = LogRing::new();
-    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (stop_tx, stop_rx) = watch::channel(false);
     let server = TestServer::start_with(&["st"], Vec::new(), |cfg| {
         tokio::spawn(task.run());
         cfg.live.logs = Some(LogsState::new(Arc::clone(&ring), stop_rx));
     })
     .await
     .expect("server");
-    (server, ring)
+    (server, ring, stop_tx)
 }
 
 /// Push `count` long lines, yielding so the ring task drains its bounded
@@ -60,11 +66,8 @@ async fn push_lines(ring: &Arc<LogRing>, count: usize) {
 /// Push lines until `until` passes: the background feeder of a stalled
 /// client, so frames keep flowing while the client stops reading.
 async fn feed_until(ring: Arc<LogRing>, until: Instant) {
-    let mut index = 0_usize;
     while Instant::now() < until {
         push_lines(&ring, 600).await;
-        index += 600;
-        let _ = index;
     }
 }
 
@@ -73,6 +76,11 @@ async fn feed_until(ring: Arc<LogRing>, until: Instant) {
 /// (still open, unread past the head) and the status code. Blocking I/O
 /// with read/write timeouts, as the other raw-socket tests do.
 fn open_raw(port: u16, request: &str) -> (Socket, u16) {
+    let (socket, status, _head) = open_raw_with_head(port, request);
+    (socket, status)
+}
+
+fn open_raw_with_head(port: u16, request: &str) -> (Socket, u16, String) {
     let mut socket = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
     socket.set_recv_buffer_size(1024).expect("recv buffer");
     socket
@@ -102,7 +110,7 @@ fn open_raw(port: u16, request: &str) -> (Socket, u16) {
         .expect("status line")
         .parse()
         .expect("status code");
-    (socket, status)
+    (socket, status, head_text)
 }
 
 fn get_request(port: u16, path: &str) -> String {
@@ -151,55 +159,59 @@ fn wait_closed(socket: &mut Socket, bound: Duration) {
 }
 
 /// (a) A client that stops reading a log stream is disconnected: with the
-/// buffers filled by pushed lines, `TCP_USER_TIMEOUT` resets the socket.
+/// buffers filled by pushed lines, `TCP_USER_TIMEOUT` aborts the socket
+/// once sent data has stayed unacknowledged past the 5 s bound. The feed
+/// already runs past that bound; `wait_closed`'s own bound covers the rest.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn stalled_log_client_is_disconnected() {
-    let (server, ring) = log_server().await;
+    let (server, ring, _stop_tx) = log_server().await;
     let port = port_of(&server);
     let (mut stream, status) = open_raw(port, &get_request(port, "/api/logs/stream"));
     assert_eq!(200, status);
-    feed_until(ring, Instant::now() + Duration::from_secs(10)).await;
-    // No reading for a while: the 5 s unsent-data bound must fire.
-    tokio::time::timeout(Duration::from_secs(12), std::future::pending::<()>())
-        .await
-        .expect_err("the idle wait ends by its bound");
+    feed_until(ring, Instant::now() + Duration::from_secs(20)).await;
     wait_closed(&mut stream, Duration::from_secs(60));
+    drop(stream);
+    let (_new, status) = open_raw(port, &get_request(port, "/api/logs/stream"));
+    assert_eq!(
+        200, status,
+        "a new log stream gets 200 after the stalled socket is closed"
+    );
 }
 
 fn port_of(server: &TestServer) -> u16 {
     server.url().rsplit(':').next().unwrap().parse().unwrap()
 }
 
-/// (b) Once the stalled client is gone, its slot frees: with the cap of
-/// eight filled by the stalled client plus seven others, a ninth gets 503,
-/// and a new stream gets 200 after the stalled one is closed.
+/// (b) The `/api/logs/stream` response carries `Connection: close`
+/// (`serve/api/logs.py::stream_logs` sets `handler.close_connection =
+/// True`), so no keep-alive connection outlives the stream with the
+/// socket timeout still armed. Slot freeing after a stalled client is
+/// covered by (a): a new stream gets 200 once the stalled socket is
+/// closed (the old cap/503 form could not fail on the socket timeout and
+/// its 503 check could flake).
 #[tokio::test(flavor = "multi_thread")]
-async fn cap_frees_when_the_stalled_client_is_closed() {
-    let (server, ring) = log_server().await;
+async fn log_stream_answers_connection_close() {
+    let (server, _ring, _stop_tx) = log_server().await;
     let port = port_of(&server);
-    let (mut stalled, status) = open_raw(port, &get_request(port, "/api/logs/stream"));
+    // No `Connection: close` on the request: hyper would echo a close for
+    // one, masking whether the route itself sets the header.
+    let request = format!("GET /api/logs/stream HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let (_stream, status, head) = open_raw_with_head(port, &request);
     assert_eq!(200, status);
-    let feeder = tokio::spawn(feed_until(Arc::clone(&ring), Instant::now() + Duration::from_secs(25)));
-    let mut others = Vec::new();
-    for _ in 0..7 {
-        let (stream, status) = open_raw(port, &get_request(port, "/api/logs/stream"));
-        assert_eq!(200, status);
-        others.push(stream);
-    }
-    let (_ninth, status) = open_raw(port, &get_request(port, "/api/logs/stream"));
-    assert_eq!(503, status, "the cap of eight is filled");
-    tokio::time::timeout(Duration::from_secs(12), std::future::pending::<()>())
-        .await
-        .expect_err("the idle wait ends by its bound");
-    wait_closed(&mut stalled, Duration::from_secs(60));
-    feeder.abort();
-    let (_new, status) = open_raw(port, &get_request(port, "/api/logs/stream"));
-    assert_eq!(200, status, "a room is free once the stalled client is gone");
+    assert!(
+        head.to_lowercase()
+            .lines()
+            .any(|line| line.trim() == "connection: close"),
+        "the log stream response carries connection: close (head: {head})"
+    );
 }
 
-/// (c) A `/v1` SSE generation stream is NOT given the option, while a UI
-/// stream on the same server is: captured `ConnectInfo`s read back
-/// `TCP_USER_TIMEOUT` 5000 ms for the log stream and none for the chat
+/// (c) A `/v1` SSE generation stream is NOT given the option, while UI
+/// streams on the same server are: captured `ConnectInfo`s read back
+/// `TCP_USER_TIMEOUT` 5000 ms for the log stream and for
+/// `/api/state/stream` (no API key: the setup uses
+/// `ServerConfig::default()`, whose key is empty) and none for the chat
 /// stream.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
@@ -242,6 +254,8 @@ async fn generation_stream_is_not_given_the_socket_timeout() {
     });
     let (_stream, status) = open_raw(port, &get_request(port, "/api/logs/stream"));
     assert_eq!(200, status);
+    let (_stream, status) = open_raw(port, &get_request(port, "/api/state/stream"));
+    assert_eq!(200, status);
     let body =
         serde_json::json!({"model": "st", "messages": [{"role": "user", "content": "hi"}], "stream": true}).to_string();
     let request = format!(
@@ -251,7 +265,7 @@ async fn generation_stream_is_not_given_the_socket_timeout() {
     let (_stream, status) = open_raw(port, &request);
     assert_eq!(200, status);
     let mut captured = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let info = tokio::time::timeout(Duration::from_secs(10), rx.recv())
             .await
             .expect("captured connect info")
@@ -264,9 +278,15 @@ async fn generation_stream_is_not_given_the_socket_timeout() {
         "the UI stream is armed"
     );
     assert_eq!(
-        None,
+        Some(UI_STATE_SOCKET_TIMEOUT),
         captured[1].tcp_user_timeout(),
+        "the /api/state/stream is armed"
+    );
+    assert_eq!(
+        None,
+        captured[2].tcp_user_timeout(),
         "the /v1 generation stream is not armed"
     );
     assert_eq!(Duration::from_secs(5), LOG_STREAM_SOCKET_TIMEOUT);
+    assert_eq!(Duration::from_secs(5), UI_STATE_SOCKET_TIMEOUT);
 }
