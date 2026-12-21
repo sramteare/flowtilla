@@ -1129,6 +1129,40 @@ fn free_of(core: &Core, placing: ModelId, cards: &Cards, residents: &[ModelId], 
     })
 }
 
+/// The residents (not `model`) whose cards clash with `placement`'s, by the
+/// same clash-and-share test [`free_of`] makes; `None` where the placement is
+/// held or a model of `waiting_before` clashes with it. An empty list is a
+/// placement free now. P6.7 grow-evict, no Python counterpart.
+#[must_use]
+pub fn clashing_residents(
+    core: &Core,
+    model: ModelId,
+    placement: PlacementId,
+    waiting_before: &[ModelId],
+) -> Option<Vec<ModelId>> {
+    if held(core, Some(placement)) {
+        return None;
+    }
+    let cards = placement_cards(core, placement);
+    if waiting_before.iter().any(|other| {
+        let other_cards = cards_of(core, *other, waiting_before);
+        clash(&cards, &other_cards) && !shares_with(core, model, &cards, *other, &other_cards)
+    }) {
+        return None;
+    }
+    Some(
+        core.residents
+            .iter()
+            .copied()
+            .filter(|resident| *resident != model)
+            .filter(|resident| {
+                let other_cards = cards_of(core, *resident, waiting_before);
+                clash(&cards, &other_cards) && !shares_with(core, model, &cards, *resident, &other_cards)
+            })
+            .collect(),
+    )
+}
+
 /// The candidate's free-VRAM step as a key the smaller of which wins, or the worst
 /// there is when it is not one the router may take: its cards are one the router
 /// may not use, or they conflict with a resident or a model queued before (rule
