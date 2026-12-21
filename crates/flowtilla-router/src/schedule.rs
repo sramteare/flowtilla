@@ -1151,6 +1151,12 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
         }
         return effects;
     }
+    // A successful Load whose Loading state carries no placement takes the
+    // model's standing `active` placement before `answered` hands the answer
+    // to the swap's finish; a failed Load never reaches here.
+    if record.kind == OpKind::Load && matches!(result, Ok(OpResult::Loaded { .. })) {
+        adopt_active_placement(core, record.target);
+    }
     let mut effects = Vec::new();
     answered(core, op, record.target, result, now, &mut effects);
     // F9: the load's end is the command's answer - a `/v1/load` turn still
@@ -1173,6 +1179,27 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
         }
     }
     effects
+}
+
+/// A successful Load whose `Loading` state carries no placement (a swap from
+/// Cold/Parked/Asleep, whose `opening_state` carried none) takes the model's
+/// standing `active` placement, so `Resident` - and `/slots`' `gpu_mode` -
+/// names the placement it loaded on. A `Loading` state that already carries
+/// one is left alone.
+fn adopt_active_placement(core: &mut Core, target: ReplicaId) {
+    let Some(model) = core.replicas.get(&target).map(|entry| entry.model) else {
+        return;
+    };
+    let Some(active) = core.models.get(&model).and_then(|entry| entry.active) else {
+        return;
+    };
+    if let Some(replica) = core.replicas.get_mut(&target) {
+        if let ReplicaState::Loading { placement, .. } = &mut replica.state {
+            if placement.is_none() {
+                *placement = Some(active);
+            }
+        }
+    }
 }
 
 /// An ending that did not end the engine (rules S1 step 5, F10, R2.4): the op's
