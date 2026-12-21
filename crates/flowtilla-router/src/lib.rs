@@ -91,6 +91,10 @@ pub mod sleep;
 #[cfg(not(feature = "internals"))]
 pub(crate) mod sleep;
 #[cfg(feature = "internals")]
+pub mod swap_policy;
+#[cfg(not(feature = "internals"))]
+pub(crate) mod swap_policy;
+#[cfg(feature = "internals")]
 pub mod views;
 #[cfg(not(feature = "internals"))]
 pub(crate) mod views;

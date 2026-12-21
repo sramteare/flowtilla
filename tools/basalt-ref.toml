@@ -657,7 +657,7 @@ python = [
 ]
 rust = [
   "crates/flowtilla-engine/src/basalt/pack.rs",
-  "crates/flowtilla-engine/src/basalt/pack/dialect.rs",
+  "crates/flowtilla-families/src/registry.rs",
   "crates/flowtilla-engine/src/basalt/pack/file.rs",
   "crates/flowtilla-engine/src/basalt/pack/index.rs",
 ]

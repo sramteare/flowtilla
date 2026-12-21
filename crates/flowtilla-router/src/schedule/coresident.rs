@@ -141,6 +141,6 @@ pub(crate) fn load_beside(core: &Core) -> Option<ModelId> {
 
 /// Whether `model` is the stand-in of a hold rather than a model (R2.1): its id
 /// is in `residents` and in its turn and it is not in `Core::models`.
-fn is_hold(core: &Core, model: ModelId) -> bool {
+pub(crate) fn is_hold(core: &Core, model: ModelId) -> bool {
     core.holds.values().any(|hold| hold.model == model)
 }

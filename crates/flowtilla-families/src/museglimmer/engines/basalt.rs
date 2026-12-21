@@ -183,6 +183,10 @@ impl Family for MuseGlimmer {
         render_model(tok, template)
     }
 
+    fn check_pack(&self, vision: Option<&str>, meta: &Value) -> Result<(), String> {
+        museglimmer_vision_check(vision, meta)
+    }
+
     fn effort_level(level: &str) -> Result<String, String> {
         crate::museglimmer::engines::basalt::effort_hook(level)
     }
@@ -206,6 +210,66 @@ impl Family for MuseGlimmer {
     fn video_text(times: &[f64], rows: usize) -> String {
         crate::museglimmer::dialect::video_text(times, rows)
     }
+}
+
+/// Python's truth of a decoded JSON value, for
+/// `(meta.get("gguf_kv") or {}).get(key)` - the same rule the pack reader's own
+/// helper applies (`flowtilla-engine/src/basalt/pack/file.rs:186-196`, private
+/// there, so repeated here): null, false, 0, "" , [] and {} are all falsy.
+fn python_truthy(value: Option<&serde_json::Value>) -> bool {
+    match value {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(serde_json::Value::String(s)) => !s.is_empty(),
+        Some(serde_json::Value::Array(a)) => !a.is_empty(),
+        Some(serde_json::Value::Object(o)) => !o.is_empty(),
+    }
+}
+
+/// The Muse Glimmer in-engine vision check (basalt @ v0.10.0
+/// `serve/engine/modelfile.py:125-131`, refused at `serve/server.py:303`): the
+/// dialect encodes images in the engine (`IN_ENGINE_VISION`), so a model that
+/// asks for vision must ask for `dynamic`, and the pack must carry the encoder's
+/// block count under `museglimmer_dialect::VISION_LAYERS_KEY` in its `gguf_kv`.
+///
+/// `mode` is the raw `--vision` word ([`basalt_vision_word`]); `None` or `"off"`
+/// is Python's falsy `vision` (`serve/server.py:295-297`) and skips the check.
+/// `meta` is the pack's whole `meta` section, read the way Python reads it:
+/// `(meta.get("gguf_kv") or {}).get(key)` - a missing key, null, 0, false and ""
+/// are all "no encoder". A `gguf_kv` that is truthy but not an object would be an
+/// `AttributeError` in Python; [`pack_info`] refuses that pack first
+/// (`flowtilla-engine/src/basalt/pack/file.rs:224-229`), so this answers the
+/// "no encoder" msg for it.
+///
+/// Called ONLY for Muse Glimmer: Python's `DeepSeek41` is
+/// in-engine too (`deepseek41_dialect::IN_ENGINE_VISION`), but its check is NOT
+/// ported here and `DeepSeek41`'s behaviour stays exactly as it was.
+///
+/// # Errors
+///
+/// Python's `ValueError` text verbatim and bare - the caller names the model
+/// (`--config: model {name}: {msg}`).
+pub fn museglimmer_vision_check(mode: Option<&str>, meta: &serde_json::Value) -> Result<(), String> {
+    // `if vision and ...`: no word at all and `"off"` are both falsy.
+    let Some(vision) = mode.filter(|word| !word.is_empty() && *word != "off") else {
+        return Ok(());
+    };
+    // `if vision != "dynamic": raise ValueError(...)`.
+    if vision != "dynamic" {
+        return Err(format!(
+            "this model's images are encoded in the engine: --vision dynamic, not {vision}"
+        ));
+    }
+    // `if dialect.vision_layers_key:` - the Muse Glimmer dialect's key, and
+    // `if not (meta.get("gguf_kv") or {}).get(key)`.
+    if !python_truthy(
+        meta.get("gguf_kv")
+            .and_then(|kv| kv.get(crate::museglimmer::dialect::VISION_LAYERS_KEY)),
+    ) {
+        return Err("this model file has no image encoder; drop --vision".to_string());
+    }
+    Ok(())
 }
 
 /// The Muse Glimmer dialect's `effort_level` (basalt @ v0.10.0,
@@ -448,4 +512,87 @@ fn civil_from_days(days: i64) -> String {
         year += 1;
     }
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::museglimmer_vision_check;
+
+    /// The meta of one Muse Glimmer pack with the encoder's block count under
+    /// `museglimmer_dialect::VISION_LAYERS_KEY` (`museglimmer.vision.block_count`).
+    fn glimmer_meta(blocks: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"gguf_kv": {crate::museglimmer::dialect::VISION_LAYERS_KEY: blocks}})
+    }
+
+    /// Python's `if vision and ...` (`serve/engine/modelfile.py:125`): no
+    /// `--vision` word at all and `"off"` are the falsy `vision`
+    /// (`serve/server.py:295-297`), so the in-engine check never runs for them -
+    /// whatever the pack carries.
+    #[test]
+    fn the_museglimmer_vision_check_skips_an_off_or_absent_mode() {
+        assert!(
+            museglimmer_vision_check(None, &glimmer_meta(&serde_json::json!(0))).is_ok(),
+            "no --vision word is Python's falsy vision: the check is skipped"
+        );
+        assert!(
+            museglimmer_vision_check(Some("off"), &glimmer_meta(&serde_json::json!(0))).is_ok(),
+            "off is Python's falsy vision: the check is skipped"
+        );
+    }
+
+    /// `--vision dynamic` with the encoder's block count in `gguf_kv`
+    /// (`serve/engine/modelfile.py:128-130`): the pack carries the tower, so
+    /// the engine's own encoder launches and nothing is refused.
+    #[test]
+    fn the_museglimmer_vision_check_passes_dynamic_with_the_encoder_key() {
+        assert!(
+            museglimmer_vision_check(Some("dynamic"), &glimmer_meta(&serde_json::json!(50))).is_ok(),
+            "dynamic with a block count of 50 launches"
+        );
+    }
+
+    /// `--vision dynamic` on a pack whose `gguf_kv` holds no truthy block count:
+    /// a missing key, `0`, `null`, `false`, `""` are all Python's falsy
+    /// `(meta.get("gguf_kv") or {}).get(key)` (`serve/engine/modelfile.py:129`),
+    /// and the start is refused with the "no image encoder" text.
+    #[test]
+    fn the_museglimmer_vision_check_refuses_dynamic_without_a_truthy_encoder_key() {
+        let want = "this model file has no image encoder; drop --vision";
+        let missing = serde_json::json!({"gguf_kv": {"general.architecture": "museglimmer"}});
+        assert_eq!(
+            museglimmer_vision_check(Some("dynamic"), &missing).err().as_deref(),
+            Some(want),
+            "a gguf_kv without the key is no encoder"
+        );
+        for falsy in [
+            serde_json::json!(0),
+            serde_json::json!(null),
+            serde_json::json!(false),
+            serde_json::json!(""),
+        ] {
+            let meta = glimmer_meta(&falsy);
+            assert_eq!(
+                museglimmer_vision_check(Some("dynamic"), &meta).err().as_deref(),
+                Some(want),
+                "a {falsy} block count is no encoder"
+            );
+        }
+    }
+
+    /// Any mode that is not `dynamic` on an in-engine dialect
+    /// (`serve/engine/modelfile.py:126-127`): the sidecar modes cannot encode
+    /// in the engine, so the refusal names the mode - and the pack's key does
+    /// not save it.
+    #[test]
+    fn the_museglimmer_vision_check_refuses_every_mode_that_is_not_dynamic() {
+        for mode in ["cpu", "0", "1"] {
+            assert_eq!(
+                museglimmer_vision_check(Some(mode), &glimmer_meta(&serde_json::json!(50)))
+                    .err()
+                    .as_deref(),
+                Some(format!("this model's images are encoded in the engine: --vision dynamic, not {mode}").as_str()),
+                "the {mode} mode is refused by name even with the encoder key"
+            );
+        }
+    }
 }

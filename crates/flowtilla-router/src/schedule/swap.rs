@@ -24,6 +24,7 @@ use crate::ram;
 use crate::schedule::coresident;
 use crate::schedule::pool;
 use crate::schedule::vram;
+use crate::swap_policy::{self, ResidentFacts, SwapPolicy};
 
 /// An old's `Unload` answered (S1 step 5, `serve/router.py` L1485-1488): the
 /// engine is down, the op leaves the table, the old leaves `residents` and
@@ -767,21 +768,33 @@ fn settle_resident(core: &mut Core, model: ModelId) {
 /// A load beside (T14) reaches here with a head that conflicts with no
 /// resident, so its list is empty and the swap opens on the load itself.
 fn olds_and_refusals(core: &Core, head: ModelId) -> (Vec<ModelId>, Vec<String>) {
-    let olds: Vec<ModelId> = if core.config.co_resident {
-        // S5: a head is never its own old. The restart of a resident whose engine
-        // died (round 2's item 1) reaches here with the head itself resident, and
-        // an old that is the head would open an ending on an engine the core has
-        // already lost - the swap with no olds the restart is.
-        coresident::olds(core, head)
-            .into_iter()
-            .filter(|old| *old != head)
+    // S5: a head is never its own old. The restart of a resident whose engine
+    // died (round 2's item 1) reaches here with the head itself resident, and
+    // an old that is the head would open an ending on an engine the core has
+    // already lost - the swap with no olds the restart is. The facts are
+    // built only with co-resident on: with it off nothing reads them.
+    let facts: Vec<ResidentFacts> = if core.config.co_resident {
+        core.residents
+            .iter()
+            .copied()
+            .map(|resident| ResidentFacts {
+                model: resident,
+                running: 0,
+                queued: 0,
+                conflicts_head: choice::conflicts(core, head, resident),
+                hold: coresident::is_hold(core, resident),
+            })
             .collect()
     } else {
-        match core.current {
-            Some(current) if current != head => vec![current],
-            Some(_) | None => Vec::new(),
-        }
+        Vec::new()
     };
+    let olds = swap_policy::victims(
+        SwapPolicy::default(),
+        head,
+        core.config.co_resident,
+        core.current,
+        &facts,
+    );
     let mut refusal_lines: Vec<String> = Vec::new();
     for old in &olds {
         if let Some((card, why)) = choice::share_refusal_card(core, head, *old) {
