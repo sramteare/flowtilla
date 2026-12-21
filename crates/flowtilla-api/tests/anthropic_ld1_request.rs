@@ -105,7 +105,7 @@ fn part_json(part: &ContentPart) -> Value {
     match part {
         ContentPart::Text(text) => json!({"type": "text", "text": text}),
         ContentPart::Image { url } => json!({"type": "image", "url": url}),
-        // The Anthropic translation refuses a document block, so it never
+        // The Anthropic translation expands a document block, so it never
         // produces one; were one ever to appear, it records as the text it
         // expands to (TR2).
         ContentPart::Document { name, text } => json!({"type": "text", "text": document_frame(name, text)}),
@@ -629,7 +629,7 @@ fn the_corpus_counts_tokens_as_the_python_does() {
 ///
 /// * `file` and `input_file` in a message - basalt @ 0db0a4faa `serve/frontend.py` 801
 ///   collects only `document`, so those two spellings are dropped in silence, and the
-///   translation drops them too (`a_document_block_is_refused_in_a_message_and_a_file_block_is_dropped`);
+///   translation drops them too (`a_document_block_is_expanded_in_a_message_and_a_file_block_is_dropped`);
 /// * a `developer` role after the first message - `_late_system_to_user` (557-560) maps
 ///   only `system`, and the translation carries the word as [`Role::Developer`], which the
 ///   Qwen4 encoder renders as a system turn at any position
@@ -1364,43 +1364,62 @@ fn a_tool_result_run_the_calls_do_not_match_is_left_alone() {
     assert_eq!(messages_json(messages_of(&request))[1]["tool_call_id"], "");
 }
 
-/// A `document` block is refused, not expanded. Python's `_parts_of` expands one
-/// through `serve/api/documents.py` 52-70 (`expand_documents`: URL and path sources read
-/// under a policy, a PDF into its text layer and its page images), which is the image
-/// encoder's work and not this task's; P0a's [`ContentPart`] is text and image, and LC1's
-/// `parts_of` drops a document rather than guessing at it. Silently dropping one would
-/// send the model a prompt without the document it was given, so the request is a 400
-/// through the same error path as the other block refusals.
-const DOCUMENT_REFUSAL: &str = "document content blocks are not supported yet";
-
+/// A `document` block is expanded, not refused: `parts_of` runs
+/// `serve/api/documents.py`::`expand_documents` on the message's accepted
+/// blocks (`serve/frontend.py`::`_parts_of`), so a text document becomes its
+/// `<document>` frame, set off from a neighbouring text part by blank lines.
+/// A malformed document answers the expansion's own `ValueError` text.
 /// `DOCUMENT_PARTS` (basalt @ 0db0a4faa `serve/api/documents.py` 25) in a message's own blocks:
 /// the chain of `if`s (basalt @ 0db0a4faa `serve/frontend.py` 801) names only `document`, so
-/// that spelling is collected and then refused, while the `file` and `input_file` spellings
+/// that spelling is collected and expanded, while the `file` and `input_file` spellings
 /// fall through the chain and are dropped in silence - the message keeps its other blocks, and
 /// a message whose only blocks were one of them is not appended (815).
 #[test]
-fn a_document_block_is_refused_in_a_message_and_a_file_block_is_dropped() {
-    // `document`: refused wherever it sits in the message.
+fn a_document_block_is_expanded_in_a_message_and_a_file_block_is_dropped() {
+    // `document`: expanded wherever it sits in the message. A base64 text
+    // document of one NUL byte cleans to the bare frame.
+    let request = translates(json!({"messages": [{"role": "user", "content": [
+        {"type": "document", "source": {"type": "base64", "media_type": "text/plain", "data": "AA=="}}]}]}));
     assert_eq!(
-        refuses(json!({"messages": [{"role": "user", "content": [
-            {"type": "document", "source": {"type": "base64", "media_type": "text/plain", "data": "AA=="}}]}]})),
-        DOCUMENT_REFUSAL
+        messages_of(&request)[0].content,
+        vec![ContentPart::Text("<document name=\"document\">\n\n</document>".to_string())]
     );
-    // Beside a text part, and after one: the block is refused wherever it sits.
+    // Beside a text part: set off by blank lines on the side facing it.
+    let request = translates(json!({"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "here"},
+        {"type": "document", "source": {"type": "text", "data": "DOC"}}]}]}));
+    assert_eq!(
+        messages_of(&request)[0].content,
+        vec![
+            ContentPart::Text("here".to_string()),
+            ContentPart::Text("\n\n<document name=\"document\">\nDOC\n</document>".to_string()),
+        ]
+    );
+    let request = translates(json!({"messages": [{"role": "user", "content": [
+        {"type": "document", "source": {"type": "text", "data": "DOC"}},
+        {"type": "text", "text": "after"}]}]}));
+    assert_eq!(
+        messages_of(&request)[0].content,
+        vec![
+            ContentPart::Text("<document name=\"document\">\nDOC\n</document>\n\n".to_string()),
+            ContentPart::Text("after".to_string()),
+        ]
+    );
+    // A document with no source is the expansion's refusal, wherever it sits.
     assert_eq!(
         refuses(json!({"messages": [{"role": "user", "content": [
             {"type": "text", "text": "here"}, {"type": "document"}]}]})),
-        DOCUMENT_REFUSAL
+        "a document block needs a source object"
     );
     // Alone it is the whole message, and it is still refused.
     assert_eq!(
         refuses(json!({"messages": [{"role": "user", "content": [{"type": "document"}]}]})),
-        DOCUMENT_REFUSAL
+        "a document block needs a source object"
     );
     // The token-count route refuses it too: it renders the same prompt.
     assert_eq!(
         count_refuses(json!({"messages": [{"role": "user", "content": [{"type": "document"}]}]})),
-        DOCUMENT_REFUSAL
+        "a document block needs a source object"
     );
     // `file` and `input_file`: dropped in silence, as Python drops them. The text part
     // beside one stays, and the message is appended with what is left.
@@ -1425,71 +1444,138 @@ fn a_document_block_is_refused_in_a_message_and_a_file_block_is_dropped() {
     );
 }
 
-/// A document block inside a `tool_result`'s content is refused where `_parts_of`
-/// would have expanded it (basalt @ 0db0a4faa `serve/frontend.py` 811-813).
+/// A document block inside a `tool_result`'s content is expanded where `_parts_of`
+/// expands it (basalt @ 0db0a4faa `serve/frontend.py` 811-813).
 #[test]
-fn a_document_block_is_refused_in_a_tool_result() {
-    for kind in ["document", "file", "input_file"] {
+fn a_document_block_is_expanded_in_a_tool_result() {
+    // `_parts_of` runs on a tool result's content itself, so all three
+    // spellings expand there, each in its own shape.
+    let frame = "<document name=\"document\">\nDOC\n</document>";
+    for (kind, part) in [
+        ("document", json!({"type": "document", "source": {"type": "text", "data": "DOC"}})),
+        (
+            "file",
+            json!({"type": "file", "file": {"file_data": "data:text/plain;base64,RE9D"}}),
+        ),
+        ("input_file", json!({"type": "input_file", "file_data": "data:text/plain;base64,RE9D"})),
+    ] {
+        let request = translates(json!({"messages": [
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                          "content": [part.clone()]}]}]}));
         assert_eq!(
-            refuses(json!({"messages": [
-                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
-                                              "content": [{"type": kind, "source": {"type": "base64", "data": "AA=="}}]}]}]})),
-            DOCUMENT_REFUSAL,
+            messages_of(&request)[0].content,
+            vec![ContentPart::Text(frame.to_string())],
             "kind {kind}"
         );
-        // Beside a text part in the same content.
+        assert_eq!(messages_of(&request)[0].role, Role::Tool, "kind {kind}");
+        // Beside a text part in the same content: set off by blank lines.
+        let request = translates(json!({"messages": [
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                          "content": [{"type": "text", "text": "a.py"}, part]}]}]}));
         assert_eq!(
-            refuses(json!({"messages": [
-                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
-                                              "content": [{"type": "text", "text": "a.py"}, {"type": kind}]}]}]})),
-            DOCUMENT_REFUSAL,
+            messages_of(&request)[0].content,
+            vec![
+                ContentPart::Text("a.py".to_string()),
+                ContentPart::Text(format!("\n\n{frame}")),
+            ],
             "kind {kind} beside text"
         );
     }
-    // A single document object as the whole content is one block, and refused.
+    // Malformed documents answer the expansion's own refusal.
+    for (part, expected) in [
+        (
+            json!({"type": "document"}),
+            "a document block needs a source object",
+        ),
+        (json!({"type": "file"}), "a file part needs a \"file\" object with file_data"),
+        (
+            json!({"type": "input_file"}),
+            "a input_file part needs file_data (a data: URL with the file's bytes) or file_url",
+        ),
+    ] {
+        assert_eq!(
+            refuses(json!({"messages": [
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                              "content": [part]}]}]})),
+            expected
+        );
+    }
+    // A single document object as the whole content is one block, and expanded.
+    let request = translates(json!({"messages": [
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                      "content": {"type": "document", "source": {"type": "text", "data": "DOC"}}}]}]}));
     assert_eq!(
-        refuses(json!({"messages": [
-            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": {"type": "document"}}]}]})),
-        DOCUMENT_REFUSAL
+        messages_of(&request)[0].content,
+        vec![ContentPart::Text(frame.to_string())]
     );
     assert_eq!(
         count_refuses(json!({"messages": [
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "document"}]}]}]})),
-        DOCUMENT_REFUSAL
+        "a document block needs a source object"
     );
 }
 
-/// A document block in `system` is refused where `_parts_of` would have expanded it
-/// (basalt @ 0db0a4faa `serve/frontend.py` 775-779).
+/// A document block in `system` is expanded where `_parts_of` would have
+/// expanded it (basalt @ 0db0a4faa `serve/frontend.py` 775-779).
 #[test]
-fn a_document_block_is_refused_in_system() {
-    for kind in ["document", "file", "input_file"] {
+fn a_document_block_is_expanded_in_system() {
+    let frame = "<document name=\"document\">\nDOC\n</document>";
+    for (kind, part) in [
+        ("document", json!({"type": "document", "source": {"type": "text", "data": "DOC"}})),
+        (
+            "file",
+            json!({"type": "file", "file": {"file_data": "data:text/plain;base64,RE9D"}}),
+        ),
+        ("input_file", json!({"type": "input_file", "file_data": "data:text/plain;base64,RE9D"})),
+    ] {
+        let request = translates(
+            json!({"system": [part.clone()], "messages": [{"role": "user", "content": "u"}]})
+        );
         assert_eq!(
-            refuses(
-                json!({"system": [{"type": kind, "source": {"type": "base64", "data": "AA=="}}],
-                           "messages": [{"role": "user", "content": "u"}]})
-            ),
-            DOCUMENT_REFUSAL,
+            messages_of(&request)[0].content,
+            vec![ContentPart::Text(frame.to_string())],
             "kind {kind}"
         );
-        // Beside a text block, and as the whole system.
-        assert_eq!(
-            refuses(
-                json!({"system": [{"type": "text", "text": "You are terse."}, {"type": kind}],
-                           "messages": [{"role": "user", "content": "u"}]})
-            ),
-            DOCUMENT_REFUSAL,
-            "kind {kind} beside text"
+        // Beside a text block.
+        let request = translates(
+            json!({"system": [{"type": "text", "text": "You are terse."}, part.clone()],
+                   "messages": [{"role": "user", "content": "u"}]}),
         );
         assert_eq!(
-            refuses(json!({"system": {"type": kind}, "messages": [{"role": "user", "content": "u"}]})),
-            DOCUMENT_REFUSAL,
+            messages_of(&request)[0].content,
+            vec![
+                ContentPart::Text("You are terse.".to_string()),
+                ContentPart::Text(format!("\n\n{frame}")),
+            ],
+            "kind {kind} beside text"
+        );
+        // As the whole system, a single object.
+        let request = translates(json!({"system": part, "messages": [{"role": "user", "content": "u"}]}));
+        assert_eq!(
+            messages_of(&request)[0].content,
+            vec![ContentPart::Text(frame.to_string())],
             "kind {kind} alone"
+        );
+    }
+    for (part, expected) in [
+        (
+            json!({"type": "document"}),
+            "a document block needs a source object",
+        ),
+        (json!({"type": "file"}), "a file part needs a \"file\" object with file_data"),
+        (
+            json!({"type": "input_file"}),
+            "a input_file part needs file_data (a data: URL with the file's bytes) or file_url",
+        ),
+    ] {
+        assert_eq!(
+            refuses(json!({"system": [part], "messages": [{"role": "user", "content": "u"}]})),
+            expected
         );
     }
     assert_eq!(
         count_refuses(json!({"system": [{"type": "document"}], "messages": [{"role": "user", "content": "u"}]})),
-        DOCUMENT_REFUSAL
+        "a document block needs a source object"
     );
     // An image block in the system is not a document and is kept.
     let request = translates(

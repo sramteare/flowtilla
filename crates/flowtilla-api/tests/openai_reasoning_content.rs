@@ -12,7 +12,7 @@
 #![allow(clippy::doc_markdown, clippy::expect_used, clippy::unwrap_used)]
 
 use flowtilla_api::openai::request::{chat_request, ChatDefaults};
-use flowtilla_engine::generate::{ChatMessage, GenRequest, Prompt, Role};
+use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, Role};
 use serde_json::{json, Map, Value};
 
 // The fields map of a JSON object body; anything else is empty.
@@ -102,17 +102,34 @@ fn the_chat_request_may_be_rendered() {
         let req = chat(body.clone()).expect("a valid chat body must translate");
         assert!(req.render_ok, "the chat request may be rendered: {body}");
     }
-    // F2's gate: a `document` part is not carried (the frozen [`ContentPart`]
-    // has no document), so the request stays unrendered - the session answers
-    // spec_of's 501 - until expand_documents is ported (serve/frontend.py
-    // 220-226, the follow-up named in `chat_request`).
+    // A text `document` part is expanded by `parts_of` (serve/frontend.py
+    // 220-226, `expand_documents`), so the request renders like any other.
     let req = chat(json!({
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "hi"},
+            {"type": "document", "source": {"type": "text", "data": "DOC"}}]}]
+    }))
+    .expect("a chat body with a text document must translate");
+    assert!(req.render_ok, "a text document part renders");
+    match &req.input {
+        Prompt::Messages(messages) => assert_eq!(
+            messages[0].content,
+            vec![
+                ContentPart::Text("hi".to_string()),
+                ContentPart::Text("\n\n<document name=\"document\">\nDOC\n</document>".to_string()),
+            ]
+        ),
+        Prompt::Text(_) | Prompt::Tokens(_) => panic!("expected messages"),
+    }
+    // A `document` part claiming a PDF that is not one is the expansion's
+    // refusal, not a 501.
+    let err = chat(json!({
         "messages": [{"role": "user", "content": [
             {"type": "text", "text": "hi"},
             {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "aGk="}}]}]
     }))
-    .expect("a valid chat body must translate");
-    assert!(!req.render_ok, "a document part keeps the request unrendered");
+    .expect_err("bytes that are not a PDF are refused by the expansion");
+    assert_eq!(err, "document 'document' is not a PDF (it does not start with %PDF-)");
 }
 
 #[test]
@@ -171,33 +188,53 @@ fn a_non_bool_preserve_reasoning_is_refused_with_pythons_words() {
 }
 
 #[test]
-fn the_document_gate_reads_the_decoded_messages() {
-    // H1: the gate is computed from the DECODED message list - `messages_of`'s
-    // result, the same decode `messages_to_chat` runs - so every shape
-    // `_object_list` accepts is gated, including a double-encoded JSON-string
-    // `messages` (frontend.py 563-566). Each document shape below keeps the
-    // request unrendered: Python expands it (frontend.py 220-226), `parts_of`
-    // drops it, so the session would answer spec_of's 501.
-    for body in [
-        // A `file` part beside a text part.
-        json!({"messages": [{"role": "user", "content": [
-            {"type": "text", "text": "hi"},
-            {"type": "file", "file": {"filename": "a.pdf", "file_data": "aGk="}}]}]}),
-        // An `input_file` part.
-        json!({"messages": [{"role": "user", "content": [
-            {"type": "input_file", "filename": "a.pdf", "file_data": "aGk="}]}]}),
-        // An object-shaped content that IS the document part.
-        json!({"messages": [{"role": "user", "content": {
-            "type": "document",
-            "source": {"type": "base64", "media_type": "application/pdf", "data": "aGk="}}}]}),
-        // A double-encoded `messages`: a STRING holding the JSON list. The gate
-        // must see the `file` part inside it, not miss it behind the string.
-        json!({"messages": "[{\"role\":\"user\",\"content\":[{\"type\":\"file\",\"filename\":\"a.pdf\"}]}]"}),
-    ] {
-        let req = chat(body.clone()).expect("a valid chat body must translate");
-        assert!(!req.render_ok, "a document part keeps the request unrendered: {body}");
+fn documents_expand_through_the_decoded_messages() {
+    // The expansion runs on the DECODED message list - `messages_to_chat`'s
+    // `messages_of` decode - so every shape `_object_list` accepts is
+    // expanded, including a double-encoded JSON-string `messages`
+    // (frontend.py 563-566).
+    // A `file` part beside a text part: set off by blank lines.
+    let req = chat(json!({"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "hi"},
+        {"type": "file", "file": {"filename": "a.pdf", "file_data": "aGk="}}]}]}))
+        .expect("a chat body with a text document must translate");
+    assert!(req.render_ok, "a text document renders");
+    match &req.input {
+        Prompt::Messages(messages) => assert_eq!(
+            messages[0].content,
+            vec![
+                ContentPart::Text("hi".to_string()),
+                ContentPart::Text("\n\n<document name=\"a.pdf\">\nhi\n</document>".to_string()),
+            ]
+        ),
+        Prompt::Text(_) | Prompt::Tokens(_) => panic!("expected messages"),
     }
-    // A plain text chat carries no document part, so it stays renderable.
+    // An `input_file` part alone: the bare frame.
+    let req = chat(json!({"messages": [{"role": "user", "content": [
+        {"type": "input_file", "filename": "a.pdf", "file_data": "aGk="}]}]}))
+        .expect("a chat body with a text document must translate");
+    assert!(req.render_ok, "a text document renders");
+    match &req.input {
+        Prompt::Messages(messages) => assert_eq!(
+            messages[0].content,
+            vec![ContentPart::Text("<document name=\"a.pdf\">\nhi\n</document>".to_string())]
+        ),
+        Prompt::Text(_) | Prompt::Tokens(_) => panic!("expected messages"),
+    }
+    // An object-shaped content that IS the document part: a PDF claim over
+    // non-PDF bytes is the expansion's refusal.
+    let err = chat(json!({"messages": [{"role": "user", "content": {
+        "type": "document",
+        "source": {"type": "base64", "media_type": "application/pdf", "data": "aGk="}}}]}))
+        .expect_err("a non-PDF claiming to be one is refused");
+    assert_eq!(err, "document 'document' is not a PDF (it does not start with %PDF-)");
+    // A double-encoded `messages`: a STRING holding the JSON list. The
+    // expansion must see the `file` part inside it, not miss it behind the
+    // string - and it has no `file` object, so it is refused.
+    let err = chat(json!({"messages": "[{\"role\":\"user\",\"content\":[{\"type\":\"file\",\"filename\":\"a.pdf\"}]}]"}))
+        .expect_err("a file part with no file object is refused");
+    assert_eq!(err, "a file part needs a \"file\" object with file_data");
+    // A plain text chat stays renderable.
     let req = chat(json!({"messages": [{"role": "user", "content": "hi"}]})).expect("a valid chat body must translate");
     assert!(req.render_ok, "a plain text chat may be rendered");
 }

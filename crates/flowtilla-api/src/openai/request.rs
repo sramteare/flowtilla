@@ -9,6 +9,7 @@
 //! `serve/api/structured.py`, `serve/api/logprobs.py`, `serve/api/logit_bias.py`
 //! and `serve/util/text.py`'s `stop_strings`.
 
+use crate::documents;
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, Sampling, ToolCall, ToolChoice, ToolSpec,
 };
@@ -392,10 +393,6 @@ pub fn chat_request(
     // The server's sampling defaults under the request's own values (F2):
     // Service.with_defaults (serve/service.py 344-354).
     let sampling = with_defaults(&sampling, &defaults.sampling);
-    // The document gate reads the DECODED message list - the same `messages_of`
-    // decode `messages_to_chat` ran - so a double-encoded `messages` string is
-    // gated on its parts instead of being missed (H1).
-    let decoded = messages_of(fields)?;
     Ok(GenRequest {
         input: Prompt::Messages(messages),
         max_new,
@@ -415,16 +412,12 @@ pub fn chat_request(
         tag: None,
         // The gate (C): this route's translation carries the messages down to a
         // non-empty `reasoning_content` of ANY role (`serve/frontend.py`
-        // 690-695), the tools and the choice with them. The one gap left: a
-        // document part (`document`, `file`, `input_file`), which Python
-        // expands into text and page images before the template
-        // (`serve/frontend.py` 220-226 `_parts_of` -> `expand_documents`) and
-        // this translation drops (`parts_of`). Follow-up: OpenAI document
-        // parts: expand_documents, frontend.py 220-226. Until then a request
-        // naming one stays unrendered, and the session answers spec_of's 501,
-        // as before this slice. The Anthropic route is open (LD-R slice b) and
-        // the Responses route too (LD-R slice c1).
-        render_ok: !has_document_part(&decoded),
+        // 690-695), the tools and the choice with them, and a document part
+        // (`document`, `file`, `input_file`) is expanded into text and page
+        // images by [`parts_of`] (`serve/frontend.py` 220-226 `_parts_of` ->
+        // `expand_documents`), as in the Anthropic route (LD-R slice b) and
+        // the Responses route (LD-R slice c1).
+        render_ok: true,
         image_access: ImageSources::default(),
         video_max_tokens: None,
         answer_now: None,
@@ -848,19 +841,20 @@ fn role_of(message: &Value) -> Result<Role, String> {
     }
 }
 
-/// One message's content as its parts (`serve/frontend.py` 217-241
-/// `_parts_of` with 86-102 `_text_of`): a string is one text part; a list (or a
+/// One message's content as its parts (`serve/frontend.py`::`_parts_of` with
+/// `serve/frontend.py`::`_text_of`): a string is one text part; a list (or a
 /// single object) is its parts, a text part a [`ContentPart::Text`], an image
 /// part a [`ContentPart::Image`] by its source and a video part a
 /// [`ContentPart::Video`] by its source and sampling; a missing or `null`
-/// content is no parts. A document part is phase 3 (the frozen [`ContentPart`]
-/// carries no document) and is skipped here, as `_parts_of` expands it into text
-/// and page images the frozen part cannot stand in for.
+/// content is no parts. A document part is expanded first, by
+/// [`documents::expand_documents`], into its text and page-image items, which
+/// are then converted like any other part.
 ///
 /// # Errors
 ///
 /// `content must be a string, list, or object` and `content text must be a
-/// string`, the Python's own.
+/// string`, the Python's own, and [`documents::expand_documents`]'s `ValueError`
+/// text for a document part.
 pub(crate) fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
     let content = match content {
         None | Some(Value::Null) => return Ok(Vec::new()),
@@ -868,16 +862,22 @@ pub(crate) fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, Stri
     };
     // `_parts_of`: a dict is a one-item list; anything that is not a string,
     // list or object raises.
-    let items: Vec<&Value> = match content {
+    let mut items: Vec<Value> = match content {
         Value::String(text) => return Ok(vec![ContentPart::Text(text.clone())]),
-        Value::Object(_) => vec![content],
-        Value::Array(items) => items.iter().collect(),
+        Value::Object(_) => vec![content.clone()],
+        Value::Array(items) => items.clone(),
         Value::Null | Value::Bool(_) | Value::Number(_) => {
             return Err("content must be a string, list, or object".to_string())
         }
     };
+    // `_parts_of`: documents become their text and page images first, over
+    // the whole list, so a document beside other parts is set off from them
+    // by the padding `expand_documents` adds.
+    if documents::has_document(&Value::Array(items.clone())) {
+        items = documents::expand_documents(&items)?;
+    }
     let mut parts = Vec::with_capacity(items.len());
-    for item in items {
+    for item in &items {
         // `_parts_of`'s `isinstance(part, dict)` skip.
         let Value::Object(part) = item else { continue };
         if is_image_part(part) {
@@ -905,46 +905,11 @@ pub(crate) fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, Stri
                 Some(_) => return Err("content text must be a string".to_string()),
             }
         }
-        // A document part, or a part with no known type, carries no frozen
-        // part here (phase 3): `_parts_of` expands a document to its text and
-        // page images, which the frozen part cannot stand in for. Follow-up:
-        // OpenAI document parts: expand_documents, frontend.py 220-226; until
-        // then [`chat_request`'s] gate keeps such a request unrendered.
+        // A part with no known type carries no part here, as `_parts_of`
+        // drops it. Document parts no longer reach here: they were expanded
+        // into text and image items above.
     }
     Ok(parts)
-}
-
-/// Whether any message's content names a document part (`document`, `file`,
-/// `input_file`: basalt @ 0db0a4faa serve/api/documents.py 25 `DOCUMENT_PARTS`,
-/// 48-53 `is_document`/`has_document`). Python's `_parts_of` expands such a
-/// part into text and page images before the template (serve/frontend.py
-/// 220-226); this translation drops it, so [`chat_request`] gates the request
-/// unrendered until the expansion is ported (the follow-up named there).
-///
-/// The list is the DECODED `messages` - the result of `messages_of`, the same
-/// decode `messages_to_chat` runs - not the raw field, so a double-encoded
-/// JSON-string `messages` (Python's `_object_list` decodes it, serve/frontend.py
-/// 563-566) is gated on its parts too.
-fn has_document_part(messages: &[Value]) -> bool {
-    messages.iter().any(|message| {
-        let Value::Object(message) = message else { return false };
-        match message.get("content") {
-            // `_parts_of` takes a list as it stands and a dict as a one-item
-            // list, so both shapes can name a document part.
-            Some(Value::Array(parts)) => parts.iter().filter_map(Value::as_object).any(part_has_document_type),
-            Some(Value::Object(part)) => part_has_document_type(part),
-            _ => false,
-        }
-    })
-}
-
-/// A part whose `type` is one of `DOCUMENT_PARTS` (`serve/api/documents.py`
-/// 25, 48-49).
-fn part_has_document_type(part: &Map<String, Value>) -> bool {
-    matches!(
-        part.get("type").and_then(Value::as_str),
-        Some("document" | "file" | "input_file")
-    )
 }
 
 /// `IMAGE_PARTS` (`serve/frontend.py` 94): `image_url`, `input_image`,
