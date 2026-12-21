@@ -287,6 +287,9 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat,
             session_text,
             thinking: None,
             track_thinking: false,
+            // `/v1/completions` is never recorded (Python has no monitor hook
+            // on the raw route): no body rides the Ask, so no `begin` fires.
+            monitor_req: None,
         },
         CompletionsFormat {
             prompt,

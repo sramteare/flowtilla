@@ -80,6 +80,9 @@ pub struct ServerArgs {
     /// seconds the first stop signal waits for running turn requests to finish before the router stop cuts them (Python has no such option: its stop cuts running replies at once)
     #[arg(long, default_value_t = 300, allow_hyphen_values = true)]
     pub stop_drain_s: u64,
+    /// turn off the request monitor: it keeps the last 100 requests per model in memory for the Requests page; on by default (Python has no such switch)
+    #[arg(long)]
+    pub no_monitor: bool,
 }
 
 /// The parsed command line: the server's typed options, the words as given
@@ -1462,6 +1465,18 @@ mod tests {
         assert!(!is_value("--flag"));
         assert!(!is_value("-x"));
         assert!(!is_value("--"));
+    }
+
+    /// The request monitor is on by default: `--no-monitor` is the one
+    /// off switch (the config file's `monitor: false` maps to the same word).
+    #[test]
+    fn no_monitor_defaults_off_and_flag_sets_it() {
+        let parsed = super::parse_server_cli(&[]).unwrap_or_else(|err| panic!("no words parse: {err}"));
+        assert!(!parsed.args.no_monitor, "the monitor is on by default");
+        let parsed = super::parse_server_cli(&["--no-monitor".to_string()])
+            .unwrap_or_else(|err| panic!("the flag parses: {err}"));
+        assert!(parsed.args.no_monitor, "--no-monitor turns the monitor off");
+        assert!(super::schema::is_server_option("monitor"), "monitor is a server option");
     }
 
     /// Only a `--flag=VALUE` word whose flag is longer than `--` splits:

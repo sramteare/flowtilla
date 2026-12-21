@@ -264,6 +264,13 @@ pub struct MonitorRing {
 }
 
 impl MonitorRing {
+    /// The served name this ring holds (`MonitorRing::new`'s `svc_model`):
+    /// the hub selects a ring by the served name a feed message names.
+    #[must_use]
+    pub fn served_name(&self) -> &str {
+        self.model.as_str().unwrap_or("")
+    }
+
     /// A ring for one service whose `model` answers `req.model` when the
     /// request names none.
     #[must_use]

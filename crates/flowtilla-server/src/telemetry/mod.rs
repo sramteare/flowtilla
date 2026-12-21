@@ -23,7 +23,7 @@ use futures_util::future::{BoxFuture, Either};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::telemetry::monitor::{Model, MonitorHub, MonitorRing};
+use crate::telemetry::monitor::{Api, Model, MonitorHub, MonitorRing, Stamp};
 use crate::telemetry::registry::{CounterSnapshot, Drafts, GaugeSnapshot, ModelSnapshot, PromSnapshot, Registry};
 
 /// The bound [`TelemetryThread::shutdown`] waits for the thread to join.
@@ -109,6 +109,51 @@ pub enum TelemetryMsg {
     /// `serve/monitor.py` 325-327 `clear`): `{"remaining": n}`, the count of
     /// the requests still in flight.
     MonitorClear { reply: oneshot::Sender<Value> },
+    /// A request began (`serve/handler.py` `make_handler`'s `monitor.begin`):
+    /// the hub opens a record in the ring of `model` (the served name; a
+    /// replica shares its model's ring). An unknown model name is ignored.
+    MonitorBegin {
+        model: Arc<str>,
+        id: String,
+        path: &'static str,
+        req: Arc<Value>,
+        stamp: Stamp,
+    },
+    /// One streamed item for a begun record (`serve/handler_chat.py`'s
+    /// `monitor.capture`): the hub folds it into the record with `id` in the
+    /// ring of `model`. An unknown model or id is ignored.
+    MonitorEat {
+        model: Arc<str>,
+        id: String,
+        api: Api,
+        item: EatItem,
+        stamp: Stamp,
+    },
+    /// A JSON reply body for a begun record (`serve/handler.py` `_json`'s
+    /// `monitor.json`): the hub records the status and the parsed body in
+    /// the ring of `model`. An unknown model or id is ignored.
+    MonitorReply {
+        model: Arc<str>,
+        id: String,
+        code: i64,
+        obj: Value,
+    },
+    /// A begun record ended (`serve/handler.py` `_end_request`'s
+    /// `monitor.finish`): the hub closes the record with `id` in the ring of
+    /// `model`, exactly once per begun record (the ring's `finish` is safe
+    /// twice, but the feed sends it once). An unknown model or id is ignored.
+    MonitorFinish { model: Arc<str>, id: String, stamp: Stamp },
+}
+
+/// One streamed item for [`TelemetryMsg::MonitorEat`]: an object for the
+/// `OpenAI` chat and `Responses` APIs, the `(name, data)` pair of the
+/// `Anthropic` messages API - two `Value`s, as `serve/monitor.py`'s `capture`
+/// takes them.
+pub enum EatItem {
+    /// A plain JSON value (an object is expected for the two JSON APIs).
+    Json(Value),
+    /// The `Anthropic` pair: the event name and its data.
+    Anthropic(Value, Value),
 }
 
 /// What a reader sees: the registry's state at the hub's last handled
@@ -173,6 +218,15 @@ struct HubState {
     monitors: Vec<MonitorRing>,
 }
 
+impl HubState {
+    /// The ring of the model served under `name`, in config order (a replica
+    /// shares its model's ring: rings are one per configured model). `None`
+    /// for an unknown name - the feed ignores it.
+    fn ring_of(&mut self, name: &str) -> Option<&mut MonitorRing> {
+        self.monitors.iter_mut().find(|ring| ring.served_name() == name)
+    }
+}
+
 /// The one place a message is handled: only the hub task calls it, and after
 /// every message it publishes a fresh snapshot naming the thread that ran
 /// this handler.
@@ -218,6 +272,45 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
         }
         TelemetryMsg::MonitorClear { reply } => {
             let _ = reply.send(monitor::clear(&mut state.monitors));
+        }
+        TelemetryMsg::MonitorBegin {
+            model,
+            id,
+            path,
+            req,
+            stamp,
+        } => {
+            if let Some(ring) = state.ring_of(&model) {
+                ring.begin(&id, path, &req, stamp);
+            }
+        }
+        TelemetryMsg::MonitorEat {
+            model,
+            id,
+            api,
+            item,
+            stamp,
+        } => {
+            if let Some(ring) = state.ring_of(&model) {
+                let parsed = match &item {
+                    EatItem::Json(value) => monitor::StreamItem::Json(value),
+                    EatItem::Anthropic(name, data) => monitor::StreamItem::Anthropic(name, data),
+                };
+                ring.eat(&id, api, &parsed, stamp);
+            }
+        }
+        TelemetryMsg::MonitorReply { model, id, code, obj } => {
+            if let Some(ring) = state.ring_of(&model) {
+                ring.reply(&id, code, &obj);
+            }
+        }
+        TelemetryMsg::MonitorFinish { model, id, stamp } => {
+            if let Some(ring) = state.ring_of(&model) {
+                // `last_timings: None`: the feed has no last timings at hand
+                // here (the guard's `End` timings ride the eaten finish
+                // chunk / the reply instead), so the ring keeps what it has.
+                ring.finish(&id, stamp, None);
+            }
         }
         TelemetryMsg::Gate { entered, release } => {
             let _ = entered.send(());

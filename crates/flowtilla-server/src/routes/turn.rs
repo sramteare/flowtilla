@@ -162,6 +162,118 @@ pub(super) trait Format: Send + Sync + 'static {
     fn path(&self) -> &'static str;
 }
 
+/// The monitor decorator over an answer's writer (`serve/handler_chat.py`'s
+/// `monitor.capture`): every frame of `opening` / `delta` / `finish` /
+/// `failed` is parsed back - `event: <name>` and `data: <json>` lines - and
+/// sent as `MonitorEat`, while the frames go out unchanged. `data: [DONE]`,
+/// comment / keep-alive frames and non-JSON data are skipped, and `idle`
+/// frames are not items. Wrapped only when the request is being recorded.
+struct MonitorWriter {
+    inner: Box<dyn AnswerWriter>,
+    monitor: MonitorFinish,
+}
+
+impl MonitorWriter {
+    /// Parse one frame and send it as `MonitorEat`, skipping what is not an
+    /// item. The API by route: chat `Openai`, responses `Responses`,
+    /// messages `Anthropic` with the event name as the first `Value`.
+    fn eat_frame(&self, frame: &str) {
+        let mut event: Option<String> = None;
+        let mut data: Option<String> = None;
+        for line in frame.lines() {
+            if let Some(name) = line.strip_prefix("event:") {
+                event = Some(name.trim().to_string());
+            } else if let Some(payload) = line.strip_prefix("data:") {
+                data = Some(payload.trim().to_string());
+            }
+        }
+        let Some(data) = data else {
+            return;
+        };
+        if data == "[DONE]" {
+            return;
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(&data) else {
+            return;
+        };
+        let item = match self.monitor.api {
+            crate::telemetry::monitor::Api::Anthropic => {
+                crate::telemetry::EatItem::Anthropic(Value::String(event.unwrap_or_default()), parsed)
+            }
+            crate::telemetry::monitor::Api::Openai | crate::telemetry::monitor::Api::Responses => {
+                crate::telemetry::EatItem::Json(parsed)
+            }
+        };
+        self.monitor.eat(item);
+    }
+
+    fn eat_all(&self, frames: &[String]) {
+        for frame in frames {
+            self.eat_frame(frame);
+        }
+    }
+}
+
+impl AnswerWriter for MonitorWriter {
+    fn opening(&mut self) -> Vec<String> {
+        let frames = self.inner.opening();
+        self.eat_all(&frames);
+        frames
+    }
+
+    fn delta(&mut self, delta: &Delta) -> Vec<String> {
+        let frames = self.inner.delta(delta);
+        self.eat_all(&frames);
+        frames
+    }
+
+    fn finish(&mut self, end: &End) -> Vec<String> {
+        let frames = self.inner.finish(end);
+        self.eat_all(&frames);
+        frames
+    }
+
+    fn failed(&mut self, error: &Error) -> Vec<String> {
+        let frames = self.inner.failed(error);
+        self.eat_all(&frames);
+        frames
+    }
+
+    fn idle(&mut self) -> String {
+        self.inner.idle()
+    }
+
+    fn idle_every(&self) -> Duration {
+        self.inner.idle_every()
+    }
+
+    fn collected(&mut self) -> String {
+        self.inner.collected()
+    }
+}
+
+/// Wrap `writer` in the monitor decorator when a record was begun. The
+/// decorator holds a clone of the sender and the record's identity; the
+/// guard keeps its own `MonitorFinish`, which finishes the record on drop.
+fn monitor_wrap(writer: Box<dyn AnswerWriter>, monitor: Option<&MonitorFinish>) -> Box<dyn AnswerWriter> {
+    let Some(monitor) = monitor else {
+        return writer;
+    };
+    // The decorator borrows nothing: it holds a clone of the sender and the
+    // record's identity; the guard keeps the `MonitorFinish` that finishes
+    // the record on drop.
+    let clone = MonitorFinish {
+        telemetry: monitor.telemetry.clone(),
+        model: Arc::clone(&monitor.model),
+        id: monitor.id.clone(),
+        api: monitor.api,
+    };
+    Box::new(MonitorWriter {
+        inner: writer,
+        monitor: clone,
+    })
+}
+
 /// One answer's writer: the state and the frames of a single generation, from
 /// its first frame to its last.
 ///
@@ -867,6 +979,11 @@ pub(super) struct Ask {
     /// responses routes; completions stays `None` and is never refused as
     /// thinking-off (Python `service_raw.py`).
     pub(super) track_thinking: bool,
+    /// The parsed request body as a JSON object, for the request monitor's
+    /// `MonitorBegin` (`serve/handler.py` `make_handler`'s `monitor.begin`
+    /// with the parsed body). Set by the chat, messages and responses routes;
+    /// `None` on `/v1/completions`, which Python never records.
+    pub(super) monitor_req: Option<Arc<Value>>,
 }
 
 /// The connection's half of the per-request image access (`MV1b` slice 1): the
@@ -970,9 +1087,145 @@ fn with_request_id(mut response: Response, request_id: &str) -> Response {
     response
 }
 
+/// The request monitor's `Stamp` for one feed message: `unix` from the wall
+/// clock, `counter` from one process-wide monotonic epoch (the Python reads
+/// `time.perf_counter()` live; the ring only ever subtracts counters, so one
+/// shared epoch is what its `first_token_s` / `wallclock_s` need).
+fn monitor_stamp() -> crate::telemetry::monitor::Stamp {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let epoch = *EPOCH.get_or_init(Instant::now);
+    crate::telemetry::monitor::Stamp {
+        unix: UNIX_EPOCH.elapsed().map_or(0.0, |since| since.as_secs_f64()),
+        counter: epoch.elapsed().as_secs_f64(),
+    }
+}
+
+/// The monitor API a route path speaks, `None` for a route Python never
+/// records (`/v1/completions`).
+fn monitor_api(path: &str) -> Option<crate::telemetry::monitor::Api> {
+    match path {
+        "/v1/chat/completions" => Some(crate::telemetry::monitor::Api::Openai),
+        "/v1/messages" => Some(crate::telemetry::monitor::Api::Anthropic),
+        "/v1/responses" => Some(crate::telemetry::monitor::Api::Responses),
+        _ => None,
+    }
+}
+
+/// One begun monitor record, owned by the guard that ends it. `Drop` sends
+/// `MonitorFinish` exactly once (the ring's `finish` is safe twice, but the
+/// feed sends it once); moving it into the `TurnGuard` transfers that duty,
+/// and `start_generation` hands it back on a refusal so the reply can go
+/// out before the finish.
+struct MonitorFinish {
+    telemetry: TelemetryHandle,
+    model: Arc<str>,
+    id: String,
+    api: crate::telemetry::monitor::Api,
+}
+
+impl MonitorFinish {
+    /// Send `MonitorEat` for one parsed streamed frame.
+    fn eat(&self, item: crate::telemetry::EatItem) {
+        self.telemetry.send(TelemetryMsg::MonitorEat {
+            model: Arc::clone(&self.model),
+            id: self.id.clone(),
+            api: self.api,
+            item,
+            stamp: monitor_stamp(),
+        });
+    }
+
+    /// Send `MonitorReply` for one JSON reply body.
+    fn reply(&self, code: i64, obj: Value) {
+        self.telemetry.send(TelemetryMsg::MonitorReply {
+            model: Arc::clone(&self.model),
+            id: self.id.clone(),
+            code,
+            obj,
+        });
+    }
+}
+
+impl Drop for MonitorFinish {
+    fn drop(&mut self) {
+        self.telemetry.send(TelemetryMsg::MonitorFinish {
+            model: Arc::clone(&self.model),
+            id: self.id.clone(),
+            stamp: monitor_stamp(),
+        });
+    }
+}
+
+/// Send `MonitorReply` for an error `Response` answered after a `begin`,
+/// rebuilding the response unchanged: the body is read bounded (error
+/// bodies are small JSON; a body past the bound answers a 500 instead, the
+/// only way the read can fail), parsed as JSON, and the reply is sent only
+/// when it parses. No record (`None`) passes the response through.
+async fn monitor_reply_response(monitor: Option<&MonitorFinish>, response: Response) -> Response {
+    let Some(monitor) = monitor else {
+        return response;
+    };
+    let (parts, body) = response.into_parts();
+    match axum::body::to_bytes(body, 16 << 20).await {
+        Ok(bytes) => {
+            if let Ok(obj) = serde_json::from_slice::<Value>(&bytes) {
+                monitor.reply(i64::from(parts.status.as_u16()), obj);
+            }
+            Response::from_parts(parts, Body::from(bytes))
+        }
+        Err(_) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &err_body("server_error", "the error answer could not be read"),
+        ),
+    }
+}
+
+/// Begin a monitor record (`serve/handler.py` `make_handler`'s
+/// `monitor.begin`): before the join / queue wait, once the served model is
+/// known, when telemetry runs, the route is one Python records and the
+/// served name is non-empty. The id is the turn id as 12 hex digits (Python
+/// draws `uuid4().hex[:12]`; the turn id is unique per request and already
+/// drawn here). `None` when the request is not recorded. With the switch
+/// off (`ServerConfig::monitor` false) the routes still send and the
+/// disabled rings ignore every feed message, so the rings stay empty.
+fn monitor_begin(
+    shared: &Shared,
+    model: ModelId,
+    path: &'static str,
+    monitor_req: Option<&Arc<Value>>,
+    turn: TurnId,
+) -> Option<MonitorFinish> {
+    let (Some(telemetry), Some(req), Some(api)) = (shared.cfg.live.telemetry.clone(), monitor_req, monitor_api(path))
+    else {
+        return None;
+    };
+    let served = shared
+        .cfg
+        .models
+        .iter()
+        .find(|(known, _)| *known == model)
+        .map(|(_, name)| name.clone());
+    let served = served.filter(|name| !name.is_empty())?;
+    let id = format!("{:012x}", turn.0);
+    telemetry.send(TelemetryMsg::MonitorBegin {
+        model: Arc::from(served.as_str()),
+        id: id.clone(),
+        path,
+        req: Arc::clone(req),
+        stamp: monitor_stamp(),
+    });
+    Some(MonitorFinish {
+        telemetry,
+        model: Arc::from(served.as_str()),
+        id,
+        api,
+    })
+}
+
 /// The join, the grant and the generation call under the lease
 /// (`docs/design.md` §3.2). `Err` is the answer to send instead of a
 /// generation.
+#[allow(clippy::too_many_lines)] // tools/lint-allows.toml: the join, grant and engine call, with the monitor reply on every error exit
 pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> Result<(Answer, TurnGuard), Response> {
     // The instant the route sees the request arrive: Python's `arrived` is the
     // service's reading of it (`basalt @ 0db0a4faa serve/service.py` 1798).
@@ -986,11 +1239,16 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
         session_text,
         thinking,
         track_thinking,
+        monitor_req,
     } = ask;
     // The live entry opens before the join (Python `_open_live`): the
     // TurnId is drawn first so the entry carries the answer's own id, and
     // the flag goes into the request before it can reach an engine.
     let turn = shared.handle.ids().next_turn();
+    // The monitor record begins before the grant wait, once the served
+    // model is known (Python begins before the generation, so a queued
+    // request shows state "queued"); its Drop finishes it.
+    let monitor = monitor_begin(shared, model, format.path(), monitor_req.as_ref(), turn);
     let (live, flag, request_id) = open_live(shared, turn, format, session_text, client_id, track_thinking);
     gen_request.answer_now = Some(flag);
     let waiter = match join_command(shared, turn, model, prefix, session) {
@@ -1011,10 +1269,11 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
                 err.to_string(),
                 Cause::Refused(router_error_cause(err)),
             );
-            return Err(with_request_id(
-                json_response(error.status, &error.render(format)),
-                &request_id,
-            ));
+            return Err(monitor_reply_response(
+                monitor.as_ref(),
+                with_request_id(json_response(error.status, &error.render(format)), &request_id),
+            )
+            .await);
         }
     };
     // The turn of a request that never reaches its grant is left on every
@@ -1026,10 +1285,11 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
         // The bounded wait's 503, rendered by the format: a collected answer is
         // a body and a status code, and the body is the format's to write.
         Err(error) => {
-            return Err(with_request_id(
-                json_response(error.status, &error.render(format)),
-                &request_id,
-            ))
+            return Err(monitor_reply_response(
+                monitor.as_ref(),
+                with_request_id(json_response(error.status, &error.render(format)), &request_id),
+            )
+            .await)
         }
     };
     let (turn, replica) = match &reply {
@@ -1047,14 +1307,18 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
             // `outcome_response` writes `OpenAI`'s for every route.
             let refused = Error::from_data(outcome_error_data(error), Cause::Refused(refusal_cause(error)));
             let (status, retry) = format.refusal_head(&refused);
-            return Err(with_request_id(
-                refusal_answer(
-                    status,
-                    &refused.render(format),
-                    retry_after_secs(error).filter(|_| retry),
+            return Err(monitor_reply_response(
+                monitor.as_ref(),
+                with_request_id(
+                    refusal_answer(
+                        status,
+                        &refused.render(format),
+                        retry_after_secs(error).filter(|_| retry),
+                    ),
+                    &request_id,
                 ),
-                &request_id,
-            ));
+            )
+            .await);
         }
         Reply::Telemetry(_)
         | Reply::Turn { .. }
@@ -1075,10 +1339,11 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
                 confused_sentence(format.route(), &reply),
                 Cause::Refused(RefusalCause::Other),
             );
-            return Err(with_request_id(
-                json_response(error.status, &error.render(format)),
-                &request_id,
-            ));
+            return Err(monitor_reply_response(
+                monitor.as_ref(),
+                with_request_id(json_response(error.status, &error.render(format)), &request_id),
+            )
+            .await);
         }
     };
     // The grant landed: the entry moves to `prompt` before the engine is
@@ -1088,14 +1353,35 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
         live.set_thinking(thinking);
     }
     live.prompt();
-    start_generation(shared, turn, replica, model, gen_request, format, arrived, live)
-        .await
-        .map_err(|refusal| {
-            with_request_id(
-                json_response(refusal.error.status, &refusal.error.render(format)),
-                &request_id,
+    match start_generation(
+        shared,
+        turn,
+        replica,
+        model,
+        gen_request,
+        format,
+        arrived,
+        live,
+        monitor,
+    )
+    .await
+    {
+        Ok(ok) => Ok(ok),
+        Err(boxed) => {
+            let (refusal, finish) = *boxed;
+            // The reply goes out before the finish: the finish guard is
+            // dropped only after the reply is sent.
+            let response = monitor_reply_response(
+                finish.as_ref(),
+                with_request_id(
+                    json_response(refusal.error.status, &refusal.error.render(format)),
+                    &request_id,
+                ),
             )
-        })
+            .await;
+            Err(response)
+        }
+    }
 }
 
 /// The engine call under the lease and the answer's name
@@ -1122,7 +1408,8 @@ async fn start_generation(
     format: &dyn Format,
     arrived: Instant,
     live_handle: LiveHandle,
-) -> Result<(Answer, TurnGuard), Refusal> {
+    monitor: Option<MonitorFinish>,
+) -> Result<(Answer, TurnGuard), Box<(Refusal, Option<MonitorFinish>)>> {
     // TG1b-2's live entry: Python's `max_tokens=max_new` (basalt @ 0db0a4faa
     // `serve/service.py` 1855) is never null while a request runs, because
     // `prepare` resolves an unset cap BEFORE the run - `max_new = ctx -
@@ -1229,6 +1516,7 @@ async fn start_generation(
         Prompt::Tokens(ids) => u32::try_from(ids.len()).ok(),
         Prompt::Text(_) | Prompt::Messages(_) => None,
     };
+    guard.monitor = monitor;
     match start_generation_inner(shared, turn, replica, model, gen_request, format).await {
         Ok((answer, stream)) => {
             guard.started(answer.generation, stream, served, max_tokens, total);
@@ -1237,7 +1525,9 @@ async fn start_generation(
         // The guard goes out of scope here: its `Drop` sends the
         // `unsubmitted` every refusal owes. Without it a refused generation
         // pins its replica: `/v1/unload` answers 409 `model_busy` forever.
-        Err(refusal) => Err(refusal),
+        // The monitor finish is handed back, not dropped here, so the
+        // caller's reply goes out before the finish.
+        Err(refusal) => Err(Box::new((refusal, guard.monitor.take()))),
     }
 }
 
@@ -1830,6 +2120,9 @@ pub(super) struct TurnGuard {
     /// entry when the guard goes, so a finished request is heard as
     /// finished and not unknown.
     live: Option<LiveHandle>,
+    /// The begun monitor record (`MonitorFinish`): `Drop` finishes it,
+    /// exactly once, whatever exit the turn takes.
+    monitor: Option<MonitorFinish>,
 }
 
 impl TurnGuard {
@@ -1858,6 +2151,7 @@ impl TurnGuard {
             telemetry: None,
             alias: None,
             live: None,
+            monitor: None,
         }
     }
 
@@ -2183,6 +2477,9 @@ enum NoEnd {
 
 impl Drop for TurnGuard {
     fn drop(&mut self) {
+        // The begun monitor record finishes exactly once, here: whether the
+        // turn ended through `end_now` or by dropping, the record closes.
+        drop(self.monitor.take());
         // The live entry closes exactly once, here: whether the turn ended
         // normally or the client left, the request is finished and the
         // registry hears it, so a late `answer_now` is heard as "finished"
@@ -2364,7 +2661,7 @@ pub(super) async fn collect_response(answer: Answer, mut guard: TurnGuard, forma
     let request_id = meta.id.clone();
     // One writer for this answer: the text it collects is the answer's, and a
     // second answer running at once collects into its own.
-    let mut writer = format.writer(meta);
+    let mut writer = monitor_wrap(format.writer(meta), guard.monitor.as_ref());
     let mut events = guard.events();
     let read = read_answer(writer.as_mut(), &mut events).await;
     // The engine has reported (or gone away): wait for its release, then end
@@ -2393,6 +2690,12 @@ pub(super) async fn collect_response(answer: Answer, mut guard: TurnGuard, forma
         Read::Failed(_) | Read::Done(_) => {}
     }
     let (status, body) = collected_answer(format, writer.as_mut(), read, stopping);
+    // The collected answer's final JSON body and status (`_json`'s
+    // `monitor.json`): the reply goes out before the guard's Drop finishes
+    // the record.
+    if let (Some(monitor), Ok(obj)) = (guard.monitor.as_ref(), serde_json::from_str::<Value>(&body)) {
+        monitor.reply(i64::from(status.as_u16()), obj);
+    }
     with_request_id(json_response(status, &body), &request_id)
 }
 
@@ -2888,7 +3191,7 @@ async fn stream_driver(
         // One writer for this answer and no other: the block indexes, the
         // sequence numbers and the open items a format keeps are per answer,
         // and the driver never shares one between two.
-        let mut writer = format.writer(meta);
+        let mut writer = monitor_wrap(format.writer(meta), guard.monitor.as_ref());
         // The handle and replica a mid-stream death line names: taken before
         // `events` borrows the guard, so the pump can log without it.
         let death = (guard.handle.clone(), guard.replica);
@@ -3286,6 +3589,10 @@ async fn grant_stream(
     // rides the cloned request into the engine call. Dropping the future
     // below (client gone) drops the handle and closes the entry.
     let turn = shared.handle.ids().next_turn();
+    // The monitor record begins before the grant / queue wait, once the
+    // served model is known; it moves into the waiting future, whose Drop
+    // finishes it on every exit.
+    let monitor = monitor_begin(shared, ask.model, format.path(), ask.monitor_req.as_ref(), turn);
     let (live, flag, request_id) = open_live(
         shared,
         turn,
@@ -3313,7 +3620,9 @@ async fn grant_stream(
     };
     // The grant and the engine call as one future, held across the beats so a
     // beat never restarts either wait.
-    let mut waiting = Box::pin(grant_and_start(shared, ask, format, waiter, arrived, live, flag));
+    let mut waiting = Box::pin(grant_and_start(
+        shared, ask, format, waiter, arrived, live, flag, monitor,
+    ));
     loop {
         tokio::select! {
             biased;
@@ -3337,6 +3646,7 @@ async fn grant_stream(
 
 /// The grant of a streamed request and the generation under it, in the one
 /// future the beats run beside.
+#[allow(clippy::too_many_arguments)] // tools/lint-allows.toml: the grant's eight inputs, the monitor finish among them
 async fn grant_and_start(
     shared: &Shared,
     ask: &Ask,
@@ -3345,6 +3655,7 @@ async fn grant_and_start(
     arrived: Instant,
     live: LiveHandle,
     flag: AnswerNow,
+    monitor: Option<MonitorFinish>,
 ) -> Box<Grant> {
     // The turn of a streamed request that never reaches its grant is left on
     // every exit without one: the client leaving mid-beat drops this future
@@ -3373,12 +3684,30 @@ async fn grant_and_start(
                 live.prompt();
                 let mut gen_request = ask.gen_request.clone();
                 gen_request.answer_now = Some(flag);
-                match start_generation(shared, turn, replica, ask.model, gen_request, format, arrived, live).await {
+                match start_generation(
+                    shared,
+                    turn,
+                    replica,
+                    ask.model,
+                    gen_request,
+                    format,
+                    arrived,
+                    live,
+                    monitor,
+                )
+                .await
+                {
                     Ok((answer, guard)) => Grant::Running {
                         answer,
                         guard: Box::new(guard),
                     },
-                    Err(refusal) => Grant::Refused(refusal),
+                    // The finish is handed back here: dropping it finishes
+                    // the record (no JSON reply on a stream refusal).
+                    Err(boxed) => {
+                        let (refusal, finish) = *boxed;
+                        drop(finish);
+                        Grant::Refused(refusal)
+                    }
                 }
             }
             Reply::Failed { error, .. } | Reply::Error { error } => {
@@ -4013,6 +4342,7 @@ mod writer_tests {
             session_text: None,
             thinking: None,
             track_thinking: false,
+            monitor_req: None,
         }
     }
 

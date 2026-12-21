@@ -273,6 +273,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
             session,
             client_id: super::live::client_request_id(&headers),
             session_text,
+            monitor_req: Some(Arc::new(Value::Object(fields.clone()))),
         },
         streamed,
     ))

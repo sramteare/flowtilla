@@ -275,6 +275,16 @@ lints = ["clippy::too_many_arguments"]
 reason = "start_generation is the one engine call under the lease both generation shapes drive; its eight inputs are the join, the grant, the engine request, the answer's format, the arrival instant and the live handle"
 
 [[allow]]
+path = "crates/flowtilla-server/tests/monitor_recording_bin.rs"
+lints = ["dead_code"]
+reason = "the shared proc_guard support module is included whole; this binary uses only part of it"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/mod.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "ServerConfig: card_share, co_resident, gbnf_grammar and monitor are four separate switches; they do not form states"
+
+[[allow]]
 path = "crates/flowtilla-server/src/routes/live.rs"
 lints = ["clippy::expect_used"]
 reason = "the live registry's unit tests live in this file's `#[cfg(test)] mod tests` (like turn.rs and gates.rs): tests may expect"

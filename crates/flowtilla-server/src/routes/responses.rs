@@ -182,6 +182,9 @@ async fn answer_turn(
     // The prefix the join is weighed with, read off the request's own
     // conversation before the body moves into the format.
     let prefix = responses_prefix(&fields);
+    // The monitor's `begin` reads the parsed body as it arrived; the format
+    // takes `fields` by value below, so the clone is taken before it moves.
+    let monitor_req = Some(Arc::new(Value::Object(fields.clone())));
     let handle = shared.handle.clone();
     let format: Arc<dyn Format> = Arc::new(ResponsesFormat::new(
         fields,
@@ -198,6 +201,7 @@ async fn answer_turn(
         session: session.as_deref().map(session_digest),
         client_id: super::live::client_request_id(&headers),
         session_text: session,
+        monitor_req,
     };
     if streamed {
         sse_response(shared.clone(), ask, format).await
