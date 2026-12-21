@@ -8,6 +8,7 @@ use flowtilla_models::jinja::ChatTemplate;
 use serde_json::{json, Value};
 
 use crate::deepseek41::engines::basalt::DEEPSEEK41;
+use crate::ernie55::engines::basalt::ERNIE55;
 use crate::gemma4::engines::basalt::GEMMA4;
 use crate::museglimmer::engines::basalt::MUSEGLIMMER;
 use crate::qwen::engines::basalt::QWEN;
@@ -16,12 +17,11 @@ use crate::qwen4::engines::basalt::QWEN4;
 /// The ported families, in selection order: named architectures first, then
 /// Qwen4 before Qwen, so Qwen4's template probe runs only for Qwen
 /// architectures.
-pub static FAMILIES: &[&dyn DynFamily] = &[&DEEPSEEK41, &GEMMA4, &MUSEGLIMMER, &QWEN4, &QWEN];
+pub static FAMILIES: &[&dyn DynFamily] = &[&DEEPSEEK41, &ERNIE55, &GEMMA4, &MUSEGLIMMER, &QWEN4, &QWEN];
 
 /// Known to Python, not ported here (refuses that model only). The engine's
 /// list plus `"mistral5"`, which Python has a dialect for.
 pub const NOT_PORTED: &[&str] = &[
-    "ernie55",
     "glm5next",
     "glm5-next",
     "hy4flash",
