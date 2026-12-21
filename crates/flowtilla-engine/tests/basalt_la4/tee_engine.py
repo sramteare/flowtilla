@@ -24,6 +24,15 @@ at most, after which the line travels. Before the wrapper leaves, `main` joins t
 the child is waited - 35 s at most, past the give-up - so the child's last lines, a held `BDONE`
 or an `ERR` death note, are never cut off by the interpreter's exit.
 
+In `--gate-bdone` mode only, the wrapper also writes two timestamped sidecars alongside the
+`--record` file, for diagnosing a hang while a `BDONE` is held: `<record>.out` gets one
+`"<monotonic:.3f> "`-prefixed entry per forwarded stdout line (flushed right after the line
+reaches this wrapper's stdout, so a held `BDONE` is stamped when it travels), preceded by a
+`"<monotonic:.3f> HELD "` entry written before the wait when a `BDONE` is about to be held,
+and `<record>.in` gets one `"<monotonic:.3f> "`-prefixed entry per stdin chunk; the `<record>`
+file itself stays raw bytes exactly as before, and neither sidecar is written without
+`--gate-bdone`.
+
 Used by the R7 stdin-diff run: Python's ProcessEngine and the Rust BasaltBackend
 are each driven with this wrapper as the engine, and the two recordings of the
 stdin byte stream are compared.
@@ -72,24 +81,38 @@ def wait_for_release(path):
         time.sleep(HOLD_POLL)
 
 
-def forward(child, hold):
+def forward(child, hold, out_record):
     """The child's stdout to this wrapper's, a line at a time, every line flushed.
 
     `hold` is the `--gate-bdone` file: while it EXISTS, a line that begins `BDONE ` waits for it
     to go away (`wait_for_release`) before it travels. Every other line travels at once.
+
+    Every forwarded line is also appended to `out_record` (in `--gate-bdone` mode only) as
+    `f"{time.monotonic():.3f} "` followed by the raw line, flushed right after the line is
+    written to this wrapper's stdout, so a held `BDONE` is stamped when it travels; a `BDONE`
+    about to be held gets a `"<t> HELD "` line, flushed, before the wait instead.
     """
     out = sys.stdout.buffer
     stream = child.stdout
     if stream is None:
         return
-    while True:
-        line = stream.readline()
-        if not line:
-            break
-        if hold is not None and line.startswith(HOLD_BDONE):
-            wait_for_release(hold)
-        out.write(line)
-        out.flush()
+    sink = open(out_record, "ab")
+    try:
+        while True:
+            line = stream.readline()
+            if not line:
+                break
+            if hold is not None and line.startswith(HOLD_BDONE):
+                if hold.exists():
+                    sink.write(f"{time.monotonic():.3f} HELD ".encode() + line)
+                    sink.flush()
+                wait_for_release(hold)
+            out.write(line)
+            out.flush()
+            sink.write(f"{time.monotonic():.3f} ".encode() + line)
+            sink.flush()
+    finally:
+        sink.close()
 
 
 def main():
@@ -108,13 +131,16 @@ def main():
         child = subprocess.Popen(
             [sys.executable, str(FAKE), *rest], stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
-        forwarder = threading.Thread(target=forward, args=(child, Path(hold_bdone)), daemon=True)
+        forwarder = threading.Thread(
+            target=forward, args=(child, Path(hold_bdone), record + ".out"), daemon=True
+        )
         forwarder.start()
     to_child = child.stdin
     if to_child is None:
         sys.exit("tee_engine.py: the child got no stdin pipe")
     signal.signal(signal.SIGTERM, lambda *_: child.terminate())
     sink = open(record, "ab")
+    in_sink = open(record + ".in", "ab") if hold_bdone is not None else None
     try:
         while True:
             chunk = os.read(0, 65536)
@@ -124,12 +150,17 @@ def main():
                 wait_for_release(hold)
             sink.write(chunk)
             sink.flush()
+            if in_sink is not None:
+                in_sink.write(f"{time.monotonic():.3f} ".encode() + chunk)
+                in_sink.flush()
             try:
                 to_child.write(chunk)
                 to_child.flush()
             except (BrokenPipeError, OSError):
                 break
     finally:
+        if in_sink is not None:
+            in_sink.close()
         try:
             to_child.close()
         except OSError:

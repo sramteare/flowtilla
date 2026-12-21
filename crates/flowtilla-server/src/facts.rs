@@ -338,8 +338,8 @@ impl EngineFacts {
 
     /// The production builder's per-model replica map (`MV1b` slice 7), which
     /// main.rs fills with each booked model's replica; keeps every other table
-    /// as it is. The map has one reader - [`EngineFacts::video_on`] - and no
-    /// public accessor: the routes read the replica through `video_on`, never
+    /// as it is. The map has one reader - [`EngineFacts::model_video_state`] -
+    /// and no public accessor: the routes read the replica through it, never
     /// the id itself.
     #[must_use]
     pub fn with_replicas(
@@ -407,6 +407,21 @@ impl EngineFacts {
         self.video.get(&replica).map(|watch| watch.borrow().clone())
     }
 
+    /// The state [`EngineFacts::video_state`] answers, for the model's
+    /// replica, for routes that pick no replica (`count_tokens`): the
+    /// `replica_of` lookup to that replica's `VIDEO ` line watch, `None` when
+    /// either map has no entry for the model or its replica.
+    // The double Option is the record's own shape: the table's `None` (no watch
+    // for the replica) over the watch's `Option<String>` (the engine has not
+    // said yet).
+    #[allow(clippy::option_option, reason = "the table's None over the watch's Option")]
+    #[must_use]
+    pub fn model_video_state(&self, model: flowtilla_router::api::ModelId) -> Option<Option<String>> {
+        self.replica_of
+            .get(&model)
+            .and_then(|replica| self.video_state(*replica))
+    }
+
     /// Whether the model reads video RIGHT NOW, as the three status routes read
     /// it (`MV1b` slice 7): the port of Python's `Service.video_on()`
     /// (basalt @ 0db0a4faa `serve/service.py` 1439-1445), which answers what
@@ -437,11 +452,7 @@ impl EngineFacts {
             // Python: `not self.dialect.video_pad` -> False.
             return Some(false);
         }
-        let state = self
-            .replica_of
-            .get(&model)
-            .and_then(|replica| self.video.get(replica))
-            .and_then(|watch| watch.borrow().clone());
+        let state = self.model_video_state(model).flatten();
         // Python: `bool(state) and state.startswith("on")` - the silence, a
         // missing watch and an `off ...` line all read false.
         Some(state.is_some_and(|state| state.starts_with("on")))

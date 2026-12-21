@@ -41,6 +41,8 @@ mod admit_drain;
 mod admit_send;
 #[path = "data/basalt_session_la3/ctl_units.rs"]
 mod ctl_units;
+#[path = "data/basalt_session_la3/early_slot.rs"]
+mod early_slot;
 #[path = "data/basalt_session_la3/fix1.rs"]
 mod fix1;
 #[path = "data/basalt_session_la3/gprompt.rs"]
