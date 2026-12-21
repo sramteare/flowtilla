@@ -27,6 +27,9 @@
 #[path = "support/mistral5_rust_differs.rs"]
 pub mod mistral5_rust_differs;
 
+#[path = "support/py_json_loose.rs"]
+pub mod py_json_loose;
+
 use flowtilla_families::mistral5::parser::{Mistral5Parser, Mistral5State, ARGS, CALL};
 use flowtilla_models::parse::{Event, EventKind, ToolCall};
 use mistral5_rust_differs::PARSER_RUST_DIFFERS;
@@ -40,120 +43,9 @@ fn corpus_path() -> PathBuf {
     ))
 }
 
-/// Replace the bare `NaN` / `Infinity` / `-Infinity` tokens Python's
-/// `json.dumps` writes (outside strings) with `null`, and a lone `\ud800`
-/// escape inside a string with `\ufffd`, so `serde_json` can read the
-/// corpus. Only the `rust_differs` cases hold one; their expected
-/// `tool_call` arguments then read `{"a": null}` / `{"a": "\ufffd"}`, which
-/// the `rust_differs` branch below does not compare against the Rust side.
-/// The doubled `\\ud800` of a delta's input text is an escaped backslash,
-/// not a lone-surrogate escape, and is left alone.
-fn sanitize_nonfinite(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut in_str = false;
-    let mut esc = false;
-    let mut i = 0;
-    while i < text.len() {
-        if in_str && !esc && text[i..].starts_with("\\ud800") {
-            out.push_str("\\ufffd");
-            i += "\\ud800".len();
-            continue;
-        }
-        if !in_str {
-            if text[i..].starts_with("-Infinity") {
-                out.push_str("null");
-                i += "-Infinity".len();
-                continue;
-            }
-            if text[i..].starts_with("Infinity") {
-                out.push_str("null");
-                i += "Infinity".len();
-                continue;
-            }
-            if text[i..].starts_with("NaN") {
-                out.push_str("null");
-                i += "NaN".len();
-                continue;
-            }
-        }
-        let c = text[i..].chars().next().expect("a char at a byte index");
-        out.push(c);
-        if in_str {
-            if esc {
-                esc = false;
-            } else if c == '\\' {
-                esc = true;
-            } else if c == '"' {
-                in_str = false;
-            }
-        } else if c == '"' {
-            in_str = true;
-        }
-        i += c.len_utf8();
-    }
-    out
-}
-
-/// Collapse a run of more than 128 nested empty arrays outside strings to
-/// `[]`, so `serde_json` can read the corpus: the `deep_nesting_args`
-/// expected arguments nest 200 deep, past its recursion limit. Only the
-/// `rust_differs` branch below reads that case's expected kind and name,
-/// never its arguments; the input text's brackets sit inside strings.
-fn collapse_deep_nesting(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut in_str = false;
-    let mut esc = false;
-    let mut i = 0;
-    while i < text.len() {
-        let c = text[i..].chars().next().expect("a char at a byte index");
-        if !in_str && c == '[' {
-            // A run of `[` separated only by whitespace (the corpus is
-            // pretty-printed, one bracket per line).
-            let mut count = 0usize;
-            let mut at = i;
-            while at < text.len() {
-                if text.as_bytes()[at] == b'[' {
-                    count += 1;
-                    at += 1;
-                } else if text.as_bytes()[at].is_ascii_whitespace() {
-                    at += 1;
-                } else {
-                    break;
-                }
-            }
-            if count > 128 {
-                let mut after = at;
-                while after < text.len()
-                    && (text.as_bytes()[after] == b']' || text.as_bytes()[after].is_ascii_whitespace())
-                {
-                    after += 1;
-                }
-                out.push_str("[]");
-                i = after;
-                continue;
-            }
-        }
-        out.push(c);
-        if in_str {
-            if esc {
-                esc = false;
-            } else if c == '\\' {
-                esc = true;
-            } else if c == '"' {
-                in_str = false;
-            }
-        } else if c == '"' {
-            in_str = true;
-        }
-        i += c.len_utf8();
-    }
-    out
-}
-
 fn read_corpus() -> Value {
     let text = std::fs::read_to_string(corpus_path()).unwrap_or_else(|e| panic!("read parser_corpus.json: {e}"));
-    let text = collapse_deep_nesting(&sanitize_nonfinite(&text));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse parser_corpus.json: {e}"))
+    py_json_loose::loads_loose(&text).unwrap_or_else(|e| panic!("parse parser_corpus.json: {e}"))
 }
 
 fn kind_of(s: &str) -> EventKind {

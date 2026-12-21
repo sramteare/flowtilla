@@ -89,6 +89,35 @@
   "video_pad": "",
   "vision_layers_key": ""
  },
+ "mistral5": {
+  "answer_lead": "",
+  "call_newlines": 0,
+  "caps": {
+   "supports_parallel_tool_calls": true,
+   "supports_preserve_reasoning": true,
+   "supports_reasoning_effort": true,
+   "supports_system_role": true,
+   "supports_tool_calls": true
+  },
+  "forced_call_ends_reply": false,
+  "image_pad": "[IMG]",
+  "image_start": "",
+  "marked_controls": [],
+  "minimal_effort": false,
+  "name": "mistral5",
+  "nothink_lead": "",
+  "reasoning_ban": "[THINK]",
+  "reasoning_close": "[/THINK]",
+  "reasoning_wrap_up": "",
+  "stop_texts": [
+   "</s>"
+  ],
+  "thinks_in_blocks": false,
+  "video_marker": "",
+  "video_max_tokens": 0,
+  "video_pad": "",
+  "vision_layers_key": "mistral5.vision.block_count"
+ },
  "museglimmer": {
   "answer_lead": "",
   "call_newlines": 0,

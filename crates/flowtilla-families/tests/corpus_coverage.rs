@@ -3,6 +3,9 @@
 //! path and, per corpus, the test target that reads it. A missing
 //! corpus is an explicit gap with a reason, never left out.
 
+#[path = "support/py_json_loose.rs"]
+pub mod py_json_loose;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -16,6 +19,11 @@ struct Corpus {
     test: Option<&'static str>,
     /// Why there is no corpus, when there is none.
     gap: Option<&'static str>,
+    /// Python's `json.dumps` output `serde_json` cannot read as-is (bare
+    /// `NaN`/`Infinity`, a lone-surrogate escape, nesting past 128):
+    /// non-emptiness is checked after the sanitizing
+    /// `support/py_json_loose.rs` applies, never by hand-editing the corpus.
+    loose: bool,
 }
 
 struct Row {
@@ -30,6 +38,16 @@ const fn present(path: &'static str, test: &'static str) -> Corpus {
         path: Some(path),
         test: Some(test),
         gap: None,
+        loose: false,
+    }
+}
+
+const fn present_loose(path: &'static str, test: &'static str) -> Corpus {
+    Corpus {
+        path: Some(path),
+        test: Some(test),
+        gap: None,
+        loose: true,
     }
 }
 
@@ -38,6 +56,7 @@ const fn gap(reason: &'static str) -> Corpus {
         path: None,
         test: None,
         gap: Some(reason),
+        loose: false,
     }
 }
 
@@ -82,6 +101,21 @@ const ROWS: &[Row] = &[
         ),
         // No Gemma 4 pack on this machine, so no tokenizer corpus exists.
         tokenizer: gap("no Gemma 4 pack on this machine"),
+    },
+    Row {
+        name: "mistral5",
+        render: present(
+            "crates/flowtilla-families/tests/data/mistral5/render_corpus.json",
+            "flowtilla-families --test mistral5_render",
+        ),
+        parser: present_loose(
+            "crates/flowtilla-families/tests/data/mistral5/parser_corpus.json",
+            "flowtilla-families --test mistral5_parser",
+        ),
+        tokenizer: present(
+            "crates/flowtilla-families/tests/data/mistral5/tokenizer_corpus.json",
+            "flowtilla-families --test mistral5_tokenizer",
+        ),
     },
     Row {
         name: "museglimmer",
@@ -130,7 +164,7 @@ const ROWS: &[Row] = &[
     },
 ];
 
-fn check_non_empty(failures: &mut Vec<String>, family: &str, kind: &str, file: &Path) {
+fn check_non_empty(failures: &mut Vec<String>, family: &str, kind: &str, file: &Path, loose: bool) {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(err) => {
@@ -158,7 +192,11 @@ fn check_non_empty(failures: &mut Vec<String>, family: &str, kind: &str, file: &
         }
         return;
     }
-    let value: Value = match serde_json::from_str(&text) {
+    let value: Value = match if loose {
+        py_json_loose::loads_loose(&text)
+    } else {
+        serde_json::from_str(&text)
+    } {
         Ok(value) => value,
         Err(err) => {
             failures.push(format!("{family} {kind} {}: not JSON: {err}", file.display()));
@@ -194,7 +232,7 @@ fn check_corpus(failures: &mut Vec<String>, family: &str, kind: &str, corpus: &C
     };
     let file = root.join(path);
     if file.is_file() {
-        check_non_empty(failures, family, kind, &file);
+        check_non_empty(failures, family, kind, &file, corpus.loose);
     } else {
         failures.push(format!("{family} {kind}: {path} does not exist"));
     }
