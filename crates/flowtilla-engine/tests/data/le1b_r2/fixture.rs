@@ -83,11 +83,13 @@ macro_rules! bounded {
     };
 }
 
-/// A scratch dir of one test under `logs/tmp/` (no `/tmp`; `logs/` is git-ignored).
+/// A scratch dir of one test under `logs/tmp/` (no `/tmp`; `logs/` is git-ignored), unique to
+/// this process (`<name>-<pid>`): parallel processes running the same test must not share the
+/// stdin recording or the gate file, or one wipes the other's dir.
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../logs/tmp/basalt_le1b_r2_e2e")
-        .join(name);
+        .join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the scratch dir creates under logs/tmp");
     dir
@@ -326,6 +328,16 @@ pub struct Ended {
     pub dones: usize,
     pub finish: FinishReason,
     pub usage: Usage,
+}
+
+/// [`collect`] bounded as a whole stream: a stream that keeps yielding (heartbeats are empty
+/// `Delta`s) never reaches `None`, so [`collect`]'s per-event bound alone cannot end it.
+/// Panics with `what` when the whole stream outlives `bound`.
+pub async fn collect_within(stream: &mut GenStream, bound: Duration, what: &str) -> Ended {
+    if let Ok(ended) = tokio::time::timeout(bound, collect(stream)).await {
+        return ended;
+    }
+    panic!("{what}: the stream did not end within {bound:?}")
 }
 
 /// Read one stream to its end; an `Error` event fails the test. The loop runs past the `Done`
