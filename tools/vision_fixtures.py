@@ -1,22 +1,25 @@
 """Golden files for the normalize port (`crates/flowtilla-models/src/vision/`).
 
-Run from the repository root with a Python that has Pillow (the reference
-environment's; generated with Pillow 13.0.0):
+Run from the repository root with the reference venv's Python (generated with
+Pillow 12.3.0):
 
-    python3 crates/flowtilla-models/tests/data/vision/gen_vision_goldens.py
+    BASALT_REF=<checkout> $BASALT_REF/.venv/bin/python -I tools/vision_fixtures.py
 
-The goldens are `goldens.json` next to this script. What they pin:
+(or via `tools/goldens/run.py`).
 
-* the EXIF Orientation mapping of `serve/engine/vision.py` 382
+The goldens are `crates/flowtilla-models/tests/data/vision/goldens.json`.
+What they pin:
+
+* the EXIF Orientation mapping of `serve/engine/vision.py::Vision._converted`
   (`ImageOps.exif_transpose`), verified here losslessly with PNGs carrying an
   eXIf chunk (JPEG is lossy, so the JPEG cases below check structure, not
   exact pixels);
-* the pixels of `Vision.normalize`'s conversion path (`vision.py` 364-400)
-  for the lossless formats this port decodes (TIFF, PPM): the expected pixels
-  are what the reference's own code produces, so the Rust port proves pixel
-  equality against them;
-* passthrough magics (`vision.py` 357-360): the bytes a passthrough returns
-  unchanged.
+* the pixels of `Vision.normalize`'s conversion path
+  (`serve/engine/vision.py::Vision._converted`) for the lossless formats this
+  port decodes (TIFF, PPM): the expected pixels are what the reference's own
+  code produces, so the Rust port proves pixel equality against them;
+* passthrough magics (`serve/engine/vision.py::Vision.normalize`): the bytes
+  a passthrough returns unchanged.
 
 The pixel-budget TIFFs are built by the Rust tests themselves (the port of
 `serve/tests/test_vision_pixel_budget.py`'s `tiff()`), so they need no
@@ -27,19 +30,26 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageOps
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
-OUT = Path(__file__).resolve().parent / "goldens.json"
+OUT = Path(__file__).resolve().parents[1] / "crates/flowtilla-models/tests/data/vision/goldens.json"
 
-# `vision.py` 36: what Pillow decodes for a client, minus the formats this port
+# `serve/engine/vision.py::PILLOW_FORMATS`: what Pillow decodes for a client, minus the formats this port
 # does not carry (AVIF/HEIF need the heavier codec deps; see the module docs).
 # The generator only writes cases for the formats the port decodes.
 
 
 def converted_pixels(data: bytes) -> tuple[int, int, list]:
-    """The pixels `Vision._converted` (`vision.py` 364-400) produces, decoded:
+    """The pixels `serve/engine/vision.py::Vision._converted` produces, decoded:
     the reference's own conversion path, replicated here so the goldens are the
     reference's pixels and not a guess."""
     im = Image.open(io.BytesIO(data))
@@ -132,7 +142,7 @@ def quadrants(width: int = 24, height: int = 16) -> Image.Image:
     return im
 
 
-# The mapping `ImageOps.exif_transpose` applies (`vision.py` 382), as the
+# The mapping `ImageOps.exif_transpose` applies (`serve/engine/vision.py::Vision._converted`), as the
 # transpose methods of the PIL constants it looks up (Pillow's exif.py).
 METHODS = {
     2: Image.FLIP_LEFT_RIGHT,
@@ -192,7 +202,7 @@ def jpeg_case(tag: int | None) -> dict:
         "tolerance": 6,
     }
     if tag is None:
-        # No tag: `vision.py` 357-359 passes the JPEG through untouched.
+        # No tag: `serve/engine/vision.py::Vision.normalize` passes the JPEG through untouched.
         case["passthrough"] = True
     return case
 
@@ -207,7 +217,7 @@ def main() -> None:
     cases.append({"name": "tiff_rgb", "input_hex": hexify(tiff("RGB", (4, 2), rgb)),
                   **dict(zip(("out_w", "out_h", "pixels"), converted_pixels(tiff("RGB", (4, 2), rgb)))),
                   "tolerance": 0})
-    # RGBA: the white-composite of `vision.py` 391-395, every alpha that
+    # RGBA: the white-composite of `serve/engine/vision.py::Vision._converted`, every alpha that
     # straddles the blend's rounding.
     rgba = [(200, 100, 10, a) for a in (0, 1, 63, 64, 127, 128, 191, 192, 254, 255)]
     rgba += [(10, 200, 100, a) for a in (0, 85, 170, 255)]
@@ -218,7 +228,7 @@ def main() -> None:
     # No LA golden: Pillow writes an LA TIFF in a form the `tiff` crate reads
     # as an unknown color type, and every LA-bearing format this port decodes
     # differently (PNG/BMP/GIF pass through undecoded; WEBP/TGA carry RGBA,
-    # below) - so Python's `im.mode == "LA"` branch (`vision.py` 391) has no
+    # below) - so Python's `im.mode == "LA"` branch (`serve/engine/vision.py::Vision._converted`) has no
     # reachable counterpart here. The composite itself is proven by the RGBA
     # cases.
     # L: grayscale, no alpha - the plain convert("RGB") path.
@@ -241,7 +251,7 @@ def main() -> None:
     assert (w, h) == (im.size[1], im.size[0]), "tiff_exif6 turned size"
     cases.append({"name": "tiff_exif6", "input_hex": hexify(data), "out_w": w, "out_h": h,
                   "pixels": pixels, "tolerance": 0})
-    # PPM (Pillow's "PPM", `vision.py` 36): the pnm codec.
+    # PPM (Pillow's "PPM", `serve/engine/vision.py::PILLOW_FORMATS`): the pnm codec.
     im = Image.new("RGB", (2, 2))
     im.putdata([(1, 2, 3), (250, 251, 252), (13, 14, 15), (200, 100, 50)])
     out = io.BytesIO()
@@ -364,7 +374,7 @@ def main() -> None:
     cases.append(jpeg_case(None))
     for tag in range(2, 9):
         cases.append(jpeg_case(tag))
-    # Orientation 1: present but upright - passes through (`vision.py` 348).
+    # Orientation 1: present but upright - passes through (`serve/engine/vision.py::Vision.normalize`).
     im = quadrants()
     exif = Image.Exif()
     exif[0x0112] = 1
@@ -375,7 +385,7 @@ def main() -> None:
 
     passthrough = {}
     # Real PNG/BMP/GIF/JPEG bytes: normalize returns them unchanged
-    # (`vision.py` 357-360), so the goldens are the inputs themselves.
+    # (`serve/engine/vision.py::Vision.normalize`), so the goldens are the inputs themselves.
     im = Image.new("RGB", (1, 1), (9, 8, 7))
     out = io.BytesIO()
     im.save(out, format="PNG")
@@ -391,7 +401,7 @@ def main() -> None:
     passthrough["jpeg"] = hexify(out.getvalue())
 
     doc = {
-        "generated_by": "gen_vision_goldens.py",
+        "generated_by": "tools/vision_fixtures.py",
         "pillow": Image.__version__,
         "cases": cases,
         "passthrough": passthrough,
