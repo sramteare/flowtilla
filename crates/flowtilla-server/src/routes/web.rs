@@ -53,7 +53,7 @@ struct Served {
 /// content type. The page itself is reached through `/` and `/api-monitor`
 /// (one shell serves both views); the table keeps every served file in one
 /// place.
-static TABLE: [(&str, Served); 26] = [
+static TABLE: [(&str, Served); 27] = [
     (
         "index.html",
         Served {
@@ -93,6 +93,13 @@ static TABLE: [(&str, Served); 26] = [
         "console-panes.js",
         Served {
             bytes: include_bytes!("../../web/console-panes.js"),
+            content_type: "text/javascript; charset=utf-8",
+        },
+    ),
+    (
+        "overview.js",
+        Served {
+            bytes: include_bytes!("../../web/overview.js"),
             content_type: "text/javascript; charset=utf-8",
         },
     ),

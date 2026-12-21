@@ -71,6 +71,11 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
     let host_names = host_names_of(settings, &allowed_hosts);
     Ok(ServerConfig {
         api_key,
+        events_dir: std::env::var("FLOWTILLA_EVENTS_DIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from),
         cors_origins,
         session_headers,
         allowed_hosts,

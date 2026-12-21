@@ -34,6 +34,7 @@ mod chat;
 mod control;
 pub mod drain;
 mod error_map;
+pub mod events;
 mod gates;
 mod live;
 pub mod logs;
@@ -62,6 +63,8 @@ pub struct ServerConfig {
     pub models: Vec<(ModelId, String)>,
     /// The API key; empty means no auth (Python `shared.api_key`).
     pub api_key: String,
+    /// The swap-events directory (`FLOWTILLA_EVENTS_DIR`) `GET /api/events` reads; `None`: the route answers enabled false.
+    pub events_dir: Option<std::path::PathBuf>,
     /// The `--card-share` option (docs/card-share-design.md).
     pub card_share: bool,
     /// The `--co-resident` option (rule R5.2, R2.2 step 5).
@@ -236,6 +239,7 @@ impl Default for ServerConfig {
         Self {
             models: Vec::new(),
             api_key: String::new(),
+            events_dir: None,
             card_share: false,
             co_resident: false,
             card_count: 1,
@@ -463,6 +467,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
 
     let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone(), live_drain);
     let mut app = app.merge(ui_state::router(ui_state_routes).with_state(()));
+    app = app.merge(events::router(shared.clone()).with_state(()));
     // TM10b-2b-1: merged before the fallback and under the edge layer.
     if let Some(state) = live_logs {
         app = app.merge(logs::router(state).with_state(()));

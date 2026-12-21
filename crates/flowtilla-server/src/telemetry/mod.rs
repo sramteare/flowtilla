@@ -2,6 +2,7 @@
 
 pub mod assemble;
 pub mod combined;
+pub mod frame_total;
 pub mod hw;
 pub mod live_input;
 pub mod logs;

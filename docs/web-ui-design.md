@@ -95,17 +95,18 @@ engine's figures, which is what Basalt's single-engine hero shows today. The tab
 
 | figure | definition | source |
 | --- | --- | --- |
-| DECODE tok/s | sum of each loaded model's live decode rate | state stream `live.models[].tok_s` |
-| PREFILL tok/s | sum of each model's live prefill rate, over the models reading a prompt | state stream `live.models[].prefill_tok_s_mean` |
-| busy x/y | busy slots over all slots, every model | state stream `slots[]` (`is_processing`, `resident`) |
-| queue N | every model's queued requests plus the router's own waiting turns | state stream `models[].queued` + `live.queue` (llm-stats adds the same two) |
+| DECODE tok/s | sum of each loaded model's live decode rate | state stream `total.decode_tok_s` (W5: the sum of `live.models[].tok_s`) |
+| PREFILL tok/s | sum of each model's live prefill rate, over the models reading a prompt | state stream `total.prefill_tok_s` (W5: the sum of `live.models[].prefill_tok_s_mean`) |
+| busy x/y | busy slots over all slots, every model | state stream `total.busy`, `total.slots` (W5, from `slots[]`) |
+| queue N | every model's queued requests plus the router's own waiting turns | state stream `total.queued` (W5: `models[].queued` + `live.queue`, as llm-stats adds them) |
 | ready n/n | models that passed start-up checks over configured models, plus "(k failed)" | state stream `startup` (`checked`, `total`, `failed`) |
 | 60 s charts | the per-second sums of the same figures | kept client-side, as the hero keeps `history` today |
 
-On :8000 today the state stream's top-level `live.tok_s` is the shown model's alone (147.5 while `live.models[]` listed
-two models), so the page sums `live.models[]` itself. The router needs no new field for the page. A summed
-`live.total` block (W5) is still proposed, so llm-stats, the page and `/metrics` share one definition and cannot
-disagree.
+The state stream's top-level `live.tok_s` already pools the other loaded models' decode rates into the shown model's
+(`apply_combined`, the v0.10.0 "combined" branch), but no field sums prefill, busy slots or the queue over every model.
+W5 adds them: a separate `total` key in the state-stream frame only (`decode_tok_s`, `prefill_tok_s`, `busy`, `slots`,
+`queued`), computed in the server from the same per-model figures, so the page and llm-stats share one definition.
+`/metrics` stays byte-equal to the Python reference.
 
 **Experts map.** It cannot be summed: it shows the experts of one MoE model. It shows the busiest MoE model (the most
 busy slots; on a tie, the one with the newest request). A click on a model's tag in the table pins another one, and
@@ -331,7 +332,7 @@ same PR.
 | W2 | `/v1/cards` budget and hold fields per resident (`budget_mib`, `used_mib`, `hold`; exact shape in the P7.3 brief) | P7.3 | the route's tests and the Cards page show them |
 | W3 | swap log lines for shrink, grow, card-share fallback ("cannot join") and the DeepSeek boost, on the `flowtilla::swap` target | P7.4 | the lines land in the events file and the Timeline draws them |
 | W4 | the Requests view is empty on :8000: expected until #354 is live in checkpoint 14; re-check after that checkpoint | P7.7 | requests made after checkpoint 14 show in `/api-monitor` |
-| W5 | optional: a summed `live.total` block (decode and prefill tok/s, busy, slots, queued) in the state stream and `/metrics`, so the page and llm-stats share one definition of the grand totals | P7.7 | the block equals the sum of `live.models[]` in a route test |
+| W5 | a summed `total` key (decode and prefill tok/s, busy, slots, queued) in the state-stream frame only (not `/metrics`), so the page and llm-stats share one definition of the grand totals | P7.7 | a server test: it equals the sum of `live.models[]` |
 | W6 | optional: `experts_map` per MoE model in the state stream, so the Overview needs no extra `/metrics?model=` fetch for a pinned model | P7.7 | the stream carries one map per loaded MoE model |
 | W7 | `chat.js` still names its internals after the v0.10.0 persona (`SALTY_PROMPT`, `SALTY_TOOLS`, `streamingSalty`, `saltyTokens`, the "Salty" comments): rename them to neutral names, and drop the now unused `chat.ctxNoDocs` string from the nine i18n files. Not user-visible; done when `chat.js` is next touched | P7.7 | `grep -i salty` finds nothing in `web/` |
 
