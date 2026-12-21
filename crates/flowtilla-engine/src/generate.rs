@@ -569,6 +569,15 @@ pub struct GenRequest {
     pub tool_choice: ToolChoice,
     /// The grammar (compact JSON, `docs/design.md` §5.2); `None` is none.
     pub grammar: Option<String>,
+    /// The request's JSON response format in chat shape (`{"type":
+    /// "json_object"}` or `{"type": "json_schema", "json_schema":
+    /// {"schema": ...}}`); `None` for plain text.
+    ///
+    /// Python passes this to `dialect.format_kwargs` (the chat handler's
+    /// `serve/handler_chat.py::ChatRoutes._openai`, the base
+    /// `serve/models/__init__.py::Dialect.format_kwargs`); a family that
+    /// states the schema in its prompt reads it from here.
+    pub response_format: Option<serde_json::Value>,
     /// The session affinity key: the conversation cache's handle, for the
     /// engines that keep one (`pin_session`, `docs/design.md` §5.4).
     pub session: Option<String>,
@@ -658,6 +667,7 @@ impl GenRequest {
             tools: Vec::new(),
             tool_choice: ToolChoice::Auto,
             grammar: None,
+            response_format: None,
             session: None,
             pin_session: false,
             reasoning: ReasoningSpec::default(),
@@ -1280,6 +1290,7 @@ mod tests {
             tools: Vec::new(),
             tool_choice: ToolChoice::Auto,
             grammar: None,
+            response_format: None,
             session: None,
             pin_session: false,
             reasoning: ReasoningSpec::default(),

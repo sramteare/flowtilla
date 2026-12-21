@@ -419,6 +419,7 @@ pub fn chat_request(
         tools,
         tool_choice,
         grammar,
+        response_format: render_format(&response_format),
         session,
         pin_session: false,
         reasoning,
@@ -525,6 +526,9 @@ pub fn completions_request(
         tools: Vec::new(),
         tool_choice: ToolChoice::Auto,
         grammar,
+        // Python's raw completions path (`serve/handler_raw.py::RawRoutes._completions`)
+        // never calls `format_kwargs`, so a completion carries no response format.
+        response_format: None,
         session,
         pin_session: false,
         reasoning: ReasoningSpec {
@@ -1421,6 +1425,22 @@ pub(crate) fn check_format(value: Option<&Value>) -> Result<ResponseFormat, Stri
             })
         }
         Some(_) => Err("response_format.type must be text, json_object or json_schema".to_string()),
+    }
+}
+
+/// The chat-shaped response format for `GenRequest::response_format`, keeping
+/// only what `dialect.format_kwargs` reads: the `type`, and for a schema the
+/// `json_schema.schema` (name and strict belong to the grammar, not the
+/// prompt). `ResponseFormat::None` (plain text) carries nothing.
+#[must_use]
+pub(crate) fn render_format(format: &ResponseFormat) -> Option<Value> {
+    match format {
+        ResponseFormat::None => None,
+        ResponseFormat::JsonObject => Some(serde_json::json!({"type": "json_object"})),
+        ResponseFormat::JsonSchema { schema, .. } => Some(serde_json::json!({
+            "type": "json_schema",
+            "json_schema": {"schema": schema},
+        })),
     }
 }
 
