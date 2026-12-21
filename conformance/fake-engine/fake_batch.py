@@ -17,6 +17,7 @@ ready = int(args[args.index("--ready") + 1]) if "--ready" in args else 4096
 MULTI = int(args[args.index("--multi") + 1]) if "--multi" in args else 3
 nopp = "--nopp" in args               # no PP lines while a prompt is read: a read beside the windows reports none
 bwait = int(args[args.index("--bwait") + 1]) if "--bwait" in args else 0   # admissions beside a running slot answered BWAIT
+quit_delay = float(args[args.index("--quit-delay") + 1]) if "--quit-delay" in args else 0  # seconds to wait after QUIT before exiting
 STEP = 0.02
 s0 = "--slot0solo" in args           # slot 0 is the solo session: GEN copies the best slot's conversation over slot 0
 CH = 4096 if s0 else 32
@@ -138,6 +139,8 @@ while True:
     except queue.Empty:
         line = ""
     if line is None or line == "QUIT":
+        if line == "QUIT" and quit_delay > 0:
+            time.sleep(quit_delay)
         break
     if line.startswith("BYIELD "):
         continue                              # too late: the read it was for has ended

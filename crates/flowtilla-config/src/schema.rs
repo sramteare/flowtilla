@@ -141,6 +141,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "session-headers"
         | "smoothing-curve"
         | "smoothing-factor"
+        | "stop-drain-s"
         | "swap-fairness"
         | "swap-policy"
         | "temperature"

@@ -2,6 +2,10 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Divergences from Python: graceful-stop drain (2026-12-21)
+
+- The graceful-stop drain goes beyond basalt v0.10.0: on the first SIGTERM/SIGINT the server enters a `Settling` phase, stops admitting turn requests and waits up to `--stop-drain-s` seconds (default 300) for admitted ones to finish before the router stop. Python (`serve/server.py::main`) runs `serve/router.py::Router.stop` at once on the first signal, which cuts running replies. The bound is new (no Python option); a second signal during `Settling` skips the wait. While draining, `/health` reports `"draining": true` (with `draining_active`).
+
 ## Router keeps a live resident on a held card (2026-12-21)
 
 - `crates/flowtilla-router/src/choice.rs::place` keeps a model whose engine is live (`Resident`, `Loading` or `Parked`) on its active placement, even when its pick went stale and its active card became held. This diverges from `serve/router.py::Router._place`'s code (not its docstring, which says a model whose active placement is live keeps what it has): the Python code re-picks in R1.7 step 2 and ends the engine synchronously through `serve/service.py::Service.use` into `swap_out`, which the Rust core cannot do synchronously, so moving `active` first would meet the replica mid-unload. The hold on that card instead ends the resident through the hold's drain (rule R2.4, a graceful unload), after which the model picks again. A parity sweep must not change this back. — open (by design; revisit only with a synchronous move)

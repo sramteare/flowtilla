@@ -175,6 +175,12 @@ pub struct ServerConfig {
     /// [`TRACE_S`](flowtilla_engine::bounds::TRACE_S); a test arms a short
     /// one so a hung engine fails fast instead of standing for the real 15 s.
     pub trace_timeout: Duration,
+    /// The bound of the graceful-stop drain (`--stop-drain-s`, default 300 s):
+    /// how long the first signal's `Settling` phase waits for admitted turn
+    /// requests to finish before the router stop cuts them. Python has no
+    /// such option: `serve/server.py::main` runs `serve/router.py::Router.stop`
+    /// at once on the first signal.
+    pub stop_drain: Duration,
     /// The drain gate (`drain::DrainState`): start it on shutdown to stop
     /// admitting new turn requests and wait for the active ones. One per
     /// server; `main` keeps a clone and part 2 drives it. Default is a
@@ -247,6 +253,7 @@ impl Default for ServerConfig {
             video_max_tokens: std::collections::BTreeMap::default(),
             recorder: None,
             trace_timeout: Duration::from_secs(flowtilla_engine::bounds::TRACE_S),
+            stop_drain: Duration::from_secs(300),
             drain: Arc::new(drain::DrainState::default()),
             live_requests: Arc::new(live::LiveRegistry::new()),
         }

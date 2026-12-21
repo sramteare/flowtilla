@@ -672,6 +672,11 @@ reason = "the golden-corpus runner walks every v0.10.0 tool-call case kind in on
 
 [[allow]]
 path = "crates/flowtilla-server/src/main.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "the stop driver takes the router stop, both signals, the drain gate, the first event, the served future, the force, and the settle drain with its bound: all are inputs of one select loop"
+
+[[allow]]
+path = "crates/flowtilla-server/src/main.rs"
 lints = ["clippy::too_many_lines"]
 reason = "EU8: the launch-flag probe threads its cache and the config path through start-up's three long steps (run, checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"
 
