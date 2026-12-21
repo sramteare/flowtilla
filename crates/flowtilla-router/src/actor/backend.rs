@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use flowtilla_engine::backend::{
-    Backend, EngineView, Exit, Generation as EngineGeneration, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome,
-    Ready, SlotRow, SlotTable, SpawnReport, TraceDump,
+    Backend, CacheFigures, EngineView, Exit, Generation as EngineGeneration, Health, LaunchSpec, Metrics, ParkCheck,
+    ParkOutcome, Ready, SlotRow, SlotTable, SpawnReport, TraceDump,
 };
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
@@ -106,6 +106,8 @@ pub trait ReplicaBackend: Send + Sync + 'static {
 
     /// [`Backend::trace`]: the engine's flight-recorder dump (P4.11).
     fn trace_op(self: Arc<Self>) -> BoxedFuture<EngineResult<TraceDump>>;
+
+    fn clear_cache_op(self: Arc<Self>) -> BoxedFuture<EngineResult<CacheFigures>>;
 
     /// Whether the replica's engine can take the machine's VRAM reserve live
     /// ([`Backend::capabilities`]'s `can_vram`, the question `POST /v1/vram`
@@ -207,6 +209,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn trace_op(self: Arc<Self>) -> BoxedFuture<EngineResult<TraceDump>> {
         Box::pin(async move { self.trace().await })
+    }
+
+    fn clear_cache_op(self: Arc<Self>) -> BoxedFuture<EngineResult<CacheFigures>> {
+        Box::pin(async move { self.clear_cache().await })
     }
 
     fn can_vram(&self) -> bool {
