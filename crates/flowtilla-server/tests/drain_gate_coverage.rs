@@ -109,6 +109,13 @@ const CASES: &[Case] = &[
         body: EMPTY,
     },
     Case {
+        path: "/v1/cache/clear",
+        probe: "/v1/cache/clear",
+        gated: false,
+        reason: "conversation cache clear only, starts no turn or load",
+        body: EMPTY,
+    },
+    Case {
         path: "/v1/answer_now",
         probe: "/v1/answer_now",
         gated: false,

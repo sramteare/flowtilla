@@ -26,7 +26,7 @@ use tokio::sync::watch;
 
 use crate::backend::{
     Backend, CacheFigures, EngineView, Exit, Generation, Health, LaunchSpec, LiveFacts, Metrics, NotUnderstood,
-    ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable, SpawnReport,
+    ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable, SpawnReport, TraceDump,
 };
 use crate::basalt::backend::session_task::SessionHandle;
 use crate::basalt::metrics_agg::{new_cell, Tm9Cell};
@@ -121,6 +121,10 @@ pub struct BasaltBackend {
     /// Python's `cache_lock`: one CACHE CLEAR at a time, not tied to a session generation, so it survives a restart.
     #[allow(clippy::disallowed_types)]
     pub(super) cache_lock: tokio::sync::Mutex<()>,
+    /// Python's `trace_lock`: one TRACE dump at a time, independent of the CACHE CLEAR lock and
+    /// of any session generation.
+    #[allow(clippy::disallowed_types)]
+    pub(super) trace_lock: tokio::sync::Mutex<()>,
     /// The silent note of the live process (R6): Python's `self.silent_note`
     /// (P216) - the `KillEngine` and FATAL paths store it before the kill,
     /// the owner thread reports it in the `Exited` note, and
@@ -237,6 +241,7 @@ impl BasaltBackend {
                 video,
                 session,
                 cache_lock: tokio::sync::Mutex::new(()),
+                trace_lock: tokio::sync::Mutex::new(()),
                 silent,
                 facts,
                 last_reported: AtomicU64::new(0),
@@ -644,6 +649,10 @@ impl Backend for BasaltBackend {
 
     fn clear_cache(&self) -> impl Future<Output = EngineResult<CacheFigures>> + Send {
         self.clear_cache_engine(Duration::from_secs(bounds::CACHE_CLEAR_S))
+    }
+
+    fn trace(&self) -> impl Future<Output = EngineResult<TraceDump>> + Send {
+        self.trace_engine(Duration::from_secs(bounds::TRACE_S))
     }
 
     /// Resolves with the next exit not yet reported; each exit is reported

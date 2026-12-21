@@ -114,7 +114,7 @@ reason = "after_ready takes the post-READY set-up's eight distinct inputs; start
 [[allow]]
 path = "crates/flowtilla-engine/src/basalt/backend/life.rs"
 lints = ["clippy::disallowed_types"]
-reason = "Python's cache_lock is backend-wide state shared by concurrent CACHE CLEAR calls and deliberately survives session restarts; the tokio mutex is held only for one cache command wait, not used as router state"
+reason = "Python's cache_lock and trace_lock are backend-wide state shared by concurrent CACHE CLEAR and TRACE calls and deliberately survive session restarts; each tokio mutex is held only for one command wait, not used as router state"
 
 [[allow]]
 path = "crates/flowtilla-engine/src/basalt/backend/wire_tap.rs"

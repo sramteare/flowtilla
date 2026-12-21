@@ -20,18 +20,12 @@ use super::lines::RoutedLine;
 pub(super) async fn side(
     info: mpsc::UnboundedReceiver<RoutedLine>,
     conv: mpsc::UnboundedReceiver<RoutedLine>,
-    trace: mpsc::UnboundedReceiver<RoutedLine>,
     fatal: mpsc::UnboundedReceiver<RoutedLine>,
     figures: ConvFiguresCell,
     tm9: Tm9Cell,
     generation: u64,
 ) {
-    tokio::join!(
-        feed_words(info, tm9, generation),
-        feed(conv, figures),
-        drain(trace),
-        drain(fatal)
-    );
+    tokio::join!(feed_words(info, tm9, generation), feed(conv, figures), drain(fatal));
 }
 
 /// One `CONV ` queue read into the shared figures (R5a): `send_modify`

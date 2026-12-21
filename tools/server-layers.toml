@@ -146,6 +146,7 @@ routes = [
   "routes::turn",
 ]
 "routes::control" = ["routes::body", "routes::gates"]
+"routes::cache" = ["routes::body", "routes::gates", "routes::ops"]
 "routes::ops" = [
   "routes::body",
   "routes::gates",

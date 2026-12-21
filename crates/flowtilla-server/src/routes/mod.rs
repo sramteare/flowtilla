@@ -29,6 +29,7 @@ use tokio::sync::watch;
 use tower::Layer as _;
 
 mod body;
+mod cache;
 mod cards;
 mod chat;
 mod control;
@@ -182,6 +183,7 @@ pub struct ServerConfig {
     /// [`TRACE_S`](flowtilla_engine::bounds::TRACE_S); a test arms a short
     /// one so a hung engine fails fast instead of standing for the real 15 s.
     pub trace_timeout: Duration,
+    pub cache_timeout: Duration,
     /// The bound of the graceful-stop drain (`--stop-drain-s`, default 300 s):
     /// how long the first signal's `Settling` phase waits for admitted turn
     /// requests to finish before the router stop cuts them. Python has no
@@ -267,6 +269,7 @@ impl Default for ServerConfig {
             video_max_tokens: std::collections::BTreeMap::default(),
             recorder: None,
             trace_timeout: Duration::from_secs(flowtilla_engine::bounds::TRACE_S),
+            cache_timeout: Duration::from_secs(flowtilla_engine::bounds::CACHE_CLEAR_S),
             stop_drain: Duration::from_secs(300),
             drain: Arc::new(drain::DrainState::default()),
             live_requests: Arc::new(live::LiveRegistry::new()),
@@ -431,6 +434,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
             .route("/unload", post(control::unload_route))
             .route("/v1/vram", post(ops::vram_route))
             .route("/v1/trace", post(ops::trace_route))
+            .route("/v1/cache/clear", post(cache::cache_clear_route))
             .route("/v1/answer_now", post(ops::answer_now_route))
             .route(
                 "/v1/load",
