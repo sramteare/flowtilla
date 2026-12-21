@@ -4,6 +4,7 @@ use flowtilla_engine::family::DialectSpec;
 
 pub mod dialect;
 pub mod engines;
+pub(crate) mod pyjson;
 
 /// The `Ernie55` dialect's stop texts (`serve/models/ernie55.py::Ernie55.stop_texts`:
 /// `stop_texts = (END, MASK)`).

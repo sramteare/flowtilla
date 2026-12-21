@@ -28,6 +28,8 @@ use flowtilla_models::parse::{
 };
 use serde_json::{json, Map, Value};
 
+use super::pyjson::PyJson;
+
 // ---------------------------------------------------------------- class attributes
 
 /// Python `Ernie55.name` (`serve/models/ernie55.py::Ernie55.name`).
@@ -422,20 +424,81 @@ fn nonfinite_constant(raw: &str, schema: &Value) -> Option<&'static str> {
 /// models fallback's shape - while [`decoded_stream`] writes Python's bare
 /// token. Every other value is the models helper's, `py_strip` included.
 fn decode_param_py(raw: &str, schema: &Value) -> Value {
-    match nonfinite_constant(raw, schema) {
-        Some(token) => Value::String(token.to_string()),
-        None => decode_param(raw, schema),
+    if let Some(token) = nonfinite_constant(raw, schema) {
+        return Value::String(token.to_string());
+    }
+    let fallback = decode_param(raw, schema);
+    // `serde_json` parses `-0` as the float `-0.0` where Python reads the
+    // int `0`: where `PyJson` holds a value `serde_json::Value` can hold
+    // (finite floats, ints within i64/u64) use its spelling, keeping the
+    // models fallback for non-finite and out-of-range values and for the
+    // string-object-union refusal (a raw string where `PyJson` is not
+    // that string).
+    if serde_json::from_str::<Value>(raw).is_ok() {
+        if let Ok(py) = PyJson::loads(raw) {
+            if let Some(value) = pyjson_to_value(&py) {
+                let union_refusal = matches!(&fallback, Value::String(s)
+                    if !matches!(&py, PyJson::Str(p) if p == s));
+                if !union_refusal {
+                    return value;
+                }
+            }
+        }
+    }
+    fallback
+}
+
+/// A [`PyJson`] value as a `serde_json::Value`, or `None` when it cannot
+/// be held: a non-finite float or an int outside i64/u64.
+fn pyjson_to_value(py: &PyJson) -> Option<Value> {
+    match py {
+        PyJson::Null => Some(Value::Null),
+        PyJson::Bool(b) => Some(Value::Bool(*b)),
+        PyJson::Int(digits) => digits
+            .parse::<i64>()
+            .ok()
+            .map(|n| Value::Number(n.into()))
+            .or_else(|| digits.parse::<u64>().ok().map(|n| Value::Number(n.into()))),
+        PyJson::Float(f) if f.is_finite() => serde_json::Number::from_f64(*f).map(Value::Number),
+        PyJson::Float(_) => None,
+        PyJson::Str(s) => Some(Value::String(s.clone())),
+        PyJson::List(items) => items
+            .iter()
+            .map(pyjson_to_value)
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Array),
+        PyJson::Dict(entries) => {
+            let mut out = Map::new();
+            for (k, v) in entries {
+                out.insert(k.clone(), pyjson_to_value(v)?);
+            }
+            Some(Value::Object(out))
+        }
     }
 }
 
-/// `json.dumps(decoded, ensure_ascii=False)` for a parameter, with Python's
-/// bare `NaN` / `Infinity` / `-Infinity` for the non-finite constants
-/// [`decode_param_py`] carries as strings.
+/// `json.dumps(decoded, ensure_ascii=False)` for a parameter. When
+/// `serde_json` cannot parse the raw value (a non-finite constant, an
+/// overflowing number, an integer past `u64`) or its spelling differs
+/// from Python's (`-0`), the value is re-decoded through [`PyJson`] so
+/// the stream carries Python's exact text.
 fn decoded_stream(raw: &str, schema: &Value, decoded: &Value) -> String {
-    match nonfinite_constant(raw, schema) {
-        Some(token) => token.to_string(),
-        None => py_json_dumps_text_value(decoded),
+    if !text_kinds(schema).0 {
+        if let Ok(py) = PyJson::loads(raw) {
+            if serde_json::from_str::<Value>(raw).is_err() {
+                return py.dumps(false);
+            }
+            let union_refusal = matches!(decoded, Value::String(s)
+                if !matches!(&py, PyJson::Str(p) if p == s));
+            if !union_refusal {
+                let py_text = py.dumps(false);
+                if py_text != py_json_dumps_text_value(decoded) {
+                    return py_text;
+                }
+            }
+        }
     }
+    py_json_dumps_text_value(decoded)
 }
 
 // ---------------------------------------------------------------- the template
@@ -776,22 +839,28 @@ fn render_assistant_turn(
             None | Some(Value::Null) => Value::Object(Map::new()),
             Some(value) => value.clone(),
         };
+        let mut py_entries: Option<Vec<(String, PyJson)>> = None;
         if let Value::String(s) = &arguments {
             if py_strip(s).is_empty() {
                 arguments = Value::Object(Map::new());
             } else {
-                arguments = match parse_py_json(s) {
-                    PyJson::Value(v) => v,
-                    PyJson::Error(message) => return Err(TemplateError::Request(message)),
-                    // Python's `json.loads` accepts NaN and Infinity, which are
-                    // not objects: the TypeError below reads them so.
-                    PyJson::NotObject => {
+                match PyJson::loads(s) {
+                    Ok(PyJson::Dict(entries)) => py_entries = Some(entries),
+                    // Python's `json.loads` accepts NaN and Infinity, which
+                    // are not objects: the TypeError below reads them so.
+                    Ok(_) => {
                         return Err(TemplateError::Fatal(
                             "tool call arguments must be a JSON object or JSON object string".to_string(),
                         ))
                     }
-                };
+                    Err(message) => return Err(TemplateError::Request(message)),
+                }
             }
+        }
+        if let Some(entries) = py_entries {
+            render_pyjson_entries(body, &entries, sort_keys);
+            body.push(format!("{INVOKE_END}\n"));
+            continue;
         }
         let Some(obj) = arguments.as_object() else {
             return Err(TemplateError::Fatal(
@@ -818,288 +887,33 @@ fn render_assistant_turn(
     Ok(())
 }
 
+/// The parameters of a string argument parsed through [`PyJson`]: string
+/// values raw, every other value with [`PyJson::dumps`].
+fn render_pyjson_entries(body: &mut Vec<String>, entries: &[(String, PyJson)], sort_keys: bool) {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    if sort_keys {
+        order.sort_by(|&a, &b| entries[a].0.cmp(&entries[b].0));
+    }
+    for idx in order {
+        let (k, val) = &entries[idx];
+        let val_text = match val {
+            PyJson::Str(s) => s.clone(),
+            PyJson::Null | PyJson::Bool(_) | PyJson::Int(_) | PyJson::Float(_) | PyJson::List(_) | PyJson::Dict(_) => {
+                val.dumps(sort_keys)
+            }
+        };
+        body.push(format!("<parameter name=\"{k}\">{val_text}{PARAM_END}"));
+    }
+}
+
 // ---------------------------------------------------------------- the template's json.loads
 
-/// The answer of [`parse_py_json`]: a value, Python's `json.loads` error
-/// message, or a value Python reads but `serde_json` cannot (NaN, Infinity, a
-/// lone-surrogate string, an overflowing number) - none of them a JSON object,
-/// so the template's `TypeError` reads them so.
-enum PyJson {
-    /// The parsed value.
-    Value(Value),
-    /// Python's `json.JSONDecodeError` message (a `ValueError`).
-    Error(String),
-    /// Python reads it; it is not a JSON object.
-    NotObject,
-}
-
-/// Python's `json.loads(text)` (`serve/models/ernie55.py::Ernie55Template.render`) as far as the template needs:
-/// the value when it parses, Python's error message when it does not (the C
-/// scanner's words at its position, [`py_json_loads_error`]), and
-/// [`PyJson::NotObject`] for the values Python accepts that `serde_json`
-/// rejects - every one of them something other than a JSON object.
-fn parse_py_json(text: &str) -> PyJson {
-    match py_json_loads_error(text) {
-        Some(message) => PyJson::Error(message),
-        None => match serde_json::from_str::<Value>(text) {
-            Ok(v) => PyJson::Value(v),
-            Err(_) => PyJson::NotObject,
-        },
-    }
-}
-
-/// Python's `json.loads(text)` failure message for `text`, or `None` when the
-/// text parses: the C scanner's words (`Expecting value`, `Extra data`, ...)
-/// at the position it fails, line and column counted in code points as
-/// `CPython` counts them. The scanner mirrors the C scanner's grammar for the
-/// cases the dialect's arguments carry; a text Python accepts that
-/// `serde_json` rejects ([`parse_py_json`]'s `NotObject`) never reaches here.
+/// Python's `json.loads(text)` failure message for `text`, or `None` when
+/// the text parses: [`PyJson::loads`]' error, the C scanner's words at its
+/// position. A lone surrogate names itself instead.
+#[cfg(test)]
 fn py_json_loads_error(text: &str) -> Option<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut scan = JsonScan {
-        chars: &chars,
-        pos: 0,
-        message: "",
-    };
-    match scan.value() {
-        Ok(()) => {
-            scan.skip_ws();
-            if scan.pos < scan.chars.len() {
-                scan.message = "Extra data";
-                Some(scan.error(scan.pos))
-            } else {
-                None
-            }
-        }
-        Err(at) => Some(scan.error(at)),
-    }
-}
-
-/// The scanner of [`py_json_loads_error`]: one position over the text's code
-/// points, the C scanner's grammar, and the message of the failure it carries
-/// (set by [`JsonScan::fail`] with the position the `Err` carries).
-struct JsonScan<'a> {
-    chars: &'a [char],
-    pos: usize,
-    /// The message of the failure carried in an `Err`.
-    message: &'static str,
-}
-
-impl JsonScan<'_> {
-    /// Python's `WHITESPACE` (`" \t\n\r"`, the C scanner's `WS`).
-    fn skip_ws(&mut self) {
-        while matches!(self.chars.get(self.pos), Some(' ' | '\t' | '\n' | '\r')) {
-            self.pos += 1;
-        }
-    }
-
-    /// The carried failure at a code-point position: the C scanner's `errmsg`.
-    fn error(&self, at: usize) -> String {
-        let mut line = 1;
-        let mut line_start = 0;
-        for (i, c) in self.chars.iter().enumerate().take(at) {
-            if *c == '\n' {
-                line += 1;
-                line_start = i + 1;
-            }
-        }
-        let column = at - line_start + 1;
-        format!("{}: line {line} column {column} (char {at})", self.message)
-    }
-
-    /// A failure: the message and the position the `Err` carries.
-    fn fail(&mut self, message: &'static str, at: usize) -> Result<(), usize> {
-        self.message = message;
-        Err(at)
-    }
-
-    /// The C scanner's `scan_once`: one value at the position (whitespace
-    /// skipped first).
-    fn value(&mut self) -> Result<(), usize> {
-        self.skip_ws();
-        let Some(&c) = self.chars.get(self.pos) else {
-            return self.fail("Expecting value", self.pos);
-        };
-        match c {
-            '"' => self.string(),
-            '{' => self.object(),
-            '[' => self.array(),
-            't' => self.literal("true"),
-            'f' => self.literal("false"),
-            'n' => self.literal("null"),
-            'N' => self.literal("NaN"),
-            'I' => self.literal("Infinity"),
-            '-' | '0'..='9' => self.number(),
-            _ => self.fail("Expecting value", self.pos),
-        }
-    }
-
-    /// A `true`/`false`/`null`/`NaN`/`Infinity` literal: the whole word or the
-    /// `Expecting value` at its start (the C scanner matches the word and
-    /// raises there on a mismatch).
-    fn literal(&mut self, word: &str) -> Result<(), usize> {
-        let start = self.pos;
-        for expected in word.chars() {
-            match self.chars.get(self.pos) {
-                Some(&c) if c == expected => self.pos += 1,
-                _ => return self.fail("Expecting value", start),
-            }
-        }
-        Ok(())
-    }
-
-    /// The C scanner's `NUMBER_RE` with its `-Infinity` special case:
-    /// `-?(0|[1-9]\d*)(\.\d+)?([eE][-+]?\d+)?`, and `-Infinity` whole. A
-    /// number that does not match reads as the longest prefix that does (so
-    /// `1.` is `1` with `Extra data` after it); one that matches nothing at
-    /// all (`-`, `-x`, a truncated `-Infinity`) is the `Expecting value` at its start.
-    fn number(&mut self) -> Result<(), usize> {
-        let start = self.pos;
-        if self.chars.get(self.pos) == Some(&'-') {
-            self.pos += 1;
-            // `-Infinity` whole (Python's constant); `-I` or a truncated `-Infinity` is not.
-            if self.chars[self.pos..].starts_with(&['I', 'n', 'f', 'i', 'n', 'i', 't', 'y']) {
-                self.pos += "Infinity".chars().count();
-                return Ok(());
-            }
-        }
-        match self.chars.get(self.pos) {
-            Some('0') => self.pos += 1,
-            Some('1'..='9') => {
-                self.pos += 1;
-                while matches!(self.chars.get(self.pos), Some(d) if d.is_ascii_digit()) {
-                    self.pos += 1;
-                }
-            }
-            _ => return self.fail("Expecting value", start),
-        }
-        if self.chars.get(self.pos) == Some(&'.')
-            && matches!(self.chars.get(self.pos + 1), Some(d) if d.is_ascii_digit())
-        {
-            self.pos += 1;
-            while matches!(self.chars.get(self.pos), Some(d) if d.is_ascii_digit()) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.chars.get(self.pos), Some('e' | 'E')) {
-            let mut exp = self.pos + 1;
-            if matches!(self.chars.get(exp), Some('+' | '-')) {
-                exp += 1;
-            }
-            if matches!(self.chars.get(exp), Some(d) if d.is_ascii_digit()) {
-                self.pos = exp;
-                while matches!(self.chars.get(self.pos), Some(d) if d.is_ascii_digit()) {
-                    self.pos += 1;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The C scanner's `scanstring`: the quoted string at the position, its
-    /// escapes and its control characters as the scanner reads them.
-    fn string(&mut self) -> Result<(), usize> {
-        let open = self.pos;
-        self.pos += 1; // the opening quote
-        loop {
-            match self.chars.get(self.pos) {
-                None => return self.fail("Unterminated string starting at", open),
-                Some('"') => {
-                    self.pos += 1;
-                    return Ok(());
-                }
-                Some('\\') => {
-                    let esc = self.pos;
-                    match self.chars.get(self.pos + 1) {
-                        Some(_c @ ('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't')) => self.pos += 2,
-                        Some('u') => {
-                            self.pos += 2;
-                            let mut hex = 0;
-                            while hex < 4 {
-                                match self.chars.get(self.pos) {
-                                    Some(d) if d.is_ascii_hexdigit() => {
-                                        self.pos += 1;
-                                        hex += 1;
-                                    }
-                                    _ => return self.fail("Invalid \\uXXXX escape", esc + 1),
-                                }
-                            }
-                        }
-                        _ => return self.fail("Invalid \\escape", esc),
-                    }
-                }
-                Some(&c) if (c as u32) < 0x20 => return self.fail("Invalid control character at", self.pos),
-                Some(_) => self.pos += 1,
-            }
-        }
-    }
-
-    /// The C scanner's object: `{`, the key-value pairs, `}`.
-    fn object(&mut self) -> Result<(), usize> {
-        self.pos += 1; // the `{`
-        self.skip_ws();
-        if self.chars.get(self.pos) == Some(&'}') {
-            self.pos += 1;
-            return Ok(());
-        }
-        loop {
-            if self.chars.get(self.pos) != Some(&'"') {
-                return self.fail("Expecting property name enclosed in double quotes", self.pos);
-            }
-            self.string()?;
-            self.skip_ws();
-            if self.chars.get(self.pos) != Some(&':') {
-                return self.fail("Expecting ':' delimiter", self.pos);
-            }
-            self.pos += 1;
-            self.value()?;
-            self.skip_ws();
-            match self.chars.get(self.pos) {
-                Some('}') => {
-                    self.pos += 1;
-                    return Ok(());
-                }
-                Some(',') => {
-                    let comma = self.pos;
-                    self.pos += 1;
-                    self.skip_ws();
-                    if self.chars.get(self.pos) == Some(&'}') {
-                        return self.fail("Illegal trailing comma before end of object", comma);
-                    }
-                }
-                _ => return self.fail("Expecting ',' delimiter", self.pos),
-            }
-        }
-    }
-
-    /// The C scanner's array: `[`, the values, `]`.
-    fn array(&mut self) -> Result<(), usize> {
-        self.pos += 1; // the `[`
-        self.skip_ws();
-        if self.chars.get(self.pos) == Some(&']') {
-            self.pos += 1;
-            return Ok(());
-        }
-        loop {
-            self.value()?;
-            self.skip_ws();
-            match self.chars.get(self.pos) {
-                Some(']') => {
-                    self.pos += 1;
-                    return Ok(());
-                }
-                Some(',') => {
-                    let comma = self.pos;
-                    self.pos += 1;
-                    self.skip_ws();
-                    if self.chars.get(self.pos) == Some(&']') {
-                        return self.fail("Illegal trailing comma before end of array", comma);
-                    }
-                }
-                _ => return self.fail("Expecting ',' delimiter", self.pos),
-            }
-        }
-    }
+    PyJson::loads(text).err()
 }
 
 // ---------------------------------------------------------------- output parser

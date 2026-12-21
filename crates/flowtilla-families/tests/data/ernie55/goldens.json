@@ -1553,6 +1553,198 @@
    "kwargs": {},
    "ok": true,
    "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\n\r\nq\r\n<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "render_args_nan",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": "{\"x\": NaN}"
+       }
+      }
+     ]
+    }
+   ],
+   "kwargs": {},
+   "ok": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think><ernie:tool_call>\n<invoke name=\"f\"><parameter name=\"x\">NaN</parameter></invoke>\n</ernie:tool_call><|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "render_args_infinity_pair",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": "{\"x\": [Infinity, -Infinity]}"
+       }
+      }
+     ]
+    }
+   ],
+   "kwargs": {},
+   "ok": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think><ernie:tool_call>\n<invoke name=\"f\"><parameter name=\"x\">[Infinity, -Infinity]</parameter></invoke>\n</ernie:tool_call><|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "render_args_overflow",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": "{\"x\": 1e400}"
+       }
+      }
+     ]
+    }
+   ],
+   "kwargs": {},
+   "ok": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think><ernie:tool_call>\n<invoke name=\"f\"><parameter name=\"x\">Infinity</parameter></invoke>\n</ernie:tool_call><|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "render_args_neg_zero_int",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": "{\"x\": -0}"
+       }
+      }
+     ]
+    }
+   ],
+   "kwargs": {},
+   "ok": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think><ernie:tool_call>\n<invoke name=\"f\"><parameter name=\"x\">0</parameter></invoke>\n</ernie:tool_call><|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "render_args_big_int",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": "{\"x\": 99999999999999999999}"
+       }
+      }
+     ]
+    }
+   ],
+   "kwargs": {},
+   "ok": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think><ernie:tool_call>\n<invoke name=\"f\"><parameter name=\"x\">99999999999999999999</parameter></invoke>\n</ernie:tool_call><|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "render_args_float_1e20",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": "{\"x\": 1e20}"
+       }
+      }
+     ]
+    }
+   ],
+   "kwargs": {},
+   "ok": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think><ernie:tool_call>\n<invoke name=\"f\"><parameter name=\"x\">1e+20</parameter></invoke>\n</ernie:tool_call><|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "render_args_string_nan",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": "{\"x\": \"NaN\"}"
+       }
+      }
+     ]
+    }
+   ],
+   "kwargs": {},
+   "ok": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think><ernie:tool_call>\n<invoke name=\"f\"><parameter name=\"x\">NaN</parameter></invoke>\n</ernie:tool_call><|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "render_args_lone_surrogate",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": "{\"x\": \"\\ud800\"}"
+       }
+      }
+     ]
+    }
+   ],
+   "kwargs": {},
+   "ok": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think><ernie:tool_call>\n<invoke name=\"f\"><parameter name=\"x\">\\ud800</parameter></invoke>\n</ernie:tool_call><|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
   }
  ],
  "parsers": [
@@ -1618,7 +1810,8 @@
      "name": "calc",
      "arguments": {
       "expr": "x"
-     }
+     },
+     "arguments_json": "{\"expr\": \"x\"}"
     }
    ],
    "streamed": [
@@ -1711,7 +1904,8 @@
    "calls": [
     {
      "name": "calc",
-     "arguments": {}
+     "arguments": {},
+     "arguments_json": "{}"
     }
    ],
    "streamed": [
@@ -1756,7 +1950,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -1801,7 +1996,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -1846,7 +2042,8 @@
      "name": "calc",
      "arguments": {
       "expr": "say \"hi\""
-     }
+     },
+     "arguments_json": "{\"expr\": \"say \\\"hi\\\"\"}"
     }
    ],
    "streamed": [
@@ -1891,7 +2088,8 @@
      "name": "calc",
      "arguments": {
       "expr": "a\\\\b"
-     }
+     },
+     "arguments_json": "{\"expr\": \"a\\\\\\\\b\"}"
     }
    ],
    "streamed": [
@@ -1936,7 +2134,8 @@
      "name": "calc",
      "arguments": {
       "expr": "line1\nline2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"line1\\nline2\"}"
     }
    ],
    "streamed": [
@@ -1981,7 +2180,8 @@
      "name": "unknown",
      "arguments": {
       "x": 5
-     }
+     },
+     "arguments_json": "{\"x\": 5}"
     }
    ],
    "streamed": [
@@ -2124,7 +2324,8 @@
      "name": "calc",
      "arguments": {
       "expr": "7"
-     }
+     },
+     "arguments_json": "{\"expr\": \"7\"}"
     }
    ],
    "streamed": [
@@ -2145,7 +2346,8 @@
      "name": "calc",
      "arguments": {
       "expr": 7
-     }
+     },
+     "arguments_json": "{\"expr\": 7}"
     }
    ],
    "streamed": [
@@ -3018,7 +3220,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -3139,7 +3342,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -3235,7 +3439,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -3302,7 +3507,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -3347,7 +3553,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -4033,7 +4240,8 @@
      "name": "calc",
      "arguments": {
       "expr": "2+2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2+2\"}"
     }
    ],
    "streamed": [
@@ -4192,7 +4400,8 @@
      "name": "calc",
      "arguments": {
       "expr": "2+2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2+2\"}"
     }
    ],
    "streamed": [
@@ -4294,7 +4503,8 @@
      "name": "calc",
      "arguments": {
       "expr": "2+2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2+2\"}"
     }
    ],
    "streamed": [
@@ -4377,7 +4587,8 @@
      "name": "calc",
      "arguments": {
       "expr": "2+2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2+2\"}"
     }
    ],
    "streamed": [
@@ -4439,7 +4650,8 @@
      "name": "calc",
      "arguments": {
       "expr": "2+2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2+2\"}"
     }
    ],
    "streamed": [
@@ -4482,7 +4694,8 @@
    "calls": [
     {
      "name": "ping",
-     "arguments": {}
+     "arguments": {},
+     "arguments_json": "{}"
     }
    ],
    "streamed": [
@@ -4601,7 +4814,8 @@
    "calls": [
     {
      "name": "ping",
-     "arguments": {}
+     "arguments": {},
+     "arguments_json": "{}"
     }
    ],
    "streamed": [
@@ -4682,7 +4896,8 @@
    "calls": [
     {
      "name": "ping",
-     "arguments": {}
+     "arguments": {},
+     "arguments_json": "{}"
     }
    ],
    "streamed": [
@@ -4751,7 +4966,8 @@
    "calls": [
     {
      "name": "ping",
-     "arguments": {}
+     "arguments": {},
+     "arguments_json": "{}"
     }
    ],
    "streamed": [
@@ -4805,7 +5021,8 @@
    "calls": [
     {
      "name": "ping",
-     "arguments": {}
+     "arguments": {},
+     "arguments_json": "{}"
     }
    ],
    "streamed": [
@@ -4850,13 +5067,15 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     },
     {
      "name": "calc",
      "arguments": {
       "expr": "2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2\"}"
     }
    ],
    "streamed": [
@@ -5079,13 +5298,15 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     },
     {
      "name": "calc",
      "arguments": {
       "expr": "2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2\"}"
     }
    ],
    "streamed": [
@@ -5220,13 +5441,15 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     },
     {
      "name": "calc",
      "arguments": {
       "expr": "2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2\"}"
     }
    ],
    "streamed": [
@@ -5331,13 +5554,15 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     },
     {
      "name": "calc",
      "arguments": {
       "expr": "2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2\"}"
     }
    ],
    "streamed": [
@@ -5409,13 +5634,15 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     },
     {
      "name": "calc",
      "arguments": {
       "expr": "2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2\"}"
     }
    ],
    "streamed": [
@@ -7286,7 +7513,8 @@
      "name": "calc",
      "arguments": {
       "expr": "2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2\"}"
     }
    ],
    "streamed": [
@@ -7457,7 +7685,8 @@
      "name": "calc",
      "arguments": {
       "expr": "2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2\"}"
     }
    ],
    "streamed": [
@@ -7566,7 +7795,8 @@
      "name": "calc",
      "arguments": {
       "expr": "2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2\"}"
     }
    ],
    "streamed": [
@@ -7654,7 +7884,8 @@
      "name": "calc",
      "arguments": {
       "expr": "2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2\"}"
     }
    ],
    "streamed": [
@@ -7718,7 +7949,8 @@
      "name": "calc",
      "arguments": {
       "expr": "2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2\"}"
     }
    ],
    "streamed": [
@@ -7764,7 +7996,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -7918,7 +8151,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8018,7 +8252,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8100,7 +8335,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8161,7 +8397,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8206,7 +8443,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8359,7 +8597,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8458,7 +8697,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8539,7 +8779,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8600,7 +8841,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8645,7 +8887,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8788,7 +9031,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8882,7 +9126,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -8960,7 +9205,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -9019,7 +9265,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -9064,7 +9311,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -9257,7 +9505,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -9376,7 +9625,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -9471,7 +9721,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -9538,7 +9789,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -9725,7 +9977,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -9909,7 +10162,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -10024,7 +10278,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -10116,7 +10371,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -10181,7 +10437,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -10226,7 +10483,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -10399,7 +10657,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -10508,7 +10767,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -10596,7 +10856,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -10660,7 +10921,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -10705,7 +10967,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -10852,7 +11115,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -10948,7 +11212,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -11027,7 +11292,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -11087,7 +11353,8 @@
      "name": "calc",
      "arguments": {
       "expr": "1"
-     }
+     },
+     "arguments_json": "{\"expr\": \"1\"}"
     }
    ],
    "streamed": [
@@ -11899,7 +12166,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -12056,7 +12324,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -12156,7 +12425,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -12237,7 +12507,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -12296,7 +12567,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -12338,7 +12610,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -12496,7 +12769,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -12596,7 +12870,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -12677,7 +12952,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -12736,7 +13012,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -12778,7 +13055,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -12936,7 +13214,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13036,7 +13315,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13117,7 +13397,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13176,7 +13457,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13218,7 +13500,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13375,7 +13658,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13475,7 +13759,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13556,7 +13841,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13615,7 +13901,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13657,7 +13944,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13814,7 +14102,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13914,7 +14203,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -13995,7 +14285,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14054,7 +14345,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14096,7 +14388,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14254,7 +14547,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14354,7 +14648,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14435,7 +14730,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14494,7 +14790,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14536,7 +14833,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14694,7 +14992,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14794,7 +15093,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14875,7 +15175,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14934,7 +15235,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -14976,7 +15278,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -15133,7 +15436,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -15233,7 +15537,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -15314,7 +15619,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -15373,7 +15679,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -15415,7 +15722,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -15572,7 +15880,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -15672,7 +15981,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -15753,7 +16063,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -15812,7 +16123,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -15854,7 +16166,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16012,7 +16325,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16112,7 +16426,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16193,7 +16508,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16252,7 +16568,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16294,7 +16611,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16452,7 +16770,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16552,7 +16871,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16633,7 +16953,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16692,7 +17013,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16734,7 +17056,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16891,7 +17214,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -16991,7 +17315,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -17072,7 +17397,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -17131,7 +17457,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -17173,7 +17500,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -17330,7 +17658,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -17430,7 +17759,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -17511,7 +17841,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -17570,7 +17901,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -17612,7 +17944,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -17770,7 +18103,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -17870,7 +18204,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -17951,7 +18286,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18010,7 +18346,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18052,7 +18389,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18210,7 +18548,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18310,7 +18649,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18391,7 +18731,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18450,7 +18791,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18492,7 +18834,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18649,7 +18992,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18749,7 +19093,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18830,7 +19175,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18889,7 +19235,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -18931,7 +19278,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -19088,7 +19436,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -19188,7 +19537,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -19269,7 +19619,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -19328,7 +19679,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -19370,7 +19722,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -19528,7 +19881,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -19628,7 +19982,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -19709,7 +20064,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -19768,7 +20124,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -19810,7 +20167,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -19968,7 +20326,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -20068,7 +20427,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -20149,7 +20509,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -20208,7 +20569,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -20250,7 +20612,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -20407,7 +20770,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -20507,7 +20871,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -20588,7 +20953,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -20647,7 +21013,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -20689,7 +21056,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -20846,7 +21214,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -20946,7 +21315,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21027,7 +21397,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21086,7 +21457,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21128,7 +21500,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21286,7 +21659,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21386,7 +21760,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21467,7 +21842,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21526,7 +21902,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21568,7 +21945,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21726,7 +22104,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21826,7 +22205,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21907,7 +22287,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -21966,7 +22347,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -22008,7 +22390,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -22165,7 +22548,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -22265,7 +22649,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -22346,7 +22731,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -22405,7 +22791,8 @@
      "name": "ws",
      "arguments": {
       "count": 1
-     }
+     },
+     "arguments_json": "{\"count\": 1}"
     }
    ],
    "streamed": [
@@ -22447,7 +22834,8 @@
      "name": "ws",
      "arguments": {
       "count": null
-     }
+     },
+     "arguments_json": "{\"count\": null}"
     }
    ],
    "streamed": [
@@ -22609,7 +22997,8 @@
      "name": "ws",
      "arguments": {
       "count": null
-     }
+     },
+     "arguments_json": "{\"count\": null}"
     }
    ],
    "streamed": [
@@ -22711,7 +23100,8 @@
      "name": "ws",
      "arguments": {
       "count": null
-     }
+     },
+     "arguments_json": "{\"count\": null}"
     }
    ],
    "streamed": [
@@ -22793,7 +23183,8 @@
      "name": "ws",
      "arguments": {
       "count": null
-     }
+     },
+     "arguments_json": "{\"count\": null}"
     }
    ],
    "streamed": [
@@ -22853,7 +23244,8 @@
      "name": "ws",
      "arguments": {
       "count": null
-     }
+     },
+     "arguments_json": "{\"count\": null}"
     }
    ],
    "streamed": [
@@ -22895,7 +23287,8 @@
      "name": "ws",
      "arguments": {
       "count": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"count\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -23057,7 +23450,8 @@
      "name": "ws",
      "arguments": {
       "count": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"count\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -23159,7 +23553,8 @@
      "name": "ws",
      "arguments": {
       "count": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"count\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -23241,7 +23636,8 @@
      "name": "ws",
      "arguments": {
       "count": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"count\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -23301,7 +23697,8 @@
      "name": "ws",
      "arguments": {
       "count": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"count\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -23342,8 +23739,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "NaN"
-     }
+      "count": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"count\": NaN}"
     }
    ],
    "streamed": [
@@ -23501,8 +23901,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "NaN"
-     }
+      "count": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"count\": NaN}"
     }
    ],
    "streamed": [
@@ -23602,8 +24005,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "NaN"
-     }
+      "count": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"count\": NaN}"
     }
    ],
    "streamed": [
@@ -23683,8 +24089,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "NaN"
-     }
+      "count": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"count\": NaN}"
     }
    ],
    "streamed": [
@@ -23742,8 +24151,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "NaN"
-     }
+      "count": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"count\": NaN}"
     }
    ],
    "streamed": [
@@ -23784,8 +24196,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "Infinity"
-     }
+      "count": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": Infinity}"
     }
    ],
    "streamed": [
@@ -23948,8 +24363,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "Infinity"
-     }
+      "count": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": Infinity}"
     }
    ],
    "streamed": [
@@ -24051,8 +24469,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "Infinity"
-     }
+      "count": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": Infinity}"
     }
    ],
    "streamed": [
@@ -24134,8 +24555,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "Infinity"
-     }
+      "count": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": Infinity}"
     }
    ],
    "streamed": [
@@ -24194,8 +24618,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "Infinity"
-     }
+      "count": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": Infinity}"
     }
    ],
    "streamed": [
@@ -24236,8 +24663,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "-Infinity"
-     }
+      "count": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": -Infinity}"
     }
    ],
    "streamed": [
@@ -24401,8 +24831,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "-Infinity"
-     }
+      "count": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": -Infinity}"
     }
    ],
    "streamed": [
@@ -24505,8 +24938,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "-Infinity"
-     }
+      "count": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": -Infinity}"
     }
    ],
    "streamed": [
@@ -24588,8 +25024,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "-Infinity"
-     }
+      "count": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": -Infinity}"
     }
    ],
    "streamed": [
@@ -24648,8 +25087,11 @@
     {
      "name": "ws",
      "arguments": {
-      "count": "-Infinity"
-     }
+      "count": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": -Infinity}"
     }
    ],
    "streamed": [
@@ -24691,7 +25133,8 @@
      "name": "ws",
      "arguments": {
       "ratio": null
-     }
+     },
+     "arguments_json": "{\"ratio\": null}"
     }
    ],
    "streamed": [
@@ -24853,7 +25296,8 @@
      "name": "ws",
      "arguments": {
       "ratio": null
-     }
+     },
+     "arguments_json": "{\"ratio\": null}"
     }
    ],
    "streamed": [
@@ -24955,7 +25399,8 @@
      "name": "ws",
      "arguments": {
       "ratio": null
-     }
+     },
+     "arguments_json": "{\"ratio\": null}"
     }
    ],
    "streamed": [
@@ -25037,7 +25482,8 @@
      "name": "ws",
      "arguments": {
       "ratio": null
-     }
+     },
+     "arguments_json": "{\"ratio\": null}"
     }
    ],
    "streamed": [
@@ -25097,7 +25543,8 @@
      "name": "ws",
      "arguments": {
       "ratio": null
-     }
+     },
+     "arguments_json": "{\"ratio\": null}"
     }
    ],
    "streamed": [
@@ -25139,7 +25586,8 @@
      "name": "ws",
      "arguments": {
       "ratio": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"ratio\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -25301,7 +25749,8 @@
      "name": "ws",
      "arguments": {
       "ratio": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"ratio\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -25403,7 +25852,8 @@
      "name": "ws",
      "arguments": {
       "ratio": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"ratio\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -25485,7 +25935,8 @@
      "name": "ws",
      "arguments": {
       "ratio": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"ratio\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -25545,7 +25996,8 @@
      "name": "ws",
      "arguments": {
       "ratio": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"ratio\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -25586,8 +26038,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "NaN"
-     }
+      "ratio": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"ratio\": NaN}"
     }
    ],
    "streamed": [
@@ -25745,8 +26200,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "NaN"
-     }
+      "ratio": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"ratio\": NaN}"
     }
    ],
    "streamed": [
@@ -25846,8 +26304,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "NaN"
-     }
+      "ratio": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"ratio\": NaN}"
     }
    ],
    "streamed": [
@@ -25927,8 +26388,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "NaN"
-     }
+      "ratio": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"ratio\": NaN}"
     }
    ],
    "streamed": [
@@ -25986,8 +26450,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "NaN"
-     }
+      "ratio": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"ratio\": NaN}"
     }
    ],
    "streamed": [
@@ -26028,8 +26495,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "Infinity"
-     }
+      "ratio": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"ratio\": Infinity}"
     }
    ],
    "streamed": [
@@ -26192,8 +26662,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "Infinity"
-     }
+      "ratio": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"ratio\": Infinity}"
     }
    ],
    "streamed": [
@@ -26295,8 +26768,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "Infinity"
-     }
+      "ratio": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"ratio\": Infinity}"
     }
    ],
    "streamed": [
@@ -26378,8 +26854,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "Infinity"
-     }
+      "ratio": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"ratio\": Infinity}"
     }
    ],
    "streamed": [
@@ -26438,8 +26917,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "Infinity"
-     }
+      "ratio": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"ratio\": Infinity}"
     }
    ],
    "streamed": [
@@ -26480,8 +26962,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "-Infinity"
-     }
+      "ratio": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"ratio\": -Infinity}"
     }
    ],
    "streamed": [
@@ -26645,8 +27130,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "-Infinity"
-     }
+      "ratio": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"ratio\": -Infinity}"
     }
    ],
    "streamed": [
@@ -26749,8 +27237,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "-Infinity"
-     }
+      "ratio": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"ratio\": -Infinity}"
     }
    ],
    "streamed": [
@@ -26832,8 +27323,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "-Infinity"
-     }
+      "ratio": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"ratio\": -Infinity}"
     }
    ],
    "streamed": [
@@ -26892,8 +27386,11 @@
     {
      "name": "ws",
      "arguments": {
-      "ratio": "-Infinity"
-     }
+      "ratio": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"ratio\": -Infinity}"
     }
    ],
    "streamed": [
@@ -26935,7 +27432,8 @@
      "name": "ws",
      "arguments": {
       "flag": null
-     }
+     },
+     "arguments_json": "{\"flag\": null}"
     }
    ],
    "streamed": [
@@ -27096,7 +27594,8 @@
      "name": "ws",
      "arguments": {
       "flag": null
-     }
+     },
+     "arguments_json": "{\"flag\": null}"
     }
    ],
    "streamed": [
@@ -27198,7 +27697,8 @@
      "name": "ws",
      "arguments": {
       "flag": null
-     }
+     },
+     "arguments_json": "{\"flag\": null}"
     }
    ],
    "streamed": [
@@ -27280,7 +27780,8 @@
      "name": "ws",
      "arguments": {
       "flag": null
-     }
+     },
+     "arguments_json": "{\"flag\": null}"
     }
    ],
    "streamed": [
@@ -27339,7 +27840,8 @@
      "name": "ws",
      "arguments": {
       "flag": null
-     }
+     },
+     "arguments_json": "{\"flag\": null}"
     }
    ],
    "streamed": [
@@ -27381,7 +27883,8 @@
      "name": "ws",
      "arguments": {
       "flag": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"flag\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -27542,7 +28045,8 @@
      "name": "ws",
      "arguments": {
       "flag": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"flag\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -27644,7 +28148,8 @@
      "name": "ws",
      "arguments": {
       "flag": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"flag\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -27726,7 +28231,8 @@
      "name": "ws",
      "arguments": {
       "flag": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"flag\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -27785,7 +28291,8 @@
      "name": "ws",
      "arguments": {
       "flag": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"flag\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -27826,8 +28333,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "NaN"
-     }
+      "flag": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"flag\": NaN}"
     }
    ],
    "streamed": [
@@ -27984,8 +28494,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "NaN"
-     }
+      "flag": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"flag\": NaN}"
     }
    ],
    "streamed": [
@@ -28084,8 +28597,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "NaN"
-     }
+      "flag": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"flag\": NaN}"
     }
    ],
    "streamed": [
@@ -28165,8 +28681,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "NaN"
-     }
+      "flag": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"flag\": NaN}"
     }
    ],
    "streamed": [
@@ -28224,8 +28743,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "NaN"
-     }
+      "flag": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"flag\": NaN}"
     }
    ],
    "streamed": [
@@ -28266,8 +28788,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "Infinity"
-     }
+      "flag": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"flag\": Infinity}"
     }
    ],
    "streamed": [
@@ -28429,8 +28954,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "Infinity"
-     }
+      "flag": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"flag\": Infinity}"
     }
    ],
    "streamed": [
@@ -28532,8 +29060,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "Infinity"
-     }
+      "flag": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"flag\": Infinity}"
     }
    ],
    "streamed": [
@@ -28615,8 +29146,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "Infinity"
-     }
+      "flag": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"flag\": Infinity}"
     }
    ],
    "streamed": [
@@ -28675,8 +29209,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "Infinity"
-     }
+      "flag": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"flag\": Infinity}"
     }
    ],
    "streamed": [
@@ -28717,8 +29254,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "-Infinity"
-     }
+      "flag": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"flag\": -Infinity}"
     }
    ],
    "streamed": [
@@ -28881,8 +29421,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "-Infinity"
-     }
+      "flag": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"flag\": -Infinity}"
     }
    ],
    "streamed": [
@@ -28984,8 +29527,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "-Infinity"
-     }
+      "flag": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"flag\": -Infinity}"
     }
    ],
    "streamed": [
@@ -29067,8 +29613,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "-Infinity"
-     }
+      "flag": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"flag\": -Infinity}"
     }
    ],
    "streamed": [
@@ -29127,8 +29676,11 @@
     {
      "name": "ws",
      "arguments": {
-      "flag": "-Infinity"
-     }
+      "flag": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"flag\": -Infinity}"
     }
    ],
    "streamed": [
@@ -29170,7 +29722,8 @@
      "name": "ws",
      "arguments": {
       "unknown": null
-     }
+     },
+     "arguments_json": "{\"unknown\": null}"
     }
    ],
    "streamed": [
@@ -29334,7 +29887,8 @@
      "name": "ws",
      "arguments": {
       "unknown": null
-     }
+     },
+     "arguments_json": "{\"unknown\": null}"
     }
    ],
    "streamed": [
@@ -29437,7 +29991,8 @@
      "name": "ws",
      "arguments": {
       "unknown": null
-     }
+     },
+     "arguments_json": "{\"unknown\": null}"
     }
    ],
    "streamed": [
@@ -29520,7 +30075,8 @@
      "name": "ws",
      "arguments": {
       "unknown": null
-     }
+     },
+     "arguments_json": "{\"unknown\": null}"
     }
    ],
    "streamed": [
@@ -29580,7 +30136,8 @@
      "name": "ws",
      "arguments": {
       "unknown": null
-     }
+     },
+     "arguments_json": "{\"unknown\": null}"
     }
    ],
    "streamed": [
@@ -29622,7 +30179,8 @@
      "name": "ws",
      "arguments": {
       "unknown": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"unknown\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -29786,7 +30344,8 @@
      "name": "ws",
      "arguments": {
       "unknown": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"unknown\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -29889,7 +30448,8 @@
      "name": "ws",
      "arguments": {
       "unknown": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"unknown\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -29972,7 +30532,8 @@
      "name": "ws",
      "arguments": {
       "unknown": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"unknown\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -30032,7 +30593,8 @@
      "name": "ws",
      "arguments": {
       "unknown": "\u001cnull\u001c"
-     }
+     },
+     "arguments_json": "{\"unknown\": \"\\u001cnull\\u001c\"}"
     }
    ],
    "streamed": [
@@ -30073,8 +30635,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "NaN"
-     }
+      "unknown": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"unknown\": NaN}"
     }
    ],
    "streamed": [
@@ -30234,8 +30799,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "NaN"
-     }
+      "unknown": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"unknown\": NaN}"
     }
    ],
    "streamed": [
@@ -30336,8 +30904,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "NaN"
-     }
+      "unknown": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"unknown\": NaN}"
     }
    ],
    "streamed": [
@@ -30418,8 +30989,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "NaN"
-     }
+      "unknown": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"unknown\": NaN}"
     }
    ],
    "streamed": [
@@ -30477,8 +31051,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "NaN"
-     }
+      "unknown": {
+       "$py_float": "NaN"
+      }
+     },
+     "arguments_json": "{\"unknown\": NaN}"
     }
    ],
    "streamed": [
@@ -30519,8 +31096,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "Infinity"
-     }
+      "unknown": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": Infinity}"
     }
    ],
    "streamed": [
@@ -30685,8 +31265,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "Infinity"
-     }
+      "unknown": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": Infinity}"
     }
    ],
    "streamed": [
@@ -30789,8 +31372,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "Infinity"
-     }
+      "unknown": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": Infinity}"
     }
    ],
    "streamed": [
@@ -30873,8 +31459,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "Infinity"
-     }
+      "unknown": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": Infinity}"
     }
    ],
    "streamed": [
@@ -30933,8 +31522,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "Infinity"
-     }
+      "unknown": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": Infinity}"
     }
    ],
    "streamed": [
@@ -30975,8 +31567,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "-Infinity"
-     }
+      "unknown": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": -Infinity}"
     }
    ],
    "streamed": [
@@ -31142,8 +31737,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "-Infinity"
-     }
+      "unknown": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": -Infinity}"
     }
    ],
    "streamed": [
@@ -31247,8 +31845,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "-Infinity"
-     }
+      "unknown": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": -Infinity}"
     }
    ],
    "streamed": [
@@ -31331,8 +31932,11 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "-Infinity"
-     }
+      "unknown": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": -Infinity}"
     }
    ],
    "streamed": [
@@ -31391,12 +31995,6564 @@
     {
      "name": "ws",
      "arguments": {
-      "unknown": "-Infinity"
-     }
+      "unknown": {
+       "$py_float": "-Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": -Infinity}"
     }
    ],
    "streamed": [
     "{\"unknown\":-Infinity}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_list_nan",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">[NaN]</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": [
+       {
+        "$py_float": "NaN"
+       }
+      ]
+     },
+     "arguments_json": "{\"unknown\": [NaN]}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":[NaN]}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_list_nan_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">[NaN]</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": [
+       {
+        "$py_float": "NaN"
+       }
+      ]
+     },
+     "arguments_json": "{\"unknown\": [NaN]}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":[NaN]}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_list_nan_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">[NaN]</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116,
+    118,
+    120
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": [
+       {
+        "$py_float": "NaN"
+       }
+      ]
+     },
+     "arguments_json": "{\"unknown\": [NaN]}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":[NaN]}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_list_nan_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">[NaN]</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117,
+    120
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": [
+       {
+        "$py_float": "NaN"
+       }
+      ]
+     },
+     "arguments_json": "{\"unknown\": [NaN]}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":[NaN]}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_list_nan_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">[NaN]</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112,
+    119
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": [
+       {
+        "$py_float": "NaN"
+       }
+      ]
+     },
+     "arguments_json": "{\"unknown\": [NaN]}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":[NaN]}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_object_infinity",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">{\"a\": Infinity}</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "a": {
+        "$py_float": "Infinity"
+       }
+      }
+     },
+     "arguments_json": "{\"unknown\": {\"a\": Infinity}}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":{\"a\": Infinity}}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_object_infinity_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">{\"a\": Infinity}</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123,
+    124,
+    125,
+    126,
+    127,
+    128,
+    129,
+    130
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "a": {
+        "$py_float": "Infinity"
+       }
+      }
+     },
+     "arguments_json": "{\"unknown\": {\"a\": Infinity}}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":{\"a\": Infinity}}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_object_infinity_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">{\"a\": Infinity}</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116,
+    118,
+    120,
+    122,
+    124,
+    126,
+    128,
+    130
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "a": {
+        "$py_float": "Infinity"
+       }
+      }
+     },
+     "arguments_json": "{\"unknown\": {\"a\": Infinity}}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":{\"a\": Infinity}}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_object_infinity_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">{\"a\": Infinity}</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117,
+    120,
+    123,
+    126,
+    129
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "a": {
+        "$py_float": "Infinity"
+       }
+      }
+     },
+     "arguments_json": "{\"unknown\": {\"a\": Infinity}}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":{\"a\": Infinity}}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_object_infinity_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">{\"a\": Infinity}</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112,
+    119,
+    126
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "a": {
+        "$py_float": "Infinity"
+       }
+      }
+     },
+     "arguments_json": "{\"unknown\": {\"a\": Infinity}}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":{\"a\": Infinity}}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_overflow",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">1e400</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": Infinity}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":Infinity}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_overflow_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">1e400</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": Infinity}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":Infinity}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_overflow_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">1e400</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116,
+    118,
+    120
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": Infinity}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":Infinity}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_overflow_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">1e400</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117,
+    120
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": Infinity}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":Infinity}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_overflow_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">1e400</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112,
+    119
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"unknown\": Infinity}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":Infinity}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_neg_zero_int",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">-0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": 0
+     },
+     "arguments_json": "{\"unknown\": 0}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_neg_zero_int_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">-0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": 0
+     },
+     "arguments_json": "{\"unknown\": 0}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_neg_zero_int_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">-0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": 0
+     },
+     "arguments_json": "{\"unknown\": 0}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_neg_zero_int_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">-0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": 0
+     },
+     "arguments_json": "{\"unknown\": 0}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_neg_zero_int_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">-0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": 0
+     },
+     "arguments_json": "{\"unknown\": 0}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_neg_zero_float",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">-0.0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": -0.0
+     },
+     "arguments_json": "{\"unknown\": -0.0}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":-0.0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_neg_zero_float_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">-0.0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": -0.0
+     },
+     "arguments_json": "{\"unknown\": -0.0}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":-0.0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_neg_zero_float_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">-0.0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116,
+    118
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": -0.0
+     },
+     "arguments_json": "{\"unknown\": -0.0}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":-0.0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_neg_zero_float_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">-0.0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": -0.0
+     },
+     "arguments_json": "{\"unknown\": -0.0}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":-0.0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_neg_zero_float_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">-0.0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112,
+    119
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": -0.0
+     },
+     "arguments_json": "{\"unknown\": -0.0}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":-0.0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_big_int",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">99999999999999999999</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "$py_int": "99999999999999999999"
+      }
+     },
+     "arguments_json": "{\"unknown\": 99999999999999999999}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":99999999999999999999}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_big_int_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">99999999999999999999</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123,
+    124,
+    125,
+    126,
+    127,
+    128,
+    129,
+    130,
+    131,
+    132,
+    133,
+    134,
+    135
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "$py_int": "99999999999999999999"
+      }
+     },
+     "arguments_json": "{\"unknown\": 99999999999999999999}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":99999999999999999999}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_big_int_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">99999999999999999999</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116,
+    118,
+    120,
+    122,
+    124,
+    126,
+    128,
+    130,
+    132,
+    134
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "$py_int": "99999999999999999999"
+      }
+     },
+     "arguments_json": "{\"unknown\": 99999999999999999999}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":99999999999999999999}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_big_int_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">99999999999999999999</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117,
+    120,
+    123,
+    126,
+    129,
+    132,
+    135
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "$py_int": "99999999999999999999"
+      }
+     },
+     "arguments_json": "{\"unknown\": 99999999999999999999}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":99999999999999999999}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_big_int_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">99999999999999999999</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112,
+    119,
+    126,
+    133
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": {
+       "$py_int": "99999999999999999999"
+      }
+     },
+     "arguments_json": "{\"unknown\": 99999999999999999999}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":99999999999999999999}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_string_nan",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">\"NaN\"</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": "NaN"
+     },
+     "arguments_json": "{\"unknown\": \"NaN\"}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":\"NaN\"}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_string_nan_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">\"NaN\"</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": "NaN"
+     },
+     "arguments_json": "{\"unknown\": \"NaN\"}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":\"NaN\"}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_string_nan_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">\"NaN\"</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116,
+    118,
+    120
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": "NaN"
+     },
+     "arguments_json": "{\"unknown\": \"NaN\"}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":\"NaN\"}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_string_nan_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">\"NaN\"</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117,
+    120
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": "NaN"
+     },
+     "arguments_json": "{\"unknown\": \"NaN\"}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":\"NaN\"}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_untyped_unknown_string_nan_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"unknown\">\"NaN\"</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112,
+    119
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "unknown": "NaN"
+     },
+     "arguments_json": "{\"unknown\": \"NaN\"}"
+    }
+   ],
+   "streamed": [
+    "{\"unknown\":\"NaN\"}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_list_nan",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">[NaN]</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": [
+       {
+        "$py_float": "NaN"
+       }
+      ]
+     },
+     "arguments_json": "{\"count\": [NaN]}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":[NaN]}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_list_nan_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">[NaN]</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": [
+       {
+        "$py_float": "NaN"
+       }
+      ]
+     },
+     "arguments_json": "{\"count\": [NaN]}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":[NaN]}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_list_nan_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">[NaN]</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116,
+    118
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": [
+       {
+        "$py_float": "NaN"
+       }
+      ]
+     },
+     "arguments_json": "{\"count\": [NaN]}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":[NaN]}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_list_nan_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">[NaN]</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": [
+       {
+        "$py_float": "NaN"
+       }
+      ]
+     },
+     "arguments_json": "{\"count\": [NaN]}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":[NaN]}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_list_nan_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">[NaN]</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": [
+       {
+        "$py_float": "NaN"
+       }
+      ]
+     },
+     "arguments_json": "{\"count\": [NaN]}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":[NaN]}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_object_infinity",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">{\"a\": Infinity}</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "a": {
+        "$py_float": "Infinity"
+       }
+      }
+     },
+     "arguments_json": "{\"count\": {\"a\": Infinity}}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":{\"a\": Infinity}}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_object_infinity_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">{\"a\": Infinity}</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123,
+    124,
+    125,
+    126,
+    127,
+    128
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "a": {
+        "$py_float": "Infinity"
+       }
+      }
+     },
+     "arguments_json": "{\"count\": {\"a\": Infinity}}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":{\"a\": Infinity}}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_object_infinity_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">{\"a\": Infinity}</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116,
+    118,
+    120,
+    122,
+    124,
+    126,
+    128
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "a": {
+        "$py_float": "Infinity"
+       }
+      }
+     },
+     "arguments_json": "{\"count\": {\"a\": Infinity}}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":{\"a\": Infinity}}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_object_infinity_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">{\"a\": Infinity}</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117,
+    120,
+    123,
+    126
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "a": {
+        "$py_float": "Infinity"
+       }
+      }
+     },
+     "arguments_json": "{\"count\": {\"a\": Infinity}}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":{\"a\": Infinity}}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_object_infinity_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">{\"a\": Infinity}</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112,
+    119,
+    126
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "a": {
+        "$py_float": "Infinity"
+       }
+      }
+     },
+     "arguments_json": "{\"count\": {\"a\": Infinity}}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":{\"a\": Infinity}}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_overflow",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">1e400</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": Infinity}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":Infinity}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_overflow_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">1e400</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": Infinity}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":Infinity}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_overflow_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">1e400</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116,
+    118
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": Infinity}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":Infinity}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_overflow_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">1e400</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": Infinity}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":Infinity}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_overflow_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">1e400</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "$py_float": "Infinity"
+      }
+     },
+     "arguments_json": "{\"count\": Infinity}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":Infinity}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_neg_zero_int",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">-0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": 0
+     },
+     "arguments_json": "{\"count\": 0}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_neg_zero_int_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">-0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": 0
+     },
+     "arguments_json": "{\"count\": 0}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_neg_zero_int_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">-0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": 0
+     },
+     "arguments_json": "{\"count\": 0}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_neg_zero_int_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">-0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": 0
+     },
+     "arguments_json": "{\"count\": 0}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_neg_zero_int_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">-0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": 0
+     },
+     "arguments_json": "{\"count\": 0}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_neg_zero_float",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">-0.0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": -0.0
+     },
+     "arguments_json": "{\"count\": -0.0}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":-0.0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_neg_zero_float_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">-0.0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": -0.0
+     },
+     "arguments_json": "{\"count\": -0.0}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":-0.0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_neg_zero_float_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">-0.0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": -0.0
+     },
+     "arguments_json": "{\"count\": -0.0}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":-0.0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_neg_zero_float_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">-0.0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": -0.0
+     },
+     "arguments_json": "{\"count\": -0.0}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":-0.0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_neg_zero_float_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">-0.0</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": -0.0
+     },
+     "arguments_json": "{\"count\": -0.0}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":-0.0}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_big_int",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">99999999999999999999</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "$py_int": "99999999999999999999"
+      }
+     },
+     "arguments_json": "{\"count\": 99999999999999999999}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":99999999999999999999}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_big_int_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">99999999999999999999</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123,
+    124,
+    125,
+    126,
+    127,
+    128,
+    129,
+    130,
+    131,
+    132,
+    133
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "$py_int": "99999999999999999999"
+      }
+     },
+     "arguments_json": "{\"count\": 99999999999999999999}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":99999999999999999999}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_big_int_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">99999999999999999999</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116,
+    118,
+    120,
+    122,
+    124,
+    126,
+    128,
+    130,
+    132
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "$py_int": "99999999999999999999"
+      }
+     },
+     "arguments_json": "{\"count\": 99999999999999999999}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":99999999999999999999}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_big_int_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">99999999999999999999</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117,
+    120,
+    123,
+    126,
+    129,
+    132
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "$py_int": "99999999999999999999"
+      }
+     },
+     "arguments_json": "{\"count\": 99999999999999999999}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":99999999999999999999}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_big_int_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">99999999999999999999</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112,
+    119,
+    126,
+    133
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": {
+       "$py_int": "99999999999999999999"
+      }
+     },
+     "arguments_json": "{\"count\": 99999999999999999999}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":99999999999999999999}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_string_nan",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">\"NaN\"</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": "NaN"
+     },
+     "arguments_json": "{\"count\": \"NaN\"}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":\"NaN\"}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_string_nan_step1",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">\"NaN\"</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": "NaN"
+     },
+     "arguments_json": "{\"count\": \"NaN\"}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":\"NaN\"}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_string_nan_step2",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">\"NaN\"</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    62,
+    64,
+    66,
+    68,
+    70,
+    72,
+    74,
+    76,
+    78,
+    80,
+    82,
+    84,
+    86,
+    88,
+    90,
+    92,
+    94,
+    96,
+    98,
+    100,
+    102,
+    104,
+    106,
+    108,
+    110,
+    112,
+    114,
+    116,
+    118
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": "NaN"
+     },
+     "arguments_json": "{\"count\": \"NaN\"}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":\"NaN\"}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_string_nan_step3",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">\"NaN\"</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72,
+    75,
+    78,
+    81,
+    84,
+    87,
+    90,
+    93,
+    96,
+    99,
+    102,
+    105,
+    108,
+    111,
+    114,
+    117
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": "NaN"
+     },
+     "arguments_json": "{\"count\": \"NaN\"}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":\"NaN\"}"
+   ]
+  },
+  {
+   "name": "decode_pyjson_integer_count_string_nan_step7",
+   "text": "</ernie:think><ernie:tool_call>\n<invoke name=\"ws\"><parameter name=\"count\">\"NaN\"</parameter></invoke>\n</ernie:tool_call>",
+   "thinking": true,
+   "cuts": [
+    7,
+    14,
+    21,
+    28,
+    35,
+    42,
+    49,
+    56,
+    63,
+    70,
+    77,
+    84,
+    91,
+    98,
+    105,
+    112
+   ],
+   "tools": [
+    {
+     "name": "ws",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "ratio": {
+        "type": "number"
+       },
+       "flag": {
+        "type": "boolean"
+       },
+       "label": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "stream_tools": true,
+   "reasoning": "",
+   "content": "",
+   "calls": [
+    {
+     "name": "ws",
+     "arguments": {
+      "count": "NaN"
+     },
+     "arguments_json": "{\"count\": \"NaN\"}"
+    }
+   ],
+   "streamed": [
+    "{\"count\":\"NaN\"}"
    ]
   },
   {
@@ -31434,7 +38590,8 @@
      "name": "ws",
      "arguments": {
       "label": "x y\u0000z"
-     }
+     },
+     "arguments_json": "{\"label\": \"x y\\u0000z\"}"
     }
    ],
    "streamed": [
@@ -31595,7 +38752,8 @@
      "name": "ws",
      "arguments": {
       "label": "x y\u0000z"
-     }
+     },
+     "arguments_json": "{\"label\": \"x y\\u0000z\"}"
     }
    ],
    "streamed": [
@@ -31697,7 +38855,8 @@
      "name": "ws",
      "arguments": {
       "label": "x y\u0000z"
-     }
+     },
+     "arguments_json": "{\"label\": \"x y\\u0000z\"}"
     }
    ],
    "streamed": [
@@ -31779,7 +38938,8 @@
      "name": "ws",
      "arguments": {
       "label": "x y\u0000z"
-     }
+     },
+     "arguments_json": "{\"label\": \"x y\\u0000z\"}"
     }
    ],
    "streamed": [
@@ -31838,7 +38998,8 @@
      "name": "ws",
      "arguments": {
       "label": "x y\u0000z"
-     }
+     },
+     "arguments_json": "{\"label\": \"x y\\u0000z\"}"
     }
    ],
    "streamed": [
@@ -31880,7 +39041,8 @@
      "name": "ws",
      "arguments": {
       "unknown": "x y\u0000z"
-     }
+     },
+     "arguments_json": "{\"unknown\": \"x y\\u0000z\"}"
     }
    ],
    "streamed": [
@@ -32043,7 +39205,8 @@
      "name": "ws",
      "arguments": {
       "unknown": "x y\u0000z"
-     }
+     },
+     "arguments_json": "{\"unknown\": \"x y\\u0000z\"}"
     }
    ],
    "streamed": [
@@ -32146,7 +39309,8 @@
      "name": "ws",
      "arguments": {
       "unknown": "x y\u0000z"
-     }
+     },
+     "arguments_json": "{\"unknown\": \"x y\\u0000z\"}"
     }
    ],
    "streamed": [
@@ -32229,7 +39393,8 @@
      "name": "ws",
      "arguments": {
       "unknown": "x y\u0000z"
-     }
+     },
+     "arguments_json": "{\"unknown\": \"x y\\u0000z\"}"
     }
    ],
    "streamed": [
@@ -32289,7 +39454,8 @@
      "name": "ws",
      "arguments": {
       "unknown": "x y\u0000z"
-     }
+     },
+     "arguments_json": "{\"unknown\": \"x y\\u0000z\"}"
     }
    ],
    "streamed": [
@@ -32340,13 +39506,15 @@
        "a",
        "b"
       ]
-     }
+     },
+     "arguments_json": "{\"expr\": \"123\", \"precision\": 4, \"verbose\": true, \"tags\": [\"a\", \"b\"]}"
     },
     {
      "name": "calc",
      "arguments": {
       "expr": "2+2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2+2\"}"
     }
    ],
    "streamed": [
@@ -32740,13 +39908,15 @@
        "a",
        "b"
       ]
-     }
+     },
+     "arguments_json": "{\"expr\": \"123\", \"precision\": 4, \"verbose\": true, \"tags\": [\"a\", \"b\"]}"
     },
     {
      "name": "calc",
      "arguments": {
       "expr": "2+2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2+2\"}"
     }
    ],
    "streamed": [
@@ -32824,13 +39994,15 @@
        "a",
        "b"
       ]
-     }
+     },
+     "arguments_json": "{\"expr\": \"123\", \"precision\": 4, \"verbose\": true, \"tags\": [\"a\", \"b\"]}"
     },
     {
      "name": "calc",
      "arguments": {
       "expr": "2+2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2+2\"}"
     }
    ],
    "streamed": [
@@ -32882,13 +40054,15 @@
        "a",
        "b"
       ]
-     }
+     },
+     "arguments_json": "{\"expr\": \"123\", \"precision\": 4, \"verbose\": true, \"tags\": [\"a\", \"b\"]}"
     },
     {
      "name": "calc",
      "arguments": {
       "expr": "2+2"
-     }
+     },
+     "arguments_json": "{\"expr\": \"2+2\"}"
     }
    ],
    "streamed": []

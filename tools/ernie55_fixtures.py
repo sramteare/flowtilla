@@ -16,6 +16,9 @@ Writes crates/flowtilla-families/tests/data/ernie55/goldens.json:
     {"header": {generated_by, command, basalt_commit, dialect},
      "renders": [{"name", "ok", "text" | "error", "message"}],
      "parsers": [{"name", "reasoning", "content", "calls", "streamed"}]}
+     Each call records its `arguments` with non-finite floats and ints
+     outside i64 tagged (`$py_float` / `$py_int`) and its `arguments_json`,
+     Python's exact `json.dumps` text.
 
 The render cases are conversations and kwargs through
 `serve/models/ernie55.py::Ernie55Template.render`; the error cases record Python's exception
@@ -391,6 +394,59 @@ RENDER_CASES = [
     # turns; the content's own leading/trailing newlines and CRLFs stay.
     ("body_content_newlines", [{"role": "user", "content": "\n\nq\n\n"}], {}),
     ("body_content_crlf", [{"role": "user", "content": "\r\nq\r\n"}], {}),
+    # Python `json.loads` number semantics in string tool-call arguments:
+    # non-finite constants, overflowing floats, `-0` (the int 0), big ints
+    # and `1e20` (a float) render as Python's `json.dumps` spells them; a
+    # string `"NaN"` stays quoted. The lone surrogate renders as the
+    # surrogate itself in Python; the golden stores its escape spelling.
+    ("render_args_nan", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": '{"x": NaN}'}},
+        ]},
+    ], {}),
+    ("render_args_infinity_pair", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": '{"x": [Infinity, -Infinity]}'}},
+        ]},
+    ], {}),
+    ("render_args_overflow", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": '{"x": 1e400}'}},
+        ]},
+    ], {}),
+    ("render_args_neg_zero_int", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": '{"x": -0}'}},
+        ]},
+    ], {}),
+    ("render_args_big_int", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": '{"x": 99999999999999999999}'}},
+        ]},
+    ], {}),
+    ("render_args_float_1e20", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": '{"x": 1e20}'}},
+        ]},
+    ], {}),
+    ("render_args_string_nan", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": '{"x": "NaN"}'}},
+        ]},
+    ], {}),
+    ("render_args_lone_surrogate", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "f", "arguments": '{"x": "\\ud800"}'}},
+        ]},
+    ], {}),
 ]
 
 
@@ -426,12 +482,23 @@ def _stored_messages(messages):
     return stored
 
 
+def _escape_lone_surrogates(text):
+    """Lone surrogates as their `\\uXXXX` spelling.
+
+    `json.dumps(..., ensure_ascii=False)` leaves a lone surrogate as a raw
+    code point, which cannot be written as UTF-8 (and `serde_json` refuses
+    the escape), so the golden stores the escape spelling; the goldens
+    test's `RENDER_DEVIATIONS` handles that case.
+    """
+    return "".join(f"\\u{ord(c):04x}" if 0xD800 <= ord(c) <= 0xDFFF else c for c in text)
+
+
 def render_case(name, messages, kwargs):
     case = {"name": name, "messages": _stored_messages(messages), "kwargs": kwargs}
     try:
         out = T.render(messages, **kwargs)
         case["ok"] = True
-        case["text"] = out
+        case["text"] = _escape_lone_surrogates(out)
     except Exception as e:  # noqa: BLE001
         case["ok"] = False
         case["error"] = type(e).__name__
@@ -439,21 +506,26 @@ def render_case(name, messages, kwargs):
     return case
 
 
-def _stored_value(value):
+def _tagged_value(value):
     """A decoded argument as the goldens file can hold it.
 
-    Python's `json.loads` accepts NaN and Infinity, but serde_json has no
-    non-finite Number (`Number::from_f64` returns None), and the models
-    `decode_param` fallback carries the raw spelling as a string. The
-    goldens therefore record a non-finite float in that same spelling; the
-    streamed `tool_args` (checked separately) carry Python's bare token.
+    A non-finite float becomes `{"$py_float": "NaN" | "Infinity" |
+    "-Infinity"}` and an int outside i64 becomes `{"$py_int": "<digits>"}`,
+    so a str `"NaN"` and a float NaN differ in the file. The call's
+    `arguments_json` (Python's exact `json.dumps` text) is recorded
+    alongside; the Rust final `serde_json::Value` cannot hold a tagged
+    value, which the goldens test names as a deviation.
     """
+    if isinstance(value, bool):
+        return value
     if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
-        return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+        return {"$py_float": "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")}
+    if isinstance(value, int) and not -(1 << 63) <= value < (1 << 63):
+        return {"$py_int": str(value)}
     if isinstance(value, dict):
-        return {k: _stored_value(v) for k, v in value.items()}
+        return {k: _tagged_value(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_stored_value(v) for v in value]
+        return [_tagged_value(v) for v in value]
     return value
 
 
@@ -470,7 +542,15 @@ def parse_case(name, text, thinking=True, cuts=None, tools=None, stream_tools=Tr
     events += p.finish()
     reasoning = "".join(e.text for e in events if e.kind == "reasoning")
     content = "".join(e.text for e in events if e.kind == "content")
-    calls = [{"name": e.call.name, "arguments": _stored_value(e.call.arguments)} for e in events if e.kind == "tool_call"]
+    calls = [
+        {
+            "name": e.call.name,
+            "arguments": _tagged_value(e.call.arguments),
+            "arguments_json": json.dumps(e.call.arguments, ensure_ascii=False),
+        }
+        for e in events
+        if e.kind == "tool_call"
+    ]
     streamed, order = {}, []
     for e in events:
         if e.kind == "tool_start":
@@ -620,6 +700,20 @@ for _key, _kind in [("count", "integer"), ("ratio", "number"), ("flag", "boolean
     ]:
         W_CASES.append((
             f"decode_{_kind}_{_key}_{_vlabel}", True,
+            f'{THINK_END}{CALL}\n<invoke name="ws"><parameter name="{_key}">{_value}</parameter></invoke>\n{CALL_END}',
+            WS_TOOLS))
+# Python `json.loads` number semantics in decoded parameters: non-finite
+# constants nested in a value, an overflowing number, `-0` (the int 0)
+# and `-0.0` (a float), a big int, and `"NaN"` as JSON text (a string, not
+# a float) - for an untyped key and an integer-typed key.
+for _key, _kind in [("unknown", "untyped"), ("count", "integer")]:
+    for _vlabel, _value in [
+        ("list_nan", "[NaN]"), ("object_infinity", '{"a": Infinity}'),
+        ("overflow", "1e400"), ("neg_zero_int", "-0"), ("neg_zero_float", "-0.0"),
+        ("big_int", "99999999999999999999"), ("string_nan", '"NaN"'),
+    ]:
+        W_CASES.append((
+            f"decode_pyjson_{_kind}_{_key}_{_vlabel}", True,
             f'{THINK_END}{CALL}\n<invoke name="ws"><parameter name="{_key}">{_value}</parameter></invoke>\n{CALL_END}',
             WS_TOOLS))
 _ws_special = "x" + chr(0x2028) + "y" + chr(0x00) + "z"
