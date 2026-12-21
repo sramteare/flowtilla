@@ -341,12 +341,15 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/tokenize", post(util::tokenize))
         .route("/detokenize", post(util::detokenize))
         .route("/apply-template", post(util::apply_template))
-        // TM5b: the monitor page and the files it loads. `web::router()`
-        // carries no state; `with_state(())` types it as the app's
-        // `Router<Shared>` so the merge lands before the edge layer, which
-        // then fronts these routes, as Python's `parse_request` fronts the
-        // page and the file branches (`serve/handler.py` 464-503).
-        .merge(web::router().with_state(()));
+        // TM5b: the monitor page and the files it loads. `web::router_with`
+        // carries no app state (its CSP value is the router's own state);
+        // `with_state(())` types it as the app's `Router<Shared>` so the merge
+        // lands before the edge layer, which then fronts these routes, as
+        // Python's `parse_request` fronts the page and the file branches
+        // (`serve/handler.py::Handler._html`). The HTML pages' CSP comes from the
+        // configured trusted origins, as `serve/security.py::frame_ancestors`
+        // takes `shared.trusted_origins`.
+        .merge(web::router_with(&shared.cfg.trusted_origins).with_state(()));
     let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone(), live_drain);
     let mut app = app.merge(ui_state::router(ui_state_routes).with_state(()));
     // TM10b-2b-1: merged before the fallback and under the edge layer, as the
