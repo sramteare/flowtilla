@@ -8,7 +8,7 @@
   const t = (k, p) => BTI18N.t(k, p);
 
   const blocks = Object.create(null);
-  let lastM = null, timer = null, inflight = false, signals = [];
+  let lastM = null, timer = null, inflight = false, signals = [], seenIds = "";
 
   function modelsNow() {
     const M = lastM || {};
@@ -51,14 +51,23 @@
       }
       const requests = ids.map(id =>
         request(`metrics?model=${encodeURIComponent(id)}`, headers).then(body => {
-          if (!body) return;
-          if (body.engine && typeof body.engine === "object" && !Array.isArray(body.engine)) {
+          if (body && body.engine && typeof body.engine === "object" && !Array.isArray(body.engine)) {
             blocks[id] = body.engine;
+          } else {
+            delete blocks[id];
           }
+        }).catch(() => {
+          delete blocks[id];
         })
       );
       requests.push(request("v1/rollback_signals", headers).then(body => {
-        if (body && Array.isArray(body.rollback_signals)) signals = body.rollback_signals;
+        if (body && Array.isArray(body.rollback_signals)) {
+          signals = body.rollback_signals;
+        } else {
+          signals = [];
+        }
+      }).catch(() => {
+        signals = [];
       }));
       pending = Promise.allSettled(requests);
     } catch (_) {
@@ -90,6 +99,16 @@
 
   function state(M) {
     lastM = M;
+    const models = M && Array.isArray(M.models) ? M.models : [];
+    const ids = models
+      .filter(m => m && m.id != null)
+      .map(m => String(m.id))
+      .sort()
+      .join(",");
+    if (ids !== seenIds) {
+      seenIds = ids;
+      fetchAll();
+    }
     draw();
   }
 
