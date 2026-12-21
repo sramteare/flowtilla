@@ -630,6 +630,57 @@ rust = [
   "crates/flowtilla-server/src/telemetry/assemble.rs",
 ]
 
+[goldens.mistral5_dialect_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-families/tests/data/mistral5/dialect_corpus.json"]
+args = []
+family = "render"
+python = [
+  "serve/models/mistral5.py::Mistral5",
+  "serve/models/mistral5.py::Mistral5.effort_level",
+  "serve/models/mistral5.py::Mistral5.format_kwargs",
+  "serve/models/mistral5.py::Mistral5.forced_opening",
+  "serve/models/mistral5.py::Mistral5.literal_tags",
+  "serve/models/mistral5.py::Mistral5.template",
+  "serve/frontend.py::literal_tags",
+]
+rust = [
+  "crates/flowtilla-families/src/mistral5/mod.rs",
+  "crates/flowtilla-families/src/mistral5/dialect.rs",
+  "crates/flowtilla-families/src/mistral5/engines/basalt.rs",
+]
+
+[goldens.mistral5_parser_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-families/tests/data/mistral5/parser_corpus.json"]
+args = []
+family = "models"
+python = [
+  "serve/models/mistral5.py::Mistral5Parser",
+  "serve/models/mistral5.py::Mistral5Parser.feed",
+  "serve/models/mistral5.py::Mistral5Parser.finish",
+  "serve/tool_calls.py::hold_back",
+]
+rust = [
+  "crates/flowtilla-families/src/mistral5/parser.rs",
+  "crates/flowtilla-models/src/parse.rs",
+]
+
+[goldens.mistral5_render_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-families/tests/data/mistral5/render_corpus.json"]
+args = []
+family = "render"
+python = [
+  "serve/models/mistral5.py::Mistral5Template",
+  "serve/models/mistral5.py::Mistral5Template.render_spans",
+  "serve/models/mistral5.py::_text",
+  "serve/models/mistral5.py::_join",
+  "serve/models/mistral5.py::_tool",
+  "serve/models/mistral5.py::_arguments",
+]
+rust = ["crates/flowtilla-families/src/mistral5/render.rs"]
+
 [goldens.mistral5_split_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-models/tests/data/mistral5/split_corpus.json"]
@@ -637,6 +688,24 @@ args = []
 family = "models"
 python = ["serve/server.py::tokenizer_of"]
 rust = ["crates/flowtilla-models/src/bpe.rs"]
+
+[goldens.mistral5_tokenizer_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/mistral5/tokenizer_corpus.json",
+]
+args = ["--pack"]
+family = "models"
+python = [
+  "serve/server.py::tokenizer_of",
+  "serve/prompt.py::PromptText",
+  "serve/prompt.py::PromptText.ids",
+  "serve/models/mistral5.py::Mistral5Template.render_spans",
+]
+rust = [
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-families/src/mistral5/render.rs",
+]
 
 [goldens.museglimmer_fixtures]
 ref = "v0.10.0"

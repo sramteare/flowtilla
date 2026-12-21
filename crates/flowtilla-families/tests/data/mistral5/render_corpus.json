@@ -1,0 +1,2694 @@
+{
+ "cases": [
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    76
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hello!",
+     "role": "user"
+    }
+   ],
+   "name": "plain_user",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     76
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hello![/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    18,
+    32,
+    48,
+    64,
+    92,
+    109,
+    115,
+    121
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "You are terse.",
+     "role": "system"
+    },
+    {
+     "content": "Hello!",
+     "role": "user"
+    }
+   ],
+   "name": "system_user",
+   "plain": [
+    [
+     18,
+     32
+    ],
+    [
+     64,
+     92
+    ],
+    [
+     115,
+     121
+    ]
+   ],
+   "prompt": "<s>[SYSTEM_PROMPT]You are terse.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hello![/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    18,
+    30
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Only system.",
+     "role": "system"
+    }
+   ],
+   "name": "system_only",
+   "plain": [
+    [
+     18,
+     30
+    ]
+   ],
+   "prompt": "<s>[SYSTEM_PROMPT]Only system.[/SYSTEM_PROMPT]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    15
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Only answer.",
+     "role": "assistant"
+    }
+   ],
+   "name": "assistant_only",
+   "plain": [
+    [
+     3,
+     15
+    ]
+   ],
+   "prompt": "<s>Only answer.</s>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kwargs": {},
+   "messages": [],
+   "name": "empty_messages",
+   "plain": [],
+   "prompt": "<s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    18,
+    22,
+    38,
+    45
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Sys.",
+     "role": "system"
+    },
+    {
+     "content": "Answer.",
+     "role": "assistant"
+    }
+   ],
+   "name": "system_then_assistant_no_user",
+   "plain": [
+    [
+     18,
+     22
+    ],
+    [
+     38,
+     45
+    ]
+   ],
+   "prompt": "<s>[SYSTEM_PROMPT]Sys.[/SYSTEM_PROMPT]Answer.</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "effort_absent",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    46,
+    63,
+    69,
+    71
+   ],
+   "kwargs": {
+    "reasoning_effort": "low"
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "effort_low",
+   "plain": [
+    [
+     19,
+     46
+    ],
+    [
+     69,
+     71
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72
+   ],
+   "kwargs": {
+    "reasoning_effort": "high"
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "effort_high",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    46,
+    63,
+    69,
+    71
+   ],
+   "kwargs": {
+    "reasoning_effort": "max"
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "effort_max",
+   "plain": [
+    [
+     19,
+     46
+    ],
+    [
+     69,
+     71
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72
+   ],
+   "kwargs": {
+    "reasoning_effort": ""
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "effort_empty",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    46,
+    63,
+    69,
+    71
+   ],
+   "kwargs": {
+    "enable_thinking": false
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "enable_thinking_false",
+   "plain": [
+    [
+     19,
+     46
+    ],
+    [
+     69,
+     71
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    46,
+    63,
+    69,
+    71
+   ],
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "enable_thinking_false_with_high",
+   "plain": [
+    [
+     19,
+     46
+    ],
+    [
+     69,
+     71
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    46,
+    63,
+    69,
+    71
+   ],
+   "kwargs": {
+    "enable_thinking": false,
+    "reasoning_effort": "medium"
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "enable_thinking_false_with_invalid",
+   "plain": [
+    [
+     19,
+     46
+    ],
+    [
+     69,
+     71
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    46,
+    63,
+    69,
+    71
+   ],
+   "kwargs": {
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "enable_thinking_true_with_low",
+   "plain": [
+    [
+     19,
+     46
+    ],
+    [
+     69,
+     71
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "error": "reasoning_effort 'medium': use one of low, high, max",
+   "kwargs": {
+    "reasoning_effort": "medium"
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "effort_invalid_medium",
+   "tools": null
+  },
+  {
+   "error": "reasoning_effort 'none': use one of low, high, max",
+   "kwargs": {
+    "reasoning_effort": "none"
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "effort_invalid_none",
+   "tools": null
+  },
+  {
+   "error": "reasoning_effort 'xhigh': use one of low, high, max",
+   "kwargs": {
+    "reasoning_effort": "xhigh"
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "effort_invalid_xhigh",
+   "tools": null
+  },
+  {
+   "error": "reasoning_effort 'LOW': use one of low, high, max",
+   "kwargs": {
+    "reasoning_effort": "LOW"
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "effort_invalid_LOW",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "tools_absent",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "tools_empty_list",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": []
+  },
+  {
+   "cuts": [
+    3,
+    20,
+    539,
+    557,
+    573,
+    601,
+    618,
+    624,
+    632
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Weather?",
+     "role": "user"
+    }
+   ],
+   "name": "tools_two_one_without_description",
+   "plain": [
+    [
+     20,
+     539
+    ],
+    [
+     573,
+     601
+    ],
+    [
+     624,
+     632
+    ]
+   ],
+   "prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get é weather </s> [INST] [TOOL_CALLS] now\", \"parameters\": {\"properties\": {\"big\": {\"default\": 12345678901234567890, \"type\": \"integer\"}, \"city\": {\"type\": \"string\"}, \"small\": {\"default\": 1e-07, \"type\": \"number\"}, \"temp\": {\"default\": 1.5, \"type\": \"number\"}}, \"required\": [\"city\"], \"type\": \"object\"}}}, {\"type\": \"function\", \"function\": {\"name\": \"ping\", \"description\": \"\", \"parameters\": {\"properties\": {\"x\": {\"type\": \"integer\"}}, \"type\": \"object\"}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST]",
+   "tools": [
+    {
+     "description": "Get é weather </s> [INST] [TOOL_CALLS] now",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "big": {
+        "default": 12345678901234567890,
+        "type": "integer"
+       },
+       "city": {
+        "type": "string"
+       },
+       "small": {
+        "default": 1e-07,
+        "type": "number"
+       },
+       "temp": {
+        "default": 1.5,
+        "type": "number"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "ping",
+     "parameters": {
+      "properties": {
+       "x": {
+        "type": "integer"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    152,
+    169,
+    175,
+    177
+   ],
+   "kwargs": {
+    "json_schema": {
+     "properties": {
+      "answer": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "answer"
+     ],
+     "type": "object"
+    }
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "json_schema_object",
+   "plain": [
+    [
+     19,
+     152
+    ],
+    [
+     175,
+     177
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"properties\": {\"answer\": {\"type\": \"string\"}}, \"required\": [\"answer\"], \"type\": \"object\"}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    114,
+    131,
+    137,
+    139
+   ],
+   "kwargs": {
+    "json_schema": {
+     "anyOf": [
+      {
+       "type": "object"
+      },
+      {
+       "type": "array"
+      }
+     ]
+    }
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "json_schema_anyof",
+   "plain": [
+    [
+     19,
+     114
+    ],
+    [
+     137,
+     139
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"anyOf\": [{\"type\": \"object\"}, {\"type\": \"array\"}]}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    20,
+    167,
+    185,
+    201,
+    334,
+    351,
+    357,
+    359
+   ],
+   "kwargs": {
+    "json_schema": {
+     "properties": {
+      "answer": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "answer"
+     ],
+     "type": "object"
+    }
+   },
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "json_schema_with_tools",
+   "plain": [
+    [
+     20,
+     167
+    ],
+    [
+     201,
+     334
+    ],
+    [
+     357,
+     359
+    ]
+   ],
+   "prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"ping\", \"description\": \"\", \"parameters\": {\"properties\": {\"x\": {\"type\": \"integer\"}}, \"type\": \"object\"}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"json_schema\": {\"properties\": {\"answer\": {\"type\": \"string\"}}, \"required\": [\"answer\"], \"type\": \"object\"}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": [
+    {
+     "name": "ping",
+     "parameters": {
+      "properties": {
+       "x": {
+        "type": "integer"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    83
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "First",
+     "role": "user"
+    },
+    {
+     "content": "Second",
+     "role": "user"
+    }
+   ],
+   "name": "consecutive_users",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     83
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]First\n\nSecond[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72,
+    79,
+    87
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    },
+    {
+     "content": "One",
+     "role": "assistant"
+    },
+    {
+     "content": "Two",
+     "role": "assistant"
+    }
+   ],
+   "name": "consecutive_assistants",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ],
+    [
+     79,
+     87
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]One\n\nTwo</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    75,
+    79
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Look",
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "type": "image"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "consecutive_users_text_then_image",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     75,
+     79
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]Look[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    81
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Hello ",
+       "type": "text"
+      },
+      {
+       "text": "",
+       "type": "text"
+      },
+      {
+       "text": "world",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "content_text_parts_joined",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     81
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hello world[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    75
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "kept",
+       "type": "banana"
+      },
+      {
+       "text": "!",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "content_unknown_part_with_text",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     75
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]kept![/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": null,
+     "role": "user"
+    }
+   ],
+   "name": "content_none",
+   "plain": [
+    [
+     19,
+     47
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "",
+     "role": "user"
+    }
+   ],
+   "name": "content_empty_string",
+   "plain": [
+    [
+     19,
+     47
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    18,
+    26
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Sys ",
+       "type": "text"
+      },
+      {
+       "text": "text",
+       "type": "text"
+      }
+     ],
+     "role": "system"
+    }
+   ],
+   "name": "system_content_text_parts",
+   "plain": [
+    [
+     18,
+     26
+    ]
+   ],
+   "prompt": "<s>[SYSTEM_PROMPT]Sys text[/SYSTEM_PROMPT]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    75,
+    81
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Before",
+       "type": "text"
+      },
+      {
+       "type": "image"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "image_text_then_image_leads",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     75,
+     81
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]Before[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    75,
+    80
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "type": "image"
+      },
+      {
+       "text": "After",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "image_then_text",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     75,
+     80
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]After[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    75,
+    80
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "type": "image"
+      },
+      {
+       "type": "image"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "two_images",
+   "plain": [
+    [
+     19,
+     47
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG][IMG][/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    71,
+    76,
+    77
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "A",
+       "type": "text"
+      },
+      {
+       "type": "image"
+      },
+      {
+       "text": "B",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "text_image_text",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     71
+    ],
+    [
+     76,
+     77
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]A[IMG]B[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    75
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "type": "image"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "image_only_user",
+   "plain": [
+    [
+     19,
+     47
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG][/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    75,
+    80
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "type": "image"
+      }
+     ],
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "type": "image"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "two_consecutive_image_only_users",
+   "plain": [
+    [
+     19,
+     47
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG][IMG][/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    78,
+    85,
+    97,
+    108,
+    114,
+    131,
+    135,
+    149,
+    153,
+    158
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Weather?",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"city\": \"Paris\"}",
+        "name": "get_weather"
+       }
+      }
+     ]
+    },
+    {
+     "content": [
+      {
+       "text": "done",
+       "type": "text"
+      },
+      {
+       "type": "image"
+      }
+     ],
+     "role": "tool"
+    }
+   ],
+   "name": "image_in_tool_result",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     78
+    ],
+    [
+     97,
+     108
+    ],
+    [
+     114,
+     131
+    ],
+    [
+     149,
+     153
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\"}</s>[TOOL_RESULTS]done[IMG][/TOOL_RESULTS]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    18,
+    21,
+    37,
+    53,
+    81,
+    98,
+    104,
+    106
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "Sys",
+       "type": "text"
+      },
+      {
+       "type": "image"
+      }
+     ],
+     "role": "system"
+    },
+    {
+     "content": "Hi",
+     "role": "user"
+    }
+   ],
+   "name": "image_in_system",
+   "plain": [
+    [
+     18,
+     21
+    ],
+    [
+     53,
+     81
+    ],
+    [
+     104,
+     106
+    ]
+   ],
+   "prompt": "<s>[SYSTEM_PROMPT]Sys[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tools": null
+  },
+  {
+   "error": "an assistant message cannot hold an image",
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    },
+    {
+     "content": [
+      {
+       "text": "x",
+       "type": "text"
+      },
+      {
+       "type": "image"
+      }
+     ],
+     "role": "assistant"
+    }
+   ],
+   "name": "image_in_assistant_error",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    81,
+    88,
+    95,
+    108,
+    116,
+    127
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Is it warm?",
+     "role": "user"
+    },
+    {
+     "content": "It is warm.",
+     "reasoning_content": "Let me check.",
+     "role": "assistant"
+    }
+   ],
+   "name": "reasoning_kept_default",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     81
+    ],
+    [
+     95,
+     108
+    ],
+    [
+     116,
+     127
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Is it warm?[/INST][THINK]Let me check.[/THINK]It is warm.</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    81,
+    88,
+    95,
+    108,
+    116,
+    127
+   ],
+   "kwargs": {
+    "preserve_thinking": true
+   },
+   "messages": [
+    {
+     "content": "Is it warm?",
+     "role": "user"
+    },
+    {
+     "content": "It is warm.",
+     "reasoning_content": "Let me check.",
+     "role": "assistant"
+    }
+   ],
+   "name": "reasoning_kept_explicit_true",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     81
+    ],
+    [
+     95,
+     108
+    ],
+    [
+     116,
+     127
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Is it warm?[/INST][THINK]Let me check.[/THINK]It is warm.</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    76,
+    83,
+    96,
+    100,
+    106,
+    113,
+    120,
+    127,
+    131,
+    139,
+    151
+   ],
+   "kwargs": {
+    "preserve_thinking": false
+   },
+   "messages": [
+    {
+     "content": "First?",
+     "role": "user"
+    },
+    {
+     "content": "Early answer.",
+     "reasoning_content": "early",
+     "role": "assistant"
+    },
+    {
+     "content": "Second?",
+     "role": "user"
+    },
+    {
+     "content": "Late answer.",
+     "reasoning_content": "late",
+     "role": "assistant"
+    }
+   ],
+   "name": "reasoning_preserve_false_before_and_after_last_user",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     76
+    ],
+    [
+     83,
+     96
+    ],
+    [
+     106,
+     113
+    ],
+    [
+     127,
+     131
+    ],
+    [
+     139,
+     151
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]First?[/INST]Early answer.</s>[INST]Second?[/INST][THINK]late[/THINK]Late answer.</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    76,
+    83,
+    96,
+    100,
+    106,
+    113
+   ],
+   "kwargs": {
+    "preserve_thinking": false
+   },
+   "messages": [
+    {
+     "content": "First?",
+     "role": "user"
+    },
+    {
+     "content": "Early answer.",
+     "reasoning_content": "early",
+     "role": "assistant"
+    },
+    {
+     "content": "Second?",
+     "role": "user"
+    }
+   ],
+   "name": "reasoning_preserve_false_before_last_user_only",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     76
+    ],
+    [
+     83,
+     96
+    ],
+    [
+     106,
+     113
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]First?[/INST]Early answer.</s>[INST]Second?[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72,
+    79,
+    86,
+    94,
+    102
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    },
+    {
+     "content": "",
+     "reasoning_content": "thinking",
+     "role": "assistant"
+    }
+   ],
+   "name": "reasoning_empty_content",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ],
+    [
+     86,
+     94
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST][THINK]thinking[/THINK]</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72,
+    79,
+    86
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    },
+    {
+     "content": "Answer.",
+     "reasoning_content": "",
+     "role": "assistant"
+    }
+   ],
+   "name": "reasoning_empty_string",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ],
+    [
+     79,
+     86
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]Answer.</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72,
+    79,
+    86,
+    88,
+    96,
+    104
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    },
+    {
+     "content": "One",
+     "reasoning_content": "r1",
+     "role": "assistant"
+    },
+    {
+     "content": "Two",
+     "role": "assistant"
+    }
+   ],
+   "name": "consecutive_assistants_reasoning_then_text",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ],
+    [
+     86,
+     88
+    ],
+    [
+     96,
+     104
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST][THINK]r1[/THINK]One\n\nTwo</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72,
+    79,
+    89
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    },
+    {
+     "content": "Answer  \t\n  ",
+     "role": "assistant"
+    }
+   ],
+   "name": "assistant_trailing_spaces_tabs_newlines",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ],
+    [
+     79,
+     89
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]Answer  \t\n</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72,
+    79,
+    84
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    },
+    {
+     "content": "Hello   ",
+     "role": "assistant"
+    }
+   ],
+   "name": "assistant_trailing_spaces_only",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ],
+    [
+     79,
+     84
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]Hello</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    78,
+    85,
+    97,
+    108,
+    114,
+    131
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Weather?",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"city\": \"Paris\"}",
+        "name": "get_weather"
+       }
+      }
+     ]
+    }
+   ],
+   "name": "tool_call_string_arguments",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     78
+    ],
+    [
+     97,
+     108
+    ],
+    [
+     114,
+     131
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\"}</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    78,
+    85,
+    97,
+    108,
+    114,
+    142
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Weather?",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": {
+         "city": "Paris",
+         "days": 2
+        },
+        "name": "get_weather"
+       }
+      }
+     ]
+    }
+   ],
+   "name": "tool_call_dict_arguments",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     78
+    ],
+    [
+     97,
+     108
+    ],
+    [
+     114,
+     142
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\", \"days\": 2}</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    78,
+    85,
+    97,
+    108,
+    114,
+    131
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Weather?",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "not json at all",
+        "name": "get_weather"
+       }
+      }
+     ]
+    }
+   ],
+   "name": "tool_call_nonjson_string_arguments",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     78
+    ],
+    [
+     97,
+     108
+    ],
+    [
+     114,
+     131
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]\"not json at all\"</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    78,
+    85,
+    97,
+    108,
+    114,
+    116
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Weather?",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "",
+        "name": "get_weather"
+       }
+      }
+     ]
+    }
+   ],
+   "name": "tool_call_empty_string_arguments",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     78
+    ],
+    [
+     97,
+     108
+    ],
+    [
+     114,
+     116
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]\"\"</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    78,
+    85,
+    97,
+    101,
+    107,
+    109
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Weather?",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "ping"
+       }
+      }
+     ]
+    }
+   ],
+   "name": "tool_call_missing_arguments",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     78
+    ],
+    [
+     97,
+     101
+    ],
+    [
+     107,
+     109
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]ping[ARGS]{}</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    78,
+    85,
+    97,
+    108,
+    114,
+    124
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Weather?",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"a\": NaN}",
+        "name": "get_weather"
+       }
+      }
+     ]
+    }
+   ],
+   "name": "tool_call_nan_arguments",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     78
+    ],
+    [
+     97,
+     108
+    ],
+    [
+     114,
+     124
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]{\"a\": NaN}</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    78,
+    85,
+    97,
+    108,
+    114,
+    178,
+    182,
+    188,
+    194
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Weather?",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"a\": 123456789012345678901234567890, \"b\": -9223372036854775809}",
+        "name": "get_weather"
+       }
+      }
+     ]
+    },
+    {
+     "content": "Thanks",
+     "role": "user"
+    }
+   ],
+   "name": "tool_call_bigint_arguments",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     78
+    ],
+    [
+     97,
+     108
+    ],
+    [
+     114,
+     178
+    ],
+    [
+     188,
+     194
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]{\"a\": 123456789012345678901234567890, \"b\": -9223372036854775809}</s>[INST]Thanks[/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72,
+    79,
+    91,
+    95,
+    101,
+    109
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "arguments": "{\"x\": 1}",
+       "name": "bare"
+      }
+     ]
+    }
+   ],
+   "name": "tool_call_without_function_wrapper",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ],
+    [
+     91,
+     95
+    ],
+    [
+     101,
+     109
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST][TOOL_CALLS]bare[ARGS]{\"x\": 1}</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72,
+    79,
+    91,
+    102,
+    108,
+    125,
+    137,
+    145,
+    151,
+    169
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"city\": \"Paris\"}",
+        "name": "get_weather"
+       }
+      },
+      {
+       "function": {
+        "arguments": "{\"city\": \"London\"}",
+        "name": "get_time"
+       }
+      }
+     ]
+    }
+   ],
+   "name": "tool_call_two_in_one_message",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ],
+    [
+     91,
+     102
+    ],
+    [
+     108,
+     125
+    ],
+    [
+     137,
+     145
+    ],
+    [
+     151,
+     169
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\"}[TOOL_CALLS]get_time[ARGS]{\"city\": \"London\"}</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    72,
+    79,
+    91,
+    102,
+    108,
+    125,
+    137,
+    145,
+    151,
+    169
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"city\": \"Paris\"}",
+        "name": "get_weather"
+       }
+      }
+     ]
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"city\": \"London\"}",
+        "name": "get_time"
+       }
+      }
+     ]
+    }
+   ],
+   "name": "tool_calls_across_two_assistants",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     72
+    ],
+    [
+     91,
+     102
+    ],
+    [
+     108,
+     125
+    ],
+    [
+     137,
+     145
+    ],
+    [
+     151,
+     169
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\"}[TOOL_CALLS]get_time[ARGS]{\"city\": \"London\"}</s>",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    87,
+    94,
+    106,
+    117,
+    123,
+    140,
+    152,
+    160,
+    166,
+    184,
+    188,
+    202,
+    216,
+    231,
+    245,
+    250,
+    265,
+    271,
+    277
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Weather and time?",
+     "role": "user"
+    },
+    {
+     "content": null,
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"city\": \"Paris\"}",
+        "name": "get_weather"
+       }
+      },
+      {
+       "function": {
+        "arguments": "{\"city\": \"London\"}",
+        "name": "get_time"
+       }
+      }
+     ]
+    },
+    {
+     "content": "21°C and sunny",
+     "role": "tool"
+    },
+    {
+     "content": "14:32",
+     "role": "tool"
+    },
+    {
+     "content": "Thanks",
+     "role": "user"
+    }
+   ],
+   "name": "tool_calls_then_results_then_final_user",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     87
+    ],
+    [
+     106,
+     117
+    ],
+    [
+     123,
+     140
+    ],
+    [
+     152,
+     160
+    ],
+    [
+     166,
+     184
+    ],
+    [
+     202,
+     216
+    ],
+    [
+     245,
+     250
+    ],
+    [
+     271,
+     277
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather and time?[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\"}[TOOL_CALLS]get_time[ARGS]{\"city\": \"London\"}</s>[TOOL_RESULTS]21°C and sunny[/TOOL_RESULTS][TOOL_RESULTS]14:32[/TOOL_RESULTS][INST]Thanks[/INST]",
+   "tools": null
+  },
+  {
+   "error": "unknown role 'developer'",
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Follow the style guide.",
+     "role": "developer"
+    }
+   ],
+   "name": "unknown_role_developer",
+   "tools": null
+  },
+  {
+   "error": "unknown role None",
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi"
+    }
+   ],
+   "name": "missing_role",
+   "tools": null
+  },
+  {
+   "error": "unknown role 42",
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "Hi",
+     "role": 42
+    }
+   ],
+   "name": "numeric_role",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    83
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "\t\n\r\u000b\f\u001c\u001f   x ",
+     "role": "user"
+    }
+   ],
+   "name": "control_text_user",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     83
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]\t\n\r\u000b\f\u001c\u001f   x [/INST]",
+   "tools": null
+  },
+  {
+   "cuts": [
+    3,
+    19,
+    47,
+    64,
+    70,
+    79
+   ],
+   "kwargs": {},
+   "messages": [
+    {
+     "content": "😀 é café",
+     "role": "user"
+    }
+   ],
+   "name": "emoji_and_combining_user",
+   "plain": [
+    [
+     19,
+     47
+    ],
+    [
+     70,
+     79
+    ]
+   ],
+   "prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]😀 é café[/INST]",
+   "tools": null
+  }
+ ],
+ "header": {
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/mistral5_render_fixtures.py [--check]",
+  "generated_by": "tools/mistral5_render_fixtures.py"
+ }
+}
