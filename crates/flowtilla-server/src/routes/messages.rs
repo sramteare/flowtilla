@@ -141,11 +141,19 @@ pub(crate) async fn count_tokens(State(shared): State<Shared>, req: Request) -> 
     if messages.is_empty() {
         return bad_request("No messages provided.");
     }
+    let Some(port) = shared.cfg.model_text.get(&model).cloned() else {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &err_body("server_error", "the model's tokenizer is not loaded here"),
+        );
+    };
     // A request holding an image or a video: the same media checks a
     // generation request gets (`serve/service_prompt.py::ServicePrompt._prompt_ids`
-    // over `serve/handler_raw.py::_count_tokens`), before the count is ever
-    // taken. This route picks no replica, so the encoder's video state is
-    // not known; `video_encoder` is `None` and that check skips.
+    // over `serve/handler_raw.py::_count_tokens`), after the port lookup
+    // above - the turn Python takes first (`serve/handler_raw.py::_count_tokens`,
+    // `self._take_turn()`) - and before the count is ever taken. This route
+    // picks no replica, so the encoder's video state is not known;
+    // `video_encoder` is `None` and that check skips.
     if messages.iter().any(|message| {
         message
             .content
@@ -167,12 +175,6 @@ pub(crate) async fn count_tokens(State(shared): State<Shared>, req: Request) -> 
         // a short count that would drop the media's tokens.
         return bad_request("counting tokens for a request with images or videos is not supported by this server yet");
     }
-    let Some(port) = shared.cfg.model_text.get(&model).cloned() else {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            &err_body("server_error", "the model's tokenizer is not loaded here"),
-        );
-    };
     // The count itself is the port's `count_tokens` (B2): Python's
     // `len(svc.encode_prompt(messages, tools, kw))` (1589) - the rendered
     // prompt encoded with its plain spans and cuts, not the prompt tokenized

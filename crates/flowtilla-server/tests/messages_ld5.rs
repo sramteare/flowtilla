@@ -1429,6 +1429,16 @@ const COUNT_TOKENS_MEDIA_UNSUPPORTED: &str =
 /// engine facts (the `ModelId(1)` the first resident model registers under)
 /// and counts every prompt as 7 tokens.
 async fn count_tokens_server(vision: Option<bool>, reads_video: Option<bool>) -> TestServer {
+    count_tokens_server_with_port(vision, reads_video, true).await
+}
+
+/// A raised server like [`count_tokens_server`], but with no `model_text`
+/// port for the model at all: the port lookup answers 503.
+async fn count_tokens_server_without_port(vision: Option<bool>, reads_video: Option<bool>) -> TestServer {
+    count_tokens_server_with_port(vision, reads_video, false).await
+}
+
+async fn count_tokens_server_with_port(vision: Option<bool>, reads_video: Option<bool>, with_port: bool) -> TestServer {
     let server = TestServer::start_with(&[MODEL], vec![fake_backend(MODEL)], move |cfg| {
         let mut facts = EngineFacts::none();
         if let Some(vision) = vision {
@@ -1438,7 +1448,9 @@ async fn count_tokens_server(vision: Option<bool>, reads_video: Option<bool>) ->
             facts = facts.with_reads_video(BTreeMap::from([(ModelId(1), reads_video)]));
         }
         cfg.engine_facts = facts;
-        cfg.model_text.insert(ModelId(1), Arc::new(FixedCount { n: 7 }));
+        if with_port {
+            cfg.model_text.insert(ModelId(1), Arc::new(FixedCount { n: 7 }));
+        }
     })
     .await
     .expect("server");
@@ -1525,5 +1537,32 @@ async fn count_tokens_without_media_still_counts() {
         (200, json!({"input_tokens": 7})),
         (status, body),
         "no media counts as before"
+    );
+}
+
+/// A video with vision on and `reads_video` on passes the media checks and
+/// answers the not-supported refusal, not a short count.
+#[tokio::test]
+async fn count_tokens_with_a_video_and_vision_and_reads_video_on_is_refused_as_unsupported() {
+    let server = count_tokens_server(Some(true), Some(true)).await;
+    let (status, body) = server.post("/v1/messages/count_tokens", count_tokens_video()).await;
+    assert_count_tokens_refusal(status, &body, COUNT_TOKENS_MEDIA_UNSUPPORTED);
+}
+
+/// An image with vision on but no text port answers the port lookup's 503
+/// before any media check: the turn Python takes first
+/// (`serve/handler_raw.py::_count_tokens`, `self._take_turn()`), not the
+/// media 400.
+#[tokio::test]
+async fn count_tokens_with_an_image_and_no_text_port_answers_503_before_the_media_refusal() {
+    let server = count_tokens_server_without_port(Some(true), None).await;
+    let (status, body) = server.post("/v1/messages/count_tokens", count_tokens_image()).await;
+    assert_eq!(
+        (
+            503,
+            json!({"error": {"type": "server_error", "message": "the model's tokenizer is not loaded here"}})
+        ),
+        (status, body),
+        "the missing port answers before the media refusal"
     );
 }
