@@ -124,10 +124,13 @@ fn loopback_control_post_is_served_without_a_key() {
     assert!(!reply.body.contains("only from this machine"), "{}", reply.body);
 }
 
+/// SKIPPED: no non-loopback IPv4 on this host; the 403 path is covered by control_peer.rs's unit tests
 #[test]
 fn non_loopback_control_posts_are_refused_and_gets_are_not() {
     let Some(ip) = non_loopback_ipv4() else {
-        eprintln!("SKIP: no non-loopback IPv4 is available from the UDP route probe");
+        eprintln!(
+            "SKIPPED: no non-loopback IPv4 on this host; the 403 path is covered by control_peer.rs's unit tests"
+        );
         return;
     };
     let boot = start_boot("non-loopback", None);
@@ -145,10 +148,13 @@ fn non_loopback_control_posts_are_refused_and_gets_are_not() {
     assert_eq!(status.status, 200, "{}", status.body);
 }
 
+/// SKIPPED: no non-loopback IPv4 on this host; the 403 path is covered by control_peer.rs's unit tests
 #[test]
 fn api_key_still_gates_non_loopback_control_posts() {
     let Some(ip) = non_loopback_ipv4() else {
-        eprintln!("SKIP: no non-loopback IPv4 is available from the UDP route probe");
+        eprintln!(
+            "SKIPPED: no non-loopback IPv4 on this host; the 403 path is covered by control_peer.rs's unit tests"
+        );
         return;
     };
     let boot = start_boot("api-key", Some("K"));

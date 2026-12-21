@@ -72,7 +72,10 @@ fn loopback(parts: &axum::http::request::Parts) -> bool {
 
 async fn discard_body(req: Request) {
     let mut stream = req.into_body().into_data_stream();
-    while let Ok(Some(Ok(_chunk))) = tokio::time::timeout(Duration::from_secs(60), stream.next()).await {}
+    let drain = async {
+        while let Ok(Some(Ok(_chunk))) = tokio::time::timeout(Duration::from_secs(60), stream.next()).await {}
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(10), drain).await;
 }
 
 pub(crate) async fn gate(State(shared): State<Shared>, req: Request, next: Next) -> Response {
@@ -94,12 +97,184 @@ pub(crate) async fn gate(State(shared): State<Shared>, req: Request, next: Next)
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
+    use std::net::{IpAddr, SocketAddr};
     use std::path::Path;
+    use std::sync::Arc;
 
-    use axum::http::Method;
+    use axum::body::Body;
+    use axum::extract::{ConnectInfo, Request};
+    use axum::http::{Method, StatusCode};
+    use axum::routing::{get, post};
+    use axum::Router;
+    use flowtilla_router::api::{Config, Hooks, Setup};
+    use tower::ServiceExt as _;
 
-    use super::{control_what, folded_path, CONTROL_ROUTES};
+    use super::super::{ServerConfig, Shared};
+    use super::{control_what, folded_path, gate, CONTROL_ROUTES};
+    use crate::conn::ConnInfo;
+
+    const VRAM_REFUSAL: &str = "{\"error\": {\"message\": \"the VRAM reserve can be changed only from this machine when no API key is set; set an API key to use controls from another machine\"}}";
+    const LOAD_REFUSAL: &str = "{\"error\": {\"message\": \"the model can be loaded or unloaded only from this machine when no API key is set; set an API key to use controls from another machine\"}}";
+
+    const DATA_POST_ROUTES: &[(&str, &str)] = &[
+        ("/v1/chat/completions", "starts a chat completion"),
+        ("/v1/completions", "starts a text completion"),
+        ("/v1/messages", "starts a messages request"),
+        ("/v1/v1/messages", "alias of /v1/messages"),
+        ("/v1/messages/count_tokens", "counts message tokens without generation"),
+        ("/v1/v1/messages/count_tokens", "alias of message count_tokens"),
+        ("/v1/responses", "starts a responses request"),
+        ("/v1/responses/", "trailing-slash alias of /v1/responses"),
+        ("/v1/responses/{*rest}", "nested responses alias"),
+        ("/tokenize", "tokenizes text without generation"),
+        ("/detokenize", "detokenizes tokens without generation"),
+        ("/apply-template", "renders a template without generation"),
+    ];
+
+    async fn ok() -> &'static str {
+        "ok"
+    }
+
+    fn shared(api_key: &str) -> Shared {
+        let handle = Setup::new(Config::default()).spawn(BTreeMap::new(), None, Hooks::logging());
+        Shared {
+            handle,
+            cfg: Arc::new(ServerConfig {
+                api_key: api_key.to_string(),
+                ..ServerConfig::default()
+            }),
+            startup: None,
+        }
+    }
+
+    fn gated_router(api_key: &str) -> Router {
+        Router::new()
+            .route("/v1/vram", post(ok))
+            .route("/v1/status", get(ok))
+            .layer(axum::middleware::from_fn_with_state(shared(api_key), gate))
+    }
+
+    fn peer(address: &str) -> SocketAddr {
+        SocketAddr::new(address.parse::<IpAddr>().expect("the peer address parses"), 12345)
+    }
+
+    fn request(method: Method, path: &str, peer: Option<SocketAddr>) -> Request {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .expect("the request builds");
+        if let Some(peer) = peer {
+            request.extensions_mut().insert(ConnectInfo(ConnInfo::from_peer(peer)));
+        }
+        request
+    }
+
+    async fn send(app: &Router, request: Request) -> (StatusCode, String) {
+        let response = app.clone().oneshot(request).await.expect("the gated router answers");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("the response body reads");
+        let body = String::from_utf8(bytes.to_vec()).expect("the response body is UTF-8");
+        (status, body)
+    }
+
+    async fn assert_reply(
+        app: &Router,
+        method: Method,
+        path: &str,
+        peer: Option<SocketAddr>,
+        expected_status: StatusCode,
+        expected_body: &str,
+    ) {
+        let context = format!("{method} {path} from {peer:?}");
+        let (status, body) = send(app, request(method, path, peer)).await;
+        assert_eq!(status, expected_status, "{context}");
+        assert_eq!(body, expected_body, "{context}");
+    }
+
+    #[tokio::test]
+    async fn gate_refuses_a_control_post_without_a_peer() {
+        let app = gated_router("");
+        assert_reply(
+            &app,
+            Method::POST,
+            "/v1/vram",
+            None,
+            StatusCode::FORBIDDEN,
+            VRAM_REFUSAL,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn gate_refuses_remote_peers_and_allows_loopback_peers() {
+        let app = gated_router("");
+        for address in ["10.0.0.5", "2001:db8::1"] {
+            assert_reply(
+                &app,
+                Method::POST,
+                "/v1/vram",
+                Some(peer(address)),
+                StatusCode::FORBIDDEN,
+                VRAM_REFUSAL,
+            )
+            .await;
+        }
+        for address in ["::ffff:127.0.0.1", "127.0.0.1", "::1"] {
+            assert_reply(
+                &app,
+                Method::POST,
+                "/v1/vram",
+                Some(peer(address)),
+                StatusCode::OK,
+                "ok",
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn gate_leaves_keyed_remote_controls_to_the_route() {
+        let app = gated_router("K");
+        assert_reply(
+            &app,
+            Method::POST,
+            "/v1/vram",
+            Some(peer("10.0.0.5")),
+            StatusCode::OK,
+            "ok",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn gate_does_not_gate_gets_and_folds_control_trailing_slashes() {
+        let app = gated_router("");
+        assert_reply(
+            &app,
+            Method::GET,
+            "/v1/status",
+            Some(peer("10.0.0.5")),
+            StatusCode::OK,
+            "ok",
+        )
+        .await;
+        assert_reply(
+            &app,
+            Method::POST,
+            "/load/",
+            Some(peer("10.0.0.5")),
+            StatusCode::FORBIDDEN,
+            LOAD_REFUSAL,
+        )
+        .await;
+    }
 
     fn leading_string(input: &str) -> Option<String> {
         if !input.starts_with('"') {
@@ -120,45 +295,129 @@ mod tests {
         None
     }
 
-    fn literal_post_gates_paths(source: &str) -> Vec<String> {
-        let mut paths = Vec::new();
-        let mut offset = 0;
-        while let Some(found) = source[offset..].find("post_gates(") {
-            let args = offset + found + "post_gates(".len();
-            let Some(comma) = source[args..].find(',') else {
-                break;
-            };
-            let second = source[args + comma + 1..].trim_start();
-            if let Some(path) = leading_string(second) {
-                paths.push(path);
-            }
-            offset = args + comma + 1;
-        }
-        paths
+    #[derive(Default)]
+    struct MountScan {
+        paths: BTreeSet<String>,
+        problems: Vec<String>,
     }
 
-    #[test]
-    fn every_literal_post_gates_path_is_in_the_control_table() {
+    fn in_comment(text: &str, offset: usize) -> bool {
+        let line_start = text[..offset].rfind('\n').map_or(0, |n| n + 1);
+        text[line_start..offset].contains("//")
+    }
+
+    fn balanced_end(bytes: &[u8], open: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for (index, &byte) in bytes.iter().enumerate().skip(open) {
+            match byte {
+                b'(' => depth += 1,
+                b')' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(index + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn first_argument(call: &str) -> Option<String> {
+        let after = call.strip_prefix(".route")?.trim_start();
+        let after = after.strip_prefix('(')?.trim_start();
+        leading_string(after)
+    }
+
+    fn is_post_mount(call: &str) -> bool {
+        call.contains("gated_post!") || call.contains("post(") || call.contains("post_service(")
+    }
+
+    fn scan_file(file: &str, text: &str, scan: &mut MountScan) {
+        let bytes = text.as_bytes();
+        let needle = [".route", "("].concat();
+        let mut from = 0;
+        while let Some(found) = text[from..].find(&needle) {
+            let start = from + found;
+            if in_comment(text, start) {
+                from = start + needle.len();
+                continue;
+            }
+            let open = start + ".route".len();
+            let Some(end) = balanced_end(bytes, open) else {
+                scan.problems.push(format!("{file}: unbalanced .route call"));
+                break;
+            };
+            let call = &text[start..end];
+            if is_post_mount(call) {
+                if let Some(path) = first_argument(call) {
+                    scan.paths.insert(path);
+                } else {
+                    scan.problems.push(format!(
+                        "{file}: POST mount with a non-literal path ({}) - classify it",
+                        call.lines().next().unwrap_or("").trim()
+                    ));
+                }
+            }
+            from = end;
+        }
+    }
+
+    fn mounted_post_paths() -> MountScan {
         let routes = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/routes");
-        let entries = fs::read_dir(&routes).unwrap_or_else(|why| panic!("the routes dir reads: {why}"));
-        let mut found = 0;
+        let mut entries = fs::read_dir(&routes)
+            .unwrap_or_else(|why| panic!("the routes dir reads: {why}"))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_else(|why| panic!("the routes dir entries read: {why}"));
+        entries.sort_by_key(std::fs::DirEntry::path);
+        let mut scan = MountScan::default();
         for entry in entries {
-            let entry = entry.unwrap_or_else(|why| panic!("a routes dir entry reads: {why}"));
             let path = entry.path();
             if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
                 continue;
             }
             let source = fs::read_to_string(&path).unwrap_or_else(|why| panic!("{} reads: {why}", path.display()));
-            for path in literal_post_gates_paths(&source) {
-                found += 1;
-                let folded = folded_path(&path);
-                assert!(
-                    CONTROL_ROUTES.iter().any(|(candidate, _)| *candidate == folded),
-                    "post_gates path {path} is missing from control_peer's table"
-                );
-            }
+            scan_file(&path.display().to_string(), &source, &mut scan);
         }
-        assert!(found > 0, "the source scan found no literal post_gates paths");
+        scan
+    }
+
+    #[test]
+    fn every_post_mount_is_control_or_explicitly_listed_data() {
+        let scan = mounted_post_paths();
+        assert!(
+            scan.problems.is_empty(),
+            "unclassified POST mounts: {}",
+            scan.problems.join("; ")
+        );
+        assert!(!scan.paths.is_empty(), "the source scan found no POST mounts");
+        let listed_data: BTreeSet<&str> = DATA_POST_ROUTES.iter().map(|(path, _)| *path).collect();
+        assert_eq!(listed_data.len(), DATA_POST_ROUTES.len(), "duplicate data POST route");
+        for path in &scan.paths {
+            let folded = folded_path(path);
+            let control = CONTROL_ROUTES.iter().any(|(candidate, _)| *candidate == folded);
+            let data = DATA_POST_ROUTES.iter().any(|(candidate, _)| *candidate == path);
+            assert!(
+                control || data,
+                "POST mount {path} is in neither CONTROL_ROUTES nor DATA_POST_ROUTES"
+            );
+        }
+        // /v1/cache/clear is not mounted yet; every other control path must be.
+        for (candidate, _) in CONTROL_ROUTES {
+            if *candidate == "/v1/cache/clear" {
+                continue;
+            }
+            assert!(
+                scan.paths.iter().any(|path| folded_path(path) == *candidate),
+                "CONTROL_ROUTES entry {candidate} is not mounted"
+            );
+        }
+        for (path, _) in DATA_POST_ROUTES {
+            assert!(
+                scan.paths.contains(*path),
+                "listed data POST route {path} is not mounted"
+            );
+        }
     }
 
     #[test]
