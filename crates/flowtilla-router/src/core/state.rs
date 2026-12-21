@@ -55,6 +55,14 @@ pub struct Config {
     /// The MiB held back from a card's total when two budgeted models share it
     /// (docs/card-share-design.md: the engine's `vram-reserve-mib`); 0 by default.
     pub card_share_reserve_mib: u64,
+    /// P6.5: whether a swap ends the resident with fewest cached conversation
+    /// tokens (`--swap-policy fewest-tokens`) instead of today's ported rule.
+    /// Off by default (`--swap-policy ported`).
+    pub swap_fewest_tokens: bool,
+    /// P6.5: how many swaps in a row one model may be the victim under
+    /// `fewest-tokens` before it is protected for the next choice. Accepted
+    /// with either policy (ignored under `ported`); 3 by default.
+    pub swap_fairness: u32,
 }
 
 /// Why a model's engine is being ended for a re-place (Phase 6 step 7).
@@ -80,6 +88,8 @@ impl Default for Config {
             replace_grace: None,
             card_share: false,
             card_share_reserve_mib: 0,
+            swap_fewest_tokens: false,
+            swap_fairness: 3,
         }
     }
 }
@@ -400,6 +410,19 @@ pub struct Staged {
     pub replicas: Vec<(ReplicaId, Replica)>,
 }
 
+/// One replica's cached-conversation figures (P6.5, step B): the tokens the
+/// last conversation that ran on each of its slots left in the engine's KV
+/// cache, for the engine generation they belong to. [`Core::cached_tokens`]
+/// reads it for the `fewest-tokens` swap policy (P6.5, step C).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConvBook {
+    /// The engine generation the figures in `slots` belong to.
+    pub generation: Generation,
+    /// Per slot, the tokens of the last request that ended on that slot:
+    /// `prompt_tokens + output_tokens`, as `u64`.
+    pub slots: BTreeMap<u32, u64>,
+}
+
 /// Everything the router knows (design.md §4.1).
 ///
 /// One owner, events in, effects out: no locks, no I/O and no clock of its own
@@ -593,6 +616,16 @@ pub struct Core {
     /// ending's answer or on the reading their `ReadRam` brought back. `None` when
     /// no load is held.
     pub room: Option<RoomHold>,
+    /// The cached-conversation figures per replica (P6.5, step B): the
+    /// [`ConvBook`] of each replica that has ended a request with a slot.
+    /// Written by [`crate::schedule::conv_book::record`] on a finished
+    /// request; [`Core::cached_tokens`] reads it for the `fewest-tokens`
+    /// swap policy (P6.5, step C).
+    pub conv_tokens: BTreeMap<ReplicaId, ConvBook>,
+    /// P6.5 `fewest-tokens` (rule R1.5 step 2): swaps in a row each model
+    /// was a victim of. Written only under `fewest-tokens` (in
+    /// `schedule::swap::start_swap`); empty under the ported rule.
+    pub victim_streak: BTreeMap<ModelId, u32>,
     /// The never-reused ids, shared with the actor (`docs/design.md` §3.2).
     ids: IdSource,
 }
@@ -669,6 +702,8 @@ impl Core {
             vram_applying: BTreeMap::new(),
             vram_wait: BTreeMap::new(),
             boot_error: BTreeMap::new(),
+            conv_tokens: BTreeMap::new(),
+            victim_streak: BTreeMap::new(),
             ids,
         }
     }
@@ -721,6 +756,40 @@ impl Core {
     #[must_use]
     pub fn next_generation(&self) -> Generation {
         self.ids.next_generation()
+    }
+
+    /// The model's cached conversation tokens (P6.5, step B): the sum, over
+    /// the model's replicas, of the slot values of each replica whose book's
+    /// generation equals the replica's current generation.
+    ///
+    /// A replica with no current generation (cold, down) or a book of an older
+    /// generation counts 0. Unknown model counts 0. Adds saturate.
+    ///
+    /// A sleeping, parked or waking replica keeps its book on purpose:
+    /// Basalt's sleep and the model cache keep the engine's memory (the
+    /// driver restores it at the same addresses), so the conversations
+    /// survive and ending the model would lose them.
+    #[must_use]
+    pub fn cached_tokens(&self, model: ModelId) -> u64 {
+        let Some(entry) = self.models.get(&model) else {
+            return 0;
+        };
+        let mut total = 0_u64;
+        for replica in &entry.replicas {
+            let Some(current) = self.replicas.get(replica).and_then(|entry| entry.state.generation()) else {
+                continue;
+            };
+            let Some(book) = self.conv_tokens.get(replica) else {
+                continue;
+            };
+            if book.generation != current {
+                continue;
+            }
+            for value in book.slots.values() {
+                total = total.saturating_add(*value);
+            }
+        }
+        total
     }
 
     /// The parked half of S1's exception path (rule R3.3, `serve/router.py`

@@ -19,6 +19,14 @@ use image::{DynamicImage, ImageEncoder, ImageFormat, ImageReader, Limits, RgbaIm
 /// kMaxImagePixels.
 pub const IMAGE_MAX_PIXELS: u64 = 64 << 20;
 
+/// Pillow's decompression-bomb threshold: `2 * Image.MAX_IMAGE_PIXELS`, where
+/// Pillow's default `MAX_IMAGE_PIXELS` is 89478485. `Image.open` (via
+/// `PIL/Image.py::_decompression_bomb_check`) raises `DecompressionBombError`
+/// at open, before `serve/engine/vision.py::Vision._converted`'s
+/// [`IMAGE_MAX_PIXELS`] check, when `width * height` exceeds this - so a
+/// larger product gets the "larger than" wording, not the dimensions wording.
+pub const DECOMPRESSION_BOMB_PIXELS: u64 = 2 * 89_478_485;
+
 /// A normalize refusal: the Python's bare `ValueError` text, for the client
 /// (`vision.py` 378-379, 386, 388, 390).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -318,6 +326,20 @@ fn decodable(format: ImageFormat) -> bool {
 /// `vision.py` 364-400 `Vision._converted`: the image through the decoder, as
 /// a PNG.
 fn converted(data: &[u8]) -> Result<Vec<u8>, NormalizeError> {
+    // PAM (`P7`) has no Pillow plugin in `vision.py`'s `PILLOW_FORMATS` set,
+    // so `Image.open` cannot identify it - even though the `image` crate's
+    // PNM decoder reads P7. Refuse it as unidentified, as Python does.
+    if data.starts_with(b"P7") {
+        return Err(unidentified());
+    }
+    // PFM (`Pf` grey - Pillow's PPM plugin's float format) cannot be
+    // decoded by the `image` crate at all; read it directly. `PF` is
+    // refused as unidentified in `pfm_header`, as
+    // `serve/engine/vision.py::Vision._converted` does: Pillow's PPM
+    // plugin accepts only `Pf`.
+    if let Some(pfm) = pfm_header(data) {
+        return pfm_png(data, &pfm?);
+    }
     // vision.py 375: the format must be one this server decodes, or the read
     // fails as unidentified - no content echo (vision.py 387-388).
     let probe = ImageReader::new(Cursor::new(data))
@@ -334,11 +356,20 @@ fn converted(data: &[u8]) -> Result<Vec<u8>, NormalizeError> {
         .ok_or_else(unidentified)?;
 
     // vision.py 376-379: the pixel budget, checked on the header's dimensions
-    // BEFORE the pixels are loaded.
+    // BEFORE the pixels are loaded. Pillow's bomb check runs first, at open
+    // (`PIL/Image.py::_decompression_bomb_check`): a product past
+    // [`DECOMPRESSION_BOMB_PIXELS`] gets the "larger than" wording, not the
+    // dimensions wording of `serve/engine/vision.py::Vision._converted`.
     let (width, height) = ImageReader::with_format(Cursor::new(data), format)
         .into_dimensions()
         .map_err(|error| decode_error(&error))?;
-    if (u64::from(width)) * (u64::from(height)) > IMAGE_MAX_PIXELS {
+    let pixels = (u64::from(width)) * (u64::from(height));
+    if pixels > DECOMPRESSION_BOMB_PIXELS {
+        return Err(NormalizeError {
+            message: format!("the image is larger than {} megapixels", IMAGE_MAX_PIXELS >> 20),
+        });
+    }
+    if pixels > IMAGE_MAX_PIXELS {
         return Err(NormalizeError {
             message: format!(
                 "the image is {width}x{height} pixels; the limit is {} megapixels",
@@ -393,16 +424,325 @@ fn converted(data: &[u8]) -> Result<Vec<u8>, NormalizeError> {
         rgb.extend(composite_over_white(pixel));
     }
 
-    // vision.py 398-400: `im.save(out, format="PNG", compress_level=1)` -
-    // DEFLATE level 1, the png crate's `Level(1)`; the exact bytes differ
-    // from Pillow's encoder (a different PNG writer), the pixels do not -
-    // the goldens prove the pixels, and the cache keys on the normalized
-    // bytes this port produces.
+    encode_png_rgb(&rgb, width, height)
+}
+
+/// `vision.py` 398-400: `im.save(out, format="PNG", compress_level=1)` -
+/// DEFLATE level 1, the png crate's `Level(1)`; the exact bytes differ from
+/// Pillow's encoder (a different PNG writer), the pixels do not - the goldens
+/// prove the pixels, and the cache keys on the normalized bytes this port
+/// produces.
+fn encode_png_rgb(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>, NormalizeError> {
     let mut out = Vec::new();
     PngEncoder::new_with_quality(&mut out, CompressionType::Level(1), FilterType::Adaptive)
-        .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
+        .write_image(rgb, width, height, image::ExtendedColorType::Rgb8)
         .map_err(|error| decode_error(&error))?;
     Ok(out)
+}
+
+/// A PFM header: `Pf` (grey), the width and height, and the byte order the
+/// scale's sign selects (negative is little-endian).
+struct PfmHeader {
+    width: u32,
+    height: u32,
+    little_endian: bool,
+    data_offset: usize,
+}
+
+/// Whether `data` is a PFM (`Pf` magic token), and if so its header.
+/// `None` when the magic token is not exactly `Pf` (or `PF`) - Pillow's
+/// PPM plugin rejects those as unidentified, so they fall through to the
+/// normal probe. A `PF` token is refused here as unidentified: Pillow's
+/// PPM plugin accepts only `Pf`, so
+/// `serve/engine/vision.py::Vision._converted` never decodes `PF`.
+/// Header failures (after an exact `Pf` magic) carry Pillow's own texts
+/// raw: `serve/engine/vision.py::Vision._converted` re-raises a
+/// `ValueError` unchanged, and the PPM plugin's header failures are
+/// `ValueError` - only an `OSError` such as a truncated payload gets the
+/// `the image could not be read ({e})` wrapper.
+fn pfm_header(data: &[u8]) -> Option<Result<PfmHeader, NormalizeError>> {
+    let mut end = 0usize;
+    while end < data.len() && end < 6 && !matches!(data[end], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+        end += 1;
+    }
+    let magic = &data[..end];
+    if magic == b"PF" {
+        return Some(Err(unidentified()));
+    }
+    if magic != b"Pf" {
+        return None;
+    }
+    Some(parse_pfm_header(data, end))
+}
+
+fn parse_pfm_header(data: &[u8], mut pos: usize) -> Result<PfmHeader, NormalizeError> {
+    // `PIL/PpmImagePlugin.py::PpmImageFile._open` reads the width and height,
+    // then (for `Pf`) the scale and its finite/non-zero check; the
+    // non-positive-size refusal is `PIL/ImageFile.py::ImageFile.__init__`'s
+    // check after `_open` returns, so a bad scale wins over a bad size.
+    let width = pfm_int(data, &mut pos)?;
+    let height = pfm_int(data, &mut pos)?;
+    let scale_token = pfm_token(data, &mut pos)?;
+    let scale = pfm_float_value(&scale_token).ok_or_else(|| {
+        pfm_header_error(&format!(
+            "could not convert string to float: {}",
+            python_bytes_repr(&scale_token)
+        ))
+    })?;
+    if scale == 0.0 || !scale.is_finite() {
+        return Err(pfm_header_error("scale must be finite and non-zero"));
+    }
+    if width <= 0 || height <= 0 {
+        // `ImageFile.__init__` rejects a non-positive size as not identified,
+        // which `Vision._converted` answers with the unidentified text.
+        return Err(unidentified());
+    }
+    Ok(PfmHeader {
+        width: u32::try_from(width).unwrap_or(u32::MAX),
+        height: u32::try_from(height).unwrap_or(u32::MAX),
+        little_endian: scale < 0.0,
+        data_offset: pos,
+    })
+}
+
+/// One header integer, with Python `int()`'s failure text on a bad token
+/// (`PIL/PpmImagePlugin.py::PpmImageFile._open`'s `int(self._read_token())`).
+fn pfm_int(data: &[u8], pos: &mut usize) -> Result<i64, NormalizeError> {
+    let token = pfm_token(data, pos)?;
+    pfm_int_value(&token).ok_or_else(|| {
+        pfm_header_error(&format!(
+            "invalid literal for int() with base 10: {}",
+            python_bytes_repr(&token)
+        ))
+    })
+}
+
+/// Python `int(token)` with base 10: an optional sign, then digits with
+/// single underscores only between digits.
+fn pfm_int_value(token: &[u8]) -> Option<i64> {
+    let mut start = 0usize;
+    let mut negative = false;
+    match token.first() {
+        Some(b'+') => start = 1,
+        Some(b'-') => {
+            negative = true;
+            start = 1;
+        }
+        _ => {}
+    }
+    let digits = &token[start..];
+    if digits.is_empty() {
+        return None;
+    }
+    let mut value: i64 = 0;
+    let mut prev_digit = false;
+    for (index, &byte) in digits.iter().enumerate() {
+        if byte == b'_' {
+            if !prev_digit || !matches!(digits.get(index + 1), Some(b'0'..=b'9')) {
+                return None;
+            }
+            prev_digit = false;
+            continue;
+        }
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(i64::from(byte - b'0'))?;
+        prev_digit = true;
+    }
+    if !prev_digit {
+        return None;
+    }
+    Some(if negative { -value } else { value })
+}
+
+/// Python `float(token)`: the ASCII forms `f64` parses (decimal, exponent,
+/// `inf`/`infinity`/`nan`, case-insensitive), with underscores only between
+/// digits - anything else is the `could not convert string to float` error.
+fn pfm_float_value(token: &[u8]) -> Option<f64> {
+    if token.is_empty() || !token.is_ascii() {
+        return None;
+    }
+    for (index, &byte) in token.iter().enumerate() {
+        if byte == b'_' {
+            let before = token.get(index.wrapping_sub(1));
+            let after = token.get(index + 1);
+            if !matches!(before, Some(b'0'..=b'9')) || !matches!(after, Some(b'0'..=b'9')) {
+                return None;
+            }
+        }
+    }
+    let cleaned: String = token
+        .iter()
+        .filter(|&&byte| byte != b'_')
+        .map(|&byte| byte as char)
+        .collect();
+    cleaned.parse::<f64>().ok()
+}
+
+/// Python `repr` of a bytes object: single quotes, printable ASCII as-is,
+/// `\\t`/`\\n`/`\\r`/`\\\\`/`\\'` escapes and `\\xhh` for the rest.
+fn python_bytes_repr(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("b'");
+    for &byte in bytes {
+        match byte {
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\\' => out.push_str("\\\\"),
+            b'\'' => out.push_str("\\'"),
+            0x20..=0x7e => out.push(byte as char),
+            _ => {
+                let _ = write!(out, "\\x{byte:02x}");
+            }
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn pfm_token(data: &[u8], pos: &mut usize) -> Result<Vec<u8>, NormalizeError> {
+    loop {
+        while *pos < data.len() && matches!(data[*pos], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+            *pos += 1;
+        }
+        if *pos < data.len() && data[*pos] == b'#' {
+            while *pos < data.len() && !matches!(data[*pos], b'\r' | b'\n') {
+                *pos += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    if *pos >= data.len() {
+        return Err(pfm_header_error("Reached EOF while reading header"));
+    }
+    let mut token = Vec::new();
+    while *pos < data.len() {
+        match data[*pos] {
+            // The terminating whitespace is consumed, as Pillow's
+            // `_read_token` consumes it: the pixel data follows it.
+            b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r' => {
+                *pos += 1;
+                break;
+            }
+            b'#' => {
+                while *pos < data.len() && !matches!(data[*pos], b'\r' | b'\n') {
+                    *pos += 1;
+                }
+                if *pos < data.len() {
+                    *pos += 1;
+                }
+            }
+            _ => {
+                token.push(data[*pos]);
+                *pos += 1;
+                if token.len() > 10 {
+                    // `PIL/PpmImagePlugin.py::PpmImageFile._read_token` raises
+                    // `ValueError` with bytes, so `str(error)` is its repr.
+                    let mut message = b"Token too long in file header: ".to_vec();
+                    message.extend_from_slice(&token);
+                    return Err(pfm_header_error(&python_bytes_repr(&message)));
+                }
+            }
+        }
+    }
+    if token.is_empty() {
+        return Err(pfm_header_error("Reached EOF while reading header"));
+    }
+    Ok(token)
+}
+
+/// A header `ValueError` from the PPM plugin, raw: `Vision._converted`
+/// re-raises `ValueError` unchanged (`serve/engine/vision.py::Vision._converted`).
+fn pfm_header_error(detail: &str) -> NormalizeError {
+    NormalizeError {
+        message: detail.to_string(),
+    }
+}
+
+fn pfm_decode_error(detail: &str) -> NormalizeError {
+    NormalizeError {
+        message: format!("the image could not be read ({detail})"),
+    }
+}
+
+/// The PFM through `serve/engine/vision.py::Vision._converted`, as a PNG:
+/// the bomb and budget checks on the header's dimensions first (in that
+/// order, as Pillow checks the bomb at open), then the samples, rows
+/// bottom-to-top as stored.
+fn pfm_png(data: &[u8], header: &PfmHeader) -> Result<Vec<u8>, NormalizeError> {
+    let pixels = u64::from(header.width) * u64::from(header.height);
+    if pixels > DECOMPRESSION_BOMB_PIXELS {
+        return Err(NormalizeError {
+            message: format!("the image is larger than {} megapixels", IMAGE_MAX_PIXELS >> 20),
+        });
+    }
+    if pixels > IMAGE_MAX_PIXELS {
+        return Err(NormalizeError {
+            message: format!(
+                "the image is {}x{} pixels; the limit is {} megapixels",
+                header.width,
+                header.height,
+                IMAGE_MAX_PIXELS >> 20
+            ),
+        });
+    }
+    let expected = header
+        .width
+        .checked_mul(header.height)
+        .and_then(|count| count.checked_mul(4))
+        .ok_or_else(|| pfm_decode_error("image file is truncated (0 bytes not processed)"))?;
+    let payload = data.get(header.data_offset..).unwrap_or(&[]);
+    if (payload.len() as u64) < u64::from(expected) {
+        // `PIL/ImageFile.py::ImageFile.load` consumes whole rows only: the
+        // leftover `b` at EOF is the partial last row, so the count is the
+        // payload's remainder over one row (`width * 4`), not its length.
+        let unprocessed = (payload.len() as u64) % (u64::from(header.width) * 4);
+        return Err(pfm_decode_error(&format!(
+            "image file is truncated ({unprocessed} bytes not processed)"
+        )));
+    }
+    let mut rgb = vec![0u8; header.width as usize * header.height as usize * 3];
+    for y in 0..header.height {
+        // Stored bottom-to-top: logical row `y` is the file's last row.
+        let file_row = header.height - 1 - y;
+        for x in 0..header.width {
+            let at = (file_row as usize * header.width as usize + x as usize) * 4;
+            let bytes = &payload[at..at + 4];
+            let value = if header.little_endian {
+                f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            } else {
+                f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            };
+            let out = (y as usize * header.width as usize + x as usize) * 3;
+            let grey = pfm_sample_to_u8(value);
+            rgb[out..out + 3].copy_from_slice(&[grey, grey, grey]);
+        }
+    }
+    encode_png_rgb(&rgb, header.width, header.height)
+}
+
+/// One PFM `F` sample as Pillow's `convert("RGB")` gives it (verified
+/// against Pillow on fractions, negatives and out-of-range values): truncate
+/// toward zero, then clamp to 0..=255 (NaN truncates to 0; infinities clamp
+/// to the ends). The largest byte at or below the value is that
+/// truncation-plus-clamp; a binary search over the byte range finds it
+/// without a float-to-int cast.
+fn pfm_sample_to_u8(value: f32) -> u8 {
+    let mut lo: u32 = 0;
+    let mut hi: u32 = 255;
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mid_u8 = u8::try_from(mid).unwrap_or(u8::MAX);
+        if f32::from(mid_u8) <= value {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    u8::try_from(lo).unwrap_or(u8::MAX)
 }
 
 /// The white composite of one RGBA pixel (`vision.py` 391-395:
@@ -560,17 +900,50 @@ mod tests {
 
     #[test]
     fn the_bomb_size_is_refused_with_the_budget_text() {
-        // 20000 x 20000 is past Pillow's own open-time limit there
-        // (`test_vision_pixel_budget.py` 46-49); here the header check catches
-        // it first, with the header's own wording - both name the megapixels.
+        // 20000 x 20000 = 400,000,000 pixels is past Pillow's open-time
+        // limit (2 * 89478485 = 178956970), so `Image.open` raises
+        // DecompressionBombError before the budget check: Python answers
+        // with the "larger than" wording, without the dimensions
+        // (`test_vision_pixel_budget.py` 46-49, verified against
+        // `Vision._converted` on this same header-only TIFF).
         let error = normalize(&tiff(20000, 20000)).unwrap_err();
-        assert!(error.message.contains("megapixels"), "{}", error.message);
-        assert!(error.message.contains("20000x20000"), "{}", error.message);
+        assert_eq!(error.message, "the image is larger than 64 megapixels");
+    }
+
+    #[test]
+    fn a_size_between_the_two_limits_gets_the_dimensions_text() {
+        // 10000 x 10000 = 100,000,000 pixels: past the 64 Mi limit but
+        // under the decompression-bomb threshold, so the budget check -
+        // not the bomb check - refuses it.
+        let error = normalize(&tiff(10000, 10000)).unwrap_err();
+        assert_eq!(
+            error.message,
+            "the image is 10000x10000 pixels; the limit is 64 megapixels"
+        );
+    }
+
+    #[test]
+    fn the_bomb_threshold_itself_gets_the_dimensions_text() {
+        // Exactly 2 * 89478485 = 178956970 pixels: the bomb check is a
+        // strict `>`, so this falls through to the budget check.
+        assert_eq!(DECOMPRESSION_BOMB_PIXELS, 178_956_970);
+        let error = normalize(&tiff(178_956_970, 1)).unwrap_err();
+        assert_eq!(
+            error.message,
+            "the image is 178956970x1 pixels; the limit is 64 megapixels"
+        );
+    }
+
+    #[test]
+    fn one_pixel_past_the_bomb_threshold_gets_the_larger_than_text() {
+        let error = normalize(&tiff(178_956_971, 1)).unwrap_err();
+        assert_eq!(error.message, "the image is larger than 64 megapixels");
     }
 
     #[test]
     fn the_budget_matches_the_decoder() {
         assert_eq!(IMAGE_MAX_PIXELS, 64 << 20);
+        assert_eq!(DECOMPRESSION_BOMB_PIXELS, 2 * 89_478_485);
     }
 
     #[test]
@@ -780,6 +1153,163 @@ mod tests {
         jpeg.extend_from_slice(&len.to_be_bytes());
         jpeg.extend_from_slice(&payload);
         assert_eq!(exif_orientation(&jpeg), Some(6));
+    }
+
+    /// A PFM of `rows` in logical top-to-bottom order, stored bottom-to-top
+    /// as the format requires. The scale's sign picks the byte order:
+    /// negative little-endian, positive big-endian. `Pf` is decoded;
+    /// `PF` is built only for the refusal test (Pillow accepts only `Pf`).
+    /// `rows` hold one value per grey pixel, or three per RGB pixel.
+    fn pfm(magic: &str, width: usize, rows: &[&[f32]], little_endian: bool) -> Vec<u8> {
+        let height = rows.len();
+        let scale = if little_endian { -1.0 } else { 1.0 };
+        let mut out = format!("{magic}\n{width} {height}\n{scale}\n").into_bytes();
+        for row in rows.iter().rev() {
+            for value in *row {
+                let bytes = if little_endian {
+                    value.to_le_bytes()
+                } else {
+                    value.to_be_bytes()
+                };
+                out.extend_from_slice(&bytes);
+            }
+        }
+        out
+    }
+
+    fn decoded_rgb(data: &[u8]) -> (u32, u32, Vec<[u8; 3]>) {
+        let image = image::load_from_memory(data).unwrap();
+        let rgb = image.to_rgb8();
+        (
+            rgb.width(),
+            rgb.height(),
+            rgb.as_raw()
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|c| [c[0], c[1], c[2]])
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_pfm_grey_decodes_through_the_f_clamp() {
+        // Fractions truncate, negatives and out-of-range values clamp, and
+        // the stored bottom row comes out last (top-to-bottom).
+        let data = pfm("Pf", 3, &[&[0.0, 128.0, 255.0], &[300.0, -5.0, 0.5]], true);
+        let out = normalize(&data).unwrap();
+        assert!(matches!(out, Normalized::Png(_)));
+        assert_eq!(
+            decoded_rgb(out.as_bytes()),
+            (
+                3,
+                2,
+                vec![
+                    [0, 0, 0],
+                    [128, 128, 128],
+                    [255, 255, 255],
+                    [255, 255, 255],
+                    [0, 0, 0],
+                    [0, 0, 0],
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn a_pfm_grey_big_endian_decodes_the_same() {
+        let data = pfm("Pf", 2, &[&[10.5, 20.9], &[254.5, -1.0]], false);
+        let out = normalize(&data).unwrap();
+        assert_eq!(
+            decoded_rgb(out.as_bytes()),
+            (2, 2, vec![[10, 10, 10], [20, 20, 20], [254, 254, 254], [0, 0, 0]])
+        );
+    }
+
+    #[test]
+    fn a_pfm_rgb_is_refused_as_unidentified() {
+        // A valid `PF` (RGB) file in either byte order: Pillow's PPM plugin
+        // accepts only `Pf`, so `serve/engine/vision.py::Vision._converted`
+        // answers with the unidentified-format text (verified against it
+        // on these same bytes).
+        for little_endian in [true, false] {
+            let data = pfm(
+                "PF",
+                2,
+                &[
+                    &[255.0, 128.0, 0.0, 300.0, -10.0, 12.5],
+                    &[0.5, 255.0, 255.0, 0.0, 0.0, 0.0],
+                ],
+                little_endian,
+            );
+            let error = normalize(&data).unwrap_err();
+            assert_eq!(
+                error.message,
+                "the image could not be read: not a format this server decodes"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pfm_sample_conversion_truncates_then_clamps() {
+        assert_eq!(pfm_sample_to_u8(0.5), 0);
+        assert_eq!(pfm_sample_to_u8(1.5), 1);
+        assert_eq!(pfm_sample_to_u8(127.5), 127);
+        assert_eq!(pfm_sample_to_u8(254.5), 254);
+        assert_eq!(pfm_sample_to_u8(255.5), 255);
+        assert_eq!(pfm_sample_to_u8(300.0), 255);
+        assert_eq!(pfm_sample_to_u8(-0.5), 0);
+        assert_eq!(pfm_sample_to_u8(-5.0), 0);
+        assert_eq!(pfm_sample_to_u8(f32::NAN), 0);
+        assert_eq!(pfm_sample_to_u8(f32::INFINITY), 255);
+        assert_eq!(pfm_sample_to_u8(f32::NEG_INFINITY), 0);
+    }
+
+    #[test]
+    fn a_pfm_header_is_bomb_and_budget_checked_before_loading() {
+        let error = normalize(b"Pf\n20000 20000\n-1.0\n").unwrap_err();
+        assert_eq!(error.message, "the image is larger than 64 megapixels");
+        let error = normalize(b"Pf\n10000 10000\n-1.0\n").unwrap_err();
+        assert_eq!(
+            error.message,
+            "the image is 10000x10000 pixels; the limit is 64 megapixels"
+        );
+        let error = normalize(b"Pf\n178956971 1\n-1.0\n").unwrap_err();
+        assert_eq!(error.message, "the image is larger than 64 megapixels");
+        let error = normalize(b"Pf\n178956970 1\n-1.0\n").unwrap_err();
+        assert_eq!(
+            error.message,
+            "the image is 178956970x1 pixels; the limit is 64 megapixels"
+        );
+    }
+
+    #[test]
+    fn a_pam_is_refused_as_unidentified() {
+        // The `image` crate's PNM decoder reads P7; Pillow has no PAM
+        // plugin, so Python refuses it.
+        let mut data = b"P7\nWIDTH 1\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n".to_vec();
+        data.extend_from_slice(&[10, 20, 30]);
+        let error = normalize(&data).unwrap_err();
+        assert_eq!(
+            error.message,
+            "the image could not be read: not a format this server decodes"
+        );
+    }
+
+    #[test]
+    fn a_broken_pfm_is_refused_with_pillows_text() {
+        // Header `ValueError`s reach the client raw (recorded from Python
+        // in the `pfm_error_*` goldens); only the truncation `OSError` is
+        // wrapped.
+        let error = normalize(b"Pf\n1 1\n0.0\n\x00\x00\x00\x00").unwrap_err();
+        assert_eq!(error.message, "scale must be finite and non-zero");
+        let mut truncated = b"Pf\n2 1\n-1.0\n".to_vec();
+        truncated.extend_from_slice(&1.0f32.to_le_bytes());
+        let error = normalize(&truncated).unwrap_err();
+        assert_eq!(
+            error.message,
+            "the image could not be read (image file is truncated (4 bytes not processed))"
+        );
     }
 
     #[test]

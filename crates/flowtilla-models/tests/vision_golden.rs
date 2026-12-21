@@ -138,6 +138,57 @@ fn lossless_conversions_match_the_reference_pixels_exactly() {
 }
 
 #[test]
+fn the_pfm_grey_goldens_match() {
+    let doc = goldens();
+    // PFM grey `Pf`, little- and big-endian: the port's output PNG must
+    // decode to the reference's pixels, out-of-range values and fractions
+    // included.
+    for name in ["pfm_grey_le", "pfm_grey_be", "pfm_comment_header"] {
+        let case = case(&doc, name);
+        let data = hex(case["input_hex"].as_str().unwrap());
+        let out = normalize(&data).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            matches!(out, Normalized::Png(_)),
+            "{name}: a PFM must come out converted"
+        );
+        let (w, h, pixels) = decoded_rgb(out.as_bytes());
+        assert_eq!(
+            (w, h),
+            (json_u32(&case["out_w"]), json_u32(&case["out_h"])),
+            "{name} size"
+        );
+        let want: Vec<[u8; 3]> = case["pixels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| [json_u8(&p[0]), json_u8(&p[1]), json_u8(&p[2])])
+            .collect();
+        assert_eq!(pixels, want, "{name} pixels");
+    }
+}
+
+#[test]
+fn every_error_golden_matches_pythons_text() {
+    let doc = goldens();
+    // Every case with a recorded `error` - the `PF`/`P7` refusals and the
+    // `pfm_error_*` header/truncation cases - must give Python's text
+    // exactly, byte for byte (raw `ValueError` header texts, the wrapped
+    // truncation `OSError`, and the unidentified-format text alike).
+    let mut checked = 0;
+    for case in cases(&doc) {
+        let Some(error) = case["error"].as_str() else {
+            continue;
+        };
+        let name = case["name"].as_str().unwrap();
+        let data = hex(case["input_hex"].as_str().unwrap());
+        let actual = normalize(&data).unwrap_err();
+        assert_eq!(actual.message, error, "{name} error text");
+        checked += 1;
+    }
+    assert!(checked >= 15, "only {checked} error cases ran");
+}
+
+#[test]
 fn the_jpeg_orientation_cases_come_out_upright() {
     let doc = goldens();
     // No tag and tag 1: the JPEG goes through untouched (vision.py 357-359).

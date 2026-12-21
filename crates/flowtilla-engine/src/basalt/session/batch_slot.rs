@@ -103,10 +103,11 @@ impl BatchCore {
         if self.events.left {
             self.generator_exit(now, board, out);
         }
-        // Replay the lines that beat the BADM, in order, through the stream itself
-        // (Python's queue read, process_batch.py:421). Stop feeding once the stream
-        // has ended (a replayed BDONE): what is left is dropped, and the buffer is
-        // empty either way.
+        // Replay the lines that beat the BADM, in order, through the stream itself:
+        // the stream reads the same queue
+        // (`serve/engine/process_batch.py::EngineBatch._generate_batched`). Stop feeding
+        // once the stream has ended (a replayed BDONE): what is left is dropped, and the
+        // buffer is empty either way.
         while let Some(line) = self.slot_early.pop_front() {
             if !matches!(self.state, BatchState::SlotStream(_)) {
                 continue;

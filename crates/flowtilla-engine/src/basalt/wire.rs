@@ -327,6 +327,20 @@ fn parse_logprobs(rest: &[&str]) -> Option<Logprobs> {
 }
 
 impl EngineLine {
+    /// The batch slot a slot line names: `BT <slot> ..`, `BP <slot> ..` and `BDONE <slot> ..`
+    /// carry one; every other line is `None`. Python's reader routes exactly these three
+    /// kinds to the slot's queue (`serve/engine/process_run.py::EngineRun.read_output`).
+    #[must_use]
+    pub fn batch_slot(&self) -> Option<i64> {
+        if let Self::Bt { slot, .. } | Self::Bp { slot, .. } = self {
+            return Some(*slot);
+        }
+        if let Self::Bdone(done) = self {
+            return Some(done.slot);
+        }
+        None
+    }
+
     /// One framed line of the engine's stdout.  The framing (`\n` alone, a trailing `\r` removed, a `\r` inside the
     /// line as data) is `unframe`; the kinds are the `startswith` checks of `_pump` (process.py:515-585) and the
     /// control readers (process.py:1096-1150, 1763-1790, 2075-2120).

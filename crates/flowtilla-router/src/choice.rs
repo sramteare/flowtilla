@@ -356,6 +356,11 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
         }
     }
     // R1.5 step 2: the least loaded of every placement of every group.
+    // P6.5 `fewest-tokens` (rule R1.5 step 2 only): fill `cached_tokens`
+    // and `streak` only when the policy is not the ported one, so the
+    // ported path makes no new reads.
+    let policy = SwapPolicy::from_config(core.config.swap_fewest_tokens, core.config.swap_fairness);
+    let fewest = !matches!(policy, SwapPolicy::Ported);
     let facts: Vec<ResidentFacts> = core
         .residents
         .iter()
@@ -366,6 +371,12 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
             queued: queued_turns(core, resident),
             conflicts_head: false,
             hold: false,
+            cached_tokens: if fewest { core.cached_tokens(resident) } else { 0 },
+            streak: if fewest {
+                core.victim_streak.get(&resident).copied().unwrap_or(0)
+            } else {
+                0
+            },
         })
         .collect();
     let mut candidates: Vec<Candidate> = Vec::new();
@@ -389,7 +400,7 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
             });
         }
     }
-    if let Some(pick) = swap_policy::busy_pick(SwapPolicy::default(), &candidates, &facts) {
+    if let Some(pick) = swap_policy::busy_pick(policy, &candidates, &facts) {
         let at = pick.group;
         let keys: Vec<(f64, f64)> = groups[at]
             .placements
@@ -708,6 +719,21 @@ fn groups_of(core: &Core, model: ModelId) -> Vec<Group> {
 /// itself and the walk ends.
 fn cards_of(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Cards {
     let entry = core.models.get(&model)?;
+    // A resident's engine stands on its active placement, so its cards are
+    // that placement's cards and it never needs a pick. Going through
+    // `placement_of` here would re-pick (R1.7 step 2) when a stale entry in
+    // `core.choice` meets a held active placement, and that pick reads the
+    // other residents through `free_of` / `load_of` back into `cards_of`,
+    // recursing until the stack overflows (docs/followups.md, #298
+    // follow-up). For every other resident `placement_of` already answers
+    // its standing placement (R1.7 steps 1 and 3), so only the step-2 case
+    // changes: a resident whose pick went stale is read where its engine
+    // really is.
+    if core.residents.contains(&model) {
+        if let Some(active) = entry.active {
+            return placement_cards(core, active);
+        }
+    }
     if !entry.placements.is_empty() {
         let before = before_of(waiting_before, model);
         let (placement, _) = placement_of(core, model, before)?;

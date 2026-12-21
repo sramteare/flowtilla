@@ -26,7 +26,7 @@
     clippy::unwrap_used
 )]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,7 +45,8 @@ use flowtilla_engine::generate::{
 use flowtilla_engine::outcome::{EngineError, EngineResult};
 use flowtilla_engine::shaping::{cut, finish_stops, StopMatcher};
 use flowtilla_models::parse::{Event, EventKind};
-use flowtilla_router::api::{ModelId, ReplicaBackend};
+use flowtilla_router::api::{ModelId, ReplicaBackend, ReplicaId};
+use flowtilla_server::facts::EngineFacts;
 use flowtilla_server::model_text::ModelText;
 use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::{json, Value};
@@ -1409,4 +1410,213 @@ async fn a_non_ascii_mid_stream_message_is_escaped() {
         "the escaped message is in the raw frame: {raw}"
     );
     assert!(!raw.contains('\u{e0}'), "the raw byte is escaped, not written as it is");
+}
+
+// `count_tokens` with media: Python runs the media checks and then counts the
+// encoded media (`serve/handler_raw.py::_count_tokens`,
+// `serve/service_prompt.py::ServicePrompt.count_media_tokens`); this server
+// cannot encode media on this route, so a request that passes the checks is
+// refused instead of answered with a short count, and one that fails them is
+// refused with the generation route's own words.
+
+const COUNT_TOKENS_NO_VISION: &str = "this server was started without image input (--vision), so it cannot read images";
+const COUNT_TOKENS_SYSTEM_IMAGE: &str = "a system prompt cannot hold an image";
+const COUNT_TOKENS_NO_VIDEO: &str = "this model reads no video";
+const COUNT_TOKENS_VIDEO_OFF: &str = "this server cannot read video: FFmpeg not found";
+const COUNT_TOKENS_MEDIA_UNSUPPORTED: &str =
+    "counting tokens for a request with images or videos is not supported by this server yet";
+
+/// A raised server whose model answers `vision` / `reads_video` from its
+/// engine facts (the `ModelId(1)` the first resident model registers under)
+/// and counts every prompt as 7 tokens.
+async fn count_tokens_server(vision: Option<bool>, reads_video: Option<bool>) -> TestServer {
+    count_tokens_server_with_port(vision, reads_video, true).await
+}
+
+/// A raised server like [`count_tokens_server`], but with no `model_text`
+/// port for the model at all: the port lookup answers 503.
+async fn count_tokens_server_without_port(vision: Option<bool>, reads_video: Option<bool>) -> TestServer {
+    count_tokens_server_with_port(vision, reads_video, false).await
+}
+
+async fn count_tokens_server_with_port(vision: Option<bool>, reads_video: Option<bool>, with_port: bool) -> TestServer {
+    let server = TestServer::start_with(&[MODEL], vec![fake_backend(MODEL)], move |cfg| {
+        let mut facts = EngineFacts::none();
+        if let Some(vision) = vision {
+            facts = facts.with_vision(BTreeMap::from([(ModelId(1), vision)]));
+        }
+        if let Some(reads_video) = reads_video {
+            facts = facts.with_reads_video(BTreeMap::from([(ModelId(1), reads_video)]));
+        }
+        cfg.engine_facts = facts;
+        if with_port {
+            cfg.model_text.insert(ModelId(1), Arc::new(FixedCount { n: 7 }));
+        }
+    })
+    .await
+    .expect("server");
+    server.raise().await.expect("the engines start");
+    server
+}
+
+/// A raised server like [`count_tokens_server`], with the model's replica's
+/// `VIDEO ` line watch set to `line` and the model's replica booked
+/// (`EngineFacts::with_video` / `with_replicas`, as `mv1b_status`'s
+/// `wired_facts` fills them), so `count_tokens` reads the encoder's video
+/// state through `model_video_state`. The sender rides out so the watch
+/// stays live for the test's request.
+async fn count_tokens_server_with_video_line(
+    vision: Option<bool>,
+    reads_video: Option<bool>,
+    line: &str,
+) -> (TestServer, tokio::sync::watch::Sender<Option<String>>) {
+    let (tx, rx) = tokio::sync::watch::channel(Some(line.to_string()));
+    let server = TestServer::start_with(&[MODEL], vec![fake_backend(MODEL)], move |cfg| {
+        let mut facts = EngineFacts::none();
+        if let Some(vision) = vision {
+            facts = facts.with_vision(BTreeMap::from([(ModelId(1), vision)]));
+        }
+        if let Some(reads_video) = reads_video {
+            facts = facts.with_reads_video(BTreeMap::from([(ModelId(1), reads_video)]));
+        }
+        facts = facts
+            .with_video(BTreeMap::from([(ReplicaId(1), rx)]))
+            .with_replicas(BTreeMap::from([(ModelId(1), ReplicaId(1))]));
+        cfg.engine_facts = facts;
+        cfg.model_text.insert(ModelId(1), Arc::new(FixedCount { n: 7 }));
+    })
+    .await
+    .expect("server");
+    server.raise().await.expect("the engines start");
+    (server, tx)
+}
+
+fn count_tokens_image() -> Value {
+    json!({"model": MODEL, "messages": [{"role": "user", "content": [
+        {"type": "text", "text": "hi"},
+        {"type": "image", "source": {"type": "url", "url": "data:image/png;base64,iVBORw0KGgo="}}
+    ]}]})
+}
+
+fn count_tokens_system_image() -> Value {
+    json!({"model": MODEL,
+        "system": [
+            {"type": "text", "text": "be nice"},
+            {"type": "image", "source": {"type": "url", "url": "data:image/png;base64,iVBORw0KGgo="}}
+        ],
+        "messages": [{"role": "user", "content": "hi"}]})
+}
+
+fn count_tokens_video() -> Value {
+    json!({"model": MODEL, "messages": [{"role": "user", "content": [
+        {"type": "text", "text": "hi"},
+        {"type": "video", "source": {"type": "url", "url": "data:video/mp4;base64,AAAA"}}
+    ]}]})
+}
+
+fn assert_count_tokens_refusal(status: u16, body: &Value, message: &str) {
+    assert_eq!(400, status, "the media refusal: {body}");
+    assert_eq!(
+        *body,
+        json!({"error": {"type": "invalid_request_error", "message": message}}),
+        "the full refusal body"
+    );
+}
+
+/// An image on a model whose vision fact is `Some(false)` answers the
+/// no-vision refusal (`serve/service_prompt.py::ServicePrompt._check_images`).
+#[tokio::test]
+async fn count_tokens_with_an_image_on_a_model_without_vision_is_refused() {
+    let server = count_tokens_server(Some(false), None).await;
+    let (status, body) = server.post("/v1/messages/count_tokens", count_tokens_image()).await;
+    assert_count_tokens_refusal(status, &body, COUNT_TOKENS_NO_VISION);
+}
+
+/// An image in the `system` prompt with vision on answers the system-image
+/// refusal (`serve/service_prompt.py::ServicePrompt._check_images`).
+#[tokio::test]
+async fn count_tokens_with_an_image_in_the_system_prompt_is_refused() {
+    let server = count_tokens_server(Some(true), None).await;
+    let (status, body) = server
+        .post("/v1/messages/count_tokens", count_tokens_system_image())
+        .await;
+    assert_count_tokens_refusal(status, &body, COUNT_TOKENS_SYSTEM_IMAGE);
+}
+
+/// A video on a model that reads no video answers its refusal
+/// (`serve/service_prompt.py::ServicePrompt._check_videos`).
+#[tokio::test]
+async fn count_tokens_with_a_video_on_a_model_that_reads_no_video_is_refused() {
+    let server = count_tokens_server(Some(true), Some(false)).await;
+    let (status, body) = server.post("/v1/messages/count_tokens", count_tokens_video()).await;
+    assert_count_tokens_refusal(status, &body, COUNT_TOKENS_NO_VIDEO);
+}
+
+/// An image with vision on passes the media checks and answers the
+/// not-supported refusal, not a short count.
+#[tokio::test]
+async fn count_tokens_with_an_image_and_vision_on_is_refused_as_unsupported() {
+    let server = count_tokens_server(Some(true), None).await;
+    let (status, body) = server.post("/v1/messages/count_tokens", count_tokens_image()).await;
+    assert_count_tokens_refusal(status, &body, COUNT_TOKENS_MEDIA_UNSUPPORTED);
+}
+
+/// A request without media is unchanged: 200 with the port's count.
+#[tokio::test]
+async fn count_tokens_without_media_still_counts() {
+    let server = count_tokens_server(Some(true), None).await;
+    let (status, body) = server.post("/v1/messages/count_tokens", ask(false)).await;
+    assert_eq!(
+        (200, json!({"input_tokens": 7})),
+        (status, body),
+        "no media counts as before"
+    );
+}
+
+/// A video with vision on and `reads_video` on passes the media checks and
+/// answers the not-supported refusal, not a short count.
+#[tokio::test]
+async fn count_tokens_with_a_video_and_vision_and_reads_video_on_is_refused_as_unsupported() {
+    let server = count_tokens_server(Some(true), Some(true)).await;
+    let (status, body) = server.post("/v1/messages/count_tokens", count_tokens_video()).await;
+    assert_count_tokens_refusal(status, &body, COUNT_TOKENS_MEDIA_UNSUPPORTED);
+}
+
+/// A video with vision and `reads_video` on but the replica's `VIDEO ` line
+/// `off FFmpeg not found` answers the encoder's refusal
+/// (`serve/service_prompt.py::ServicePrompt._video_state_check`, via
+/// `routes/media.rs`'s `VIDEO_STATE`), not the not-supported refusal.
+#[tokio::test]
+async fn count_tokens_with_a_video_and_an_encoder_that_cannot_read_video_is_refused() {
+    let (server, _tx) = count_tokens_server_with_video_line(Some(true), Some(true), "off FFmpeg not found").await;
+    let (status, body) = server.post("/v1/messages/count_tokens", count_tokens_video()).await;
+    assert_count_tokens_refusal(status, &body, COUNT_TOKENS_VIDEO_OFF);
+}
+
+/// A video with vision and `reads_video` on and the replica's `VIDEO ` line
+/// `on FFmpeg 8` passes the encoder check and answers the not-supported
+/// refusal.
+#[tokio::test]
+async fn count_tokens_with_a_video_and_an_encoder_that_reads_video_is_refused_as_unsupported() {
+    let (server, _tx) = count_tokens_server_with_video_line(Some(true), Some(true), "on FFmpeg 8").await;
+    let (status, body) = server.post("/v1/messages/count_tokens", count_tokens_video()).await;
+    assert_count_tokens_refusal(status, &body, COUNT_TOKENS_MEDIA_UNSUPPORTED);
+}
+
+/// An image with vision on but no text port answers the port lookup's 503
+/// before any media check: the turn Python takes first
+/// (`serve/handler_raw.py::_count_tokens`, `self._take_turn()`), not the
+/// media 400.
+#[tokio::test]
+async fn count_tokens_with_an_image_and_no_text_port_answers_503_before_the_media_refusal() {
+    let server = count_tokens_server_without_port(Some(true), None).await;
+    let (status, body) = server.post("/v1/messages/count_tokens", count_tokens_image()).await;
+    assert_eq!(
+        (
+            503,
+            json!({"error": {"type": "server_error", "message": "the model's tokenizer is not loaded here"}})
+        ),
+        (status, body),
+        "the missing port answers before the media refusal"
+    );
 }

@@ -60,6 +60,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
     reject_negative_outside_mib(settings)?;
     reject_card_share_without_co_resident(settings)?;
     reject_bad_replace_grace(settings)?;
+    reject_bad_swap_policy(settings)?;
     let max_payload = max_payload_bytes(settings)?;
     let raw_key = key_from_cli(cli)?;
     let api_key = security::api_key_of(&raw_key).map_err(|e| format!("{e}: give a key, or leave --api-key out"))?;
@@ -134,6 +135,8 @@ pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config 
         idle_sleep: idle_bound(settings.idle_sleep()),
         idle_unload: idle_bound(settings.idle_unload()),
         replace_grace: replace_grace_of(settings.args.replace_grace),
+        swap_fewest_tokens: swap_fewest_tokens_of(settings.args.swap_policy.as_deref()),
+        swap_fairness: swap_fairness_of(settings.args.swap_fairness.as_deref()),
         ..flowtilla_router::api::Config::default()
     }
 }
@@ -185,6 +188,24 @@ fn replace_grace_of(seconds: Option<f64>) -> Option<std::time::Duration> {
         return None;
     }
     std::time::Duration::try_from_secs_f64(seconds).ok()
+}
+
+/// Whether a `--swap-policy` word selects the fewest-tokens policy (P6.5):
+/// only `"fewest-tokens"` is on; `"ported"`, unset and (refused at start-up
+/// before this runs) any other word map to today's ported rule.
+fn swap_fewest_tokens_of(policy: Option<&str>) -> bool {
+    policy == Some("fewest-tokens")
+}
+
+/// The `--swap-fairness` count a word gives the router (P6.5): a positive
+/// whole number as given, else the default 3. A 0, negative, fractional or
+/// non-numeric word is refused at start-up ([`reject_bad_swap_policy`]) before
+/// this runs, so this maps any such word to the default rather than clamping.
+fn swap_fairness_of(fairness: Option<&str>) -> u32 {
+    fairness
+        .and_then(|text| text.parse::<u32>().ok())
+        .filter(|count| *count > 0)
+        .unwrap_or(3)
 }
 
 /// One model's idle-sleep facts for [`idle_announce`].
@@ -426,6 +447,30 @@ fn reject_bad_replace_grace(settings: &ModelSettings) -> Result<(), String> {
     if let Some(seconds) = settings.args.replace_grace {
         if std::time::Duration::try_from_secs_f64(seconds).is_err() {
             return Err("--replace-grace must be a number of seconds, 0 or more".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// A `--swap-policy` that is not `"ported"` or `"fewest-tokens"`, or a
+/// `--swap-fairness` that is not a positive integer (0, negative, fractional
+/// or non-numeric - command line or the config file's `"server"` section,
+/// both landing in the merged settings), is a refused start (P6.5). The
+/// router's `Config.swap_fewest_tokens`/`swap_fairness` have no safe mapping
+/// for such a value, so start-up refuses it before
+/// [`swap_fewest_tokens_of`]/[`swap_fairness_of`] run. `swap-fairness` is
+/// accepted with either policy (ignored under `ported`).
+fn reject_bad_swap_policy(settings: &ModelSettings) -> Result<(), String> {
+    if let Some(policy) = &settings.args.swap_policy {
+        if policy != "ported" && policy != "fewest-tokens" {
+            return Err(format!(
+                "--swap-policy must be \"ported\" or \"fewest-tokens\", not \"{policy}\""
+            ));
+        }
+    }
+    if let Some(fairness) = &settings.args.swap_fairness {
+        if fairness.parse::<u32>().map_or(true, |count| count == 0) {
+            return Err("--swap-fairness must be a positive integer".to_owned());
         }
     }
     Ok(())
@@ -1792,5 +1837,111 @@ mod tests {
         assert_eq!(refused(&["--replace-grace", "nan"]), want);
         assert_eq!(refused(&["--replace-grace", "inf"]), want);
         assert_eq!(refused(&["--replace-grace", "1e20"]), want);
+    }
+
+    /// The router `Config` behind a command line alone (the empty config
+    /// file's one model), as `start` builds it for `server_config`.
+    fn router_from_words(words: &[&str]) -> flowtilla_router::api::Config {
+        let given: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+        let cli = flowtilla_config::cli::parse_server_cli(&given).expect("the words parse");
+        let settings = flowtilla_config::cli::model_settings(&flowtilla_config::schema::ConfigFile::default(), &cli)
+            .expect("the settings merge")
+            .into_iter()
+            .next()
+            .expect("the empty file leaves the command line's one model");
+        router_config(&settings)
+    }
+
+    // P6.5 step A: with neither swap option given the router carries the
+    // ported rule and the default fairness of 3.
+    #[test]
+    fn swap_options_default() {
+        let default = flowtilla_router::api::Config::default();
+        assert!(!default.swap_fewest_tokens);
+        assert_eq!(default.swap_fairness, 3);
+        let router = router_from_words(&[]);
+        assert!(!router.swap_fewest_tokens);
+        assert_eq!(router.swap_fairness, 3);
+    }
+
+    #[test]
+    fn swap_policy_fewest_tokens_reaches_router_config() {
+        assert!(router_from_words(&["--swap-policy", "fewest-tokens"]).swap_fewest_tokens);
+    }
+
+    #[test]
+    fn swap_policy_ported_reaches_router_config() {
+        assert!(!router_from_words(&["--swap-policy", "ported"]).swap_fewest_tokens);
+    }
+
+    #[test]
+    fn swap_fairness_reaches_router_config() {
+        assert_eq!(router_from_words(&["--swap-fairness", "5"]).swap_fairness, 5);
+        // Accepted with either policy (ignored under `ported`).
+        let router = router_from_words(&["--swap-policy", "ported", "--swap-fairness", "5"]);
+        assert!(!router.swap_fewest_tokens);
+        assert_eq!(router.swap_fairness, 5);
+    }
+
+    #[test]
+    fn swap_policy_bogus_is_refused() {
+        let err = refused(&["--swap-policy", "bogus"]);
+        assert!(err.contains("--swap-policy"), "{err}");
+        assert!(err.contains("ported"), "{err}");
+        assert!(err.contains("fewest-tokens"), "{err}");
+    }
+
+    #[test]
+    fn swap_fairness_bad_values_are_refused() {
+        for words in [
+            vec!["--swap-fairness", "0"],
+            vec!["--swap-fairness", "-1"],
+            vec!["--swap-fairness", "2.5"],
+            vec!["--swap-fairness", "abc"],
+            vec!["--swap-fairness", "4294967296"],
+        ] {
+            let err = refused(&words);
+            assert!(err.contains("--swap-fairness"), "{words:?}: {err}");
+        }
+    }
+
+    // The `"server"` section carries both options to the router the same way
+    // the command line does, and bad file values are refused at start-up.
+    #[test]
+    fn swap_options_from_server_section() {
+        let given = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"swap-policy": "fewest-tokens", "swap-fairness": 5}
+        });
+        let (_cli, settings) = file_settings(&[], &given, "p65-swap_options_server_section.json");
+        let router = router_config(&settings);
+        assert!(router.swap_fewest_tokens);
+        assert_eq!(router.swap_fairness, 5);
+
+        let bogus = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"swap-policy": "bogus"}
+        });
+        let (cli, settings) = file_settings(&[], &bogus, "p65-swap_policy_bogus_file.json");
+        match server_config(&cli, &settings) {
+            Err(err) => {
+                assert!(err.contains("--swap-policy"), "{err}");
+                assert!(err.contains("fewest-tokens"), "{err}");
+            }
+            Ok(_) => panic!("a file \"swap-policy\": \"bogus\" must be refused"),
+        }
+
+        let fractional = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"swap-fairness": 2.5}
+        });
+        let (cli, settings) = file_settings(&[], &fractional, "p65-swap_fairness_fractional_file.json");
+        match server_config(&cli, &settings) {
+            Err(err) => assert!(err.contains("--swap-fairness"), "{err}"),
+            Ok(_) => panic!("a file \"swap-fairness\": 2.5 must be refused"),
+        }
     }
 }

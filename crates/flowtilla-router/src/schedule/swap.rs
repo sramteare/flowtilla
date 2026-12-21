@@ -783,13 +783,15 @@ fn olds_and_refusals(core: &Core, head: ModelId) -> (Vec<ModelId>, Vec<String>) 
                 queued: 0,
                 conflicts_head: choice::conflicts(core, head, resident),
                 hold: coresident::is_hold(core, resident),
+                cached_tokens: 0,
+                streak: 0,
             })
             .collect()
     } else {
         Vec::new()
     };
     let olds = swap_policy::victims(
-        SwapPolicy::default(),
+        SwapPolicy::from_config(core.config.swap_fewest_tokens, core.config.swap_fairness),
         head,
         core.config.co_resident,
         core.current,
@@ -812,6 +814,37 @@ fn olds_and_refusals(core: &Core, head: ModelId) -> (Vec<ModelId>, Vec<String>) 
         }
     }
     (olds, refusal_lines)
+}
+
+/// P6.5 `fewest-tokens` fairness book (rule R1.5 step 2): only under
+/// `fewest-tokens` with co-resident on, each resident old's streak grows by
+/// one (saturating) and every other resident's entry is dropped. A swap
+/// with no olds ends nobody, so it is not a victim choice and changes
+/// nothing. Non-resident models keep their entry. Called right after
+/// `swap.op` is set in [`start_swap`], so the `olds` read here are the ones
+/// read before any state change.
+fn record_victim_streaks(core: &mut Core) {
+    if !matches!(
+        SwapPolicy::from_config(core.config.swap_fewest_tokens, core.config.swap_fairness),
+        SwapPolicy::FewestTokens { .. }
+    ) {
+        return;
+    }
+    if !core.config.co_resident {
+        return;
+    }
+    let olds: Vec<ModelId> = core.swap.as_ref().map_or_else(Vec::new, |swap| swap.olds.clone());
+    if olds.is_empty() {
+        return;
+    }
+    for resident in core.residents.clone() {
+        if olds.contains(&resident) {
+            let entry = core.victim_streak.entry(resident).or_insert(0);
+            *entry = entry.saturating_add(1);
+        } else {
+            core.victim_streak.remove(&resident);
+        }
+    }
 }
 
 /// Start the swap to `head` (T13 step 8, rule S2): the record, and the one
@@ -963,6 +996,9 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
     if let Some(swap) = core.swap.as_mut() {
         swap.op = Some(op);
     }
+    // P6.5 `fewest-tokens` fairness book: the swap has really opened now
+    // (every early return above cancels it).
+    record_victim_streaks(core);
     // Card-share fallback (docs/card-share-design.md): an old ended for the
     // head on a card the pair would have shared had only the total or the
     // free-VRAM rule (or a third model) not failed says so, once per old. The

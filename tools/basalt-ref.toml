@@ -403,6 +403,7 @@ python = [
 rust = [
   "crates/flowtilla-engine/src/basalt/pack.rs",
   "crates/flowtilla-server/src/main.rs",
+  "crates/flowtilla-server/src/launch.rs",
 ]
 
 [goldens.literals_fixtures]
@@ -598,6 +599,14 @@ rust = [
   "crates/flowtilla-server/src/telemetry/prom.rs",
   "crates/flowtilla-server/src/telemetry/totals.rs",
 ]
+
+[goldens.mistral5_split_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-models/tests/data/mistral5/split_corpus.json"]
+args = []
+family = "models"
+python = ["serve/server.py::tokenizer_of"]
+rust = ["crates/flowtilla-models/src/bpe.rs"]
 
 [goldens.museglimmer_fixtures]
 ref = "v0.10.0"

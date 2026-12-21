@@ -1,9 +1,12 @@
 //! Slot lines that beat the `BADM`: the `BGEN` goes out on stdout before the slot's
 //! `BT`/`BP`/`BDONE`, and the pumps forward the channels in either order, so a slot
 //! line can reach the admission read before the `BADM` admits it. Python's
-//! `slot_q[slot]` (`process_run.py:141-143`) holds it until the stream reads the
-//! queue (`process_batch.py:421`); the core's `slot_early` buffer does the same,
-//! drained at every `BGEN` (`process_batch.py:321-322`).
+//! `slot_q[slot]` (`serve/engine/process_run.py::EngineRun.read_output`) holds it
+//! until the stream reads the same queue
+//! (`serve/engine/process_batch.py::EngineBatch._generate_batched`); the core's
+//! `slot_early` buffer does the same, and the admission drains the slot queue
+//! right before every `BGEN`
+//! (`serve/engine/process_batch.py::EngineBatch._generate_batched`).
 
 use flowtilla_engine::basalt::session::batch::BatchCore;
 use flowtilla_engine::basalt::session::{Core, End, Input, Output, SlotBoard};
@@ -129,7 +132,8 @@ fn a_slot_line_for_another_slot_is_not_buffered() {
 /// The gave-way case (not a `BWAIT`): the admission read gives way (`BYIELD 1`),
 /// a `BT` of the yielded read beats the `BADM`, `YIELDED` and `BADM 1 0` end the
 /// read, and the give-way re-ask re-sends `BGEN` for the same slot. Python
-/// drains the slot queue before every `BGEN` (process_batch.py:321-322), so
+/// drains the slot queue right before every `BGEN`
+/// (`serve/engine/process_batch.py::EngineBatch._generate_batched`), so
 /// `send_admission` clears `slot_early`: the buffered old window must never
 /// replay into the new admission, and only the new `BT`'s tokens yield.
 #[test]

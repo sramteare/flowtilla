@@ -654,3 +654,8 @@ reason = "the golden-corpus runner walks every v0.10.0 tool-call case kind in on
 path = "crates/flowtilla-server/src/main.rs"
 lints = ["clippy::too_many_lines"]
 reason = "EU8: the launch-flag probe threads its cache and the config path through start-up's three long steps (run, checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"
+
+[[allow]]
+path = "crates/flowtilla-server/src/launch.rs"
+lints = ["clippy::too_many_lines"]
+reason = "EU8 (moved from main.rs by T3.1): the launch-flag probe threads its cache and the config path through start-up's two long steps (checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"

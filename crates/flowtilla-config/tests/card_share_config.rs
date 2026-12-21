@@ -173,7 +173,7 @@ fn kv_pool_file_off_refused() {
 #[test]
 fn kv_pool_file_zero_refused() {
     let msg = refusal(
-        "zero",
+        "kv_zero",
         &[],
         Some(&json!({"models": [{"model": "a.basalt", "kv-pool": 0}]})),
     );
@@ -183,7 +183,7 @@ fn kv_pool_file_zero_refused() {
 #[test]
 fn kv_pool_file_negative_refused() {
     let msg = refusal(
-        "negative",
+        "kv_negative",
         &[],
         Some(&json!({"models": [{"model": "a.basalt", "kv-pool": -5}]})),
     );
@@ -193,7 +193,7 @@ fn kv_pool_file_negative_refused() {
 #[test]
 fn kv_pool_file_float_refused() {
     let msg = refusal(
-        "float",
+        "kv_float",
         &[],
         Some(&json!({"models": [{"model": "a.basalt", "kv-pool": 1.5}]})),
     );
@@ -279,7 +279,7 @@ fn card_share_cli_accepted() {
 #[test]
 fn card_share_in_entry_refused() {
     let msg = refusal(
-        "entry",
+        "card_entry",
         &[],
         Some(&json!({"models": [{"model": "a.basalt", "card-share": true}]})),
     );

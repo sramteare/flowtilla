@@ -33,45 +33,14 @@ pub(super) const ROOM_WAIT_POLL_S: f64 = 1.0;
 impl BatchCore {
     /// Hold a slot line that reached this core before the state that reads the
     /// slot: only a `BT`/`BP`/`BDONE` for this core's `admit_slot` waits in
-    /// `slot_early` (Python's `slot_q[slot]`, `process_run.py:141-143`); every
+    /// `slot_early` (Python's `slot_q[slot]`,
+    /// `serve/engine/process_run.py::EngineRun.read_output`); every
     /// other line is dropped as before.
     pub(super) fn buffer_early_slot(&mut self, line: L) {
         let Some(slot) = self.admit_slot else {
             return;
         };
-        let line_slot = match &line {
-            L::Bt { slot: s, .. } | L::Bp { slot: s, .. } => Some(*s),
-            L::Bdone(b) => Some(b.slot),
-            L::Ready { .. }
-            | L::Info(_)
-            | L::Video { .. }
-            | L::AutoFlags(_)
-            | L::Pt { .. }
-            | L::Pp { .. }
-            | L::Pl { .. }
-            | L::Resume(_)
-            | L::Logprobs(_)
-            | L::Token(_)
-            | L::Done(_)
-            | L::Badm { .. }
-            | L::Bwait(_)
-            | L::Yielded { .. }
-            | L::PromptHandle { .. }
-            | L::PromptErr(_)
-            | L::Pmatch { .. }
-            | L::Vram(_)
-            | L::TraceOk(_)
-            | L::TraceErr(_)
-            | L::EncOk(_)
-            | L::EncErr(_)
-            | L::Conv(_)
-            | L::Xslot(_)
-            | L::Xmap(_)
-            | L::Xgap(_)
-            | L::Reused(_)
-            | L::Err(_)
-            | L::Other(_) => None,
-        };
+        let line_slot = line.batch_slot();
         if line_slot == Some(i64::try_from(slot).unwrap_or(i64::MAX)) {
             self.slot_early.push_back(line);
         }
@@ -149,8 +118,9 @@ impl BatchCore {
                 ids,
             },
         };
-        // Python drains the slot's queue right before every BGEN (process_batch.py:321-322),
-        // including the re-send after a BWAIT: a line buffered before this send is gone.
+        // Python drains the slot's queue right before every BGEN
+        // (`serve/engine/process_batch.py::EngineBatch._generate_batched`), including the
+        // re-send after a BWAIT: a line buffered before this send is gone.
         self.slot_early.clear();
         out.push(Output::Send(cmd)); // P1672-1674
         if let Some(s) = self.admit_slot {

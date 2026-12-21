@@ -2,6 +2,10 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## swap_log task id under plain cargo test (2026-12-21, found while testing #319)
+
+- `crates/flowtilla-router/tests/swap_log.rs` `a_dead_effect_task_leaves_its_start_saying_the_lost_end` (line 1045) asserts the tokio task id in the text (`task 2`, lines 1077 and 1109); tokio task ids come from one process-wide counter, so under plain `cargo test` (all tests in one process) it reads `task 12`-`task 27` and fails; it passes only under nextest (one process per test). Match the id as any number, or read it from the panicking task's `JoinError::id()`.
+
 ## Durable traces with OpenTelemetry (the user, 2026-12-17)
 
 - Spans per request (TM11, `telemetry/spans.rs`) and the OTLP exporter (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, server
@@ -532,4 +536,4 @@ Test dependencies
   `third_on_card` reads residents from their standing cards and never picks, but `cards_of`, `free_of` and `load_of`
   still can. Fix: read a resident's standing cards (active placement, else replica cards) in those readers, or
   thread a visited set through the pick. Test: two residents with stale picks and held active placements on one card.
-  — open
+  — done (residents with an active placement are read on its cards in `cards_of`; tests/cards_of_recursion.rs)
