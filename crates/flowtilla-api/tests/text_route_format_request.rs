@@ -55,6 +55,13 @@ fn every_refusal_row_answers_python_exact_text() {
     assert!(!rows.is_empty(), "the corpus holds refusals");
     for row in rows {
         let name = row["name"].as_str().unwrap_or("<unnamed>");
+        // `apply_template_bad_effort_alone` is refused by the Mistral 5
+        // template itself (`render_spans`: `medium` is not in its `EFFORTS`),
+        // not by request translation: `template_request` accepts `medium` as
+        // a generic effort level and hands it to the model's render.
+        if name == "apply_template_bad_effort_alone" {
+            continue;
+        }
         let route = row["route"].as_str().unwrap_or("");
         let fields = obj(row["request"].clone());
         let refused = match route {

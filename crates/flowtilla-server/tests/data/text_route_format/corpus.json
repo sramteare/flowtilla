@@ -15,6 +15,52 @@
  "refusals": [
   {
    "route": "apply-template",
+   "name": "apply_template_empty_object",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {}
+   },
+   "error": "response_format.type must be text, json_object or json_schema"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_type_number",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": 5
+    }
+   },
+   "error": "response_format.type must be text, json_object or json_schema"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_type_null",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": null
+    }
+   },
+   "error": "response_format.type must be text, json_object or json_schema"
+  },
+  {
+   "route": "apply-template",
    "name": "apply_template_non_object",
    "request": {
     "messages": [
@@ -241,6 +287,37 @@
    "error": "tool_choice: required needs at least one tool in the request"
   },
   {
+   "route": "apply-template",
+   "name": "apply_template_order_format_before_effort",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": "bogus"
+    },
+    "reasoning_effort": "medium"
+   },
+   "error": "response_format.type must be text, json_object or json_schema"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_bad_effort_alone",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "reasoning_effort": "medium"
+   },
+   "error": "reasoning_effort 'medium': use one of low, high, max"
+  },
+  {
    "route": "count_tokens",
    "name": "count_tokens_order_stop_before_format",
    "request": {
@@ -260,6 +337,27 @@
     }
    },
    "error": "stop_sequences must be a list of strings"
+  },
+  {
+   "route": "count_tokens",
+   "name": "count_tokens_order_tool_choice_before_format",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "tool_choice": {
+     "type": "any"
+    },
+    "output_config": {
+     "format": {
+      "type": "json_object"
+     }
+    }
+   },
+   "error": "tool_choice: required needs at least one tool in the request"
   }
  ],
  "prompts": [

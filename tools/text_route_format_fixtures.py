@@ -44,6 +44,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 import importlib.util as _pin_importlib
 sys.dont_write_bytecode = True
@@ -59,13 +60,11 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from tools.model_file import ModelFile  # noqa: E402
 from serve.server import tokenizer_of  # noqa: E402
-from serve.api.structured import check_format, anthropic_format  # noqa: E402
-from serve.frontend import anthropic_to_messages, openai_to_messages  # noqa: E402
+from serve.api.structured import anthropic_format, check_format  # noqa: E402
+from serve.handler_raw import RawRoutes  # noqa: E402
 from serve.models import dialect_for  # noqa: E402
 from serve.models.mistral5 import Mistral5Template  # noqa: E402
 from serve.prompt import PromptText  # noqa: E402
-from serve.tool_calls import forced_call  # noqa: E402
-from serve.util.text import stop_strings  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "crates/flowtilla-server/tests/data/text_route_format/corpus.json"
@@ -127,10 +126,48 @@ def refuse(call):
     raise AssertionError("the fixture was expected to refuse")
 
 
+class _Reached(Exception):
+    """The handler got past every request check to the render or the count."""
+
+
+def _routes():
+    """`RawRoutes` methods run on a stub: real request checks, the real Mistral 5 dialect and template;
+    the render raises `_Reached` once the template accepted the kwargs."""
+    def render_text(messages, tools, kwargs):
+        Mistral5Template().render_spans(messages, tools, **kwargs)
+        raise _Reached()
+
+    def encode_prompt(messages, tools, kwargs, force=None):
+        raise _Reached()
+
+    svc = types.SimpleNamespace(
+        dialect=dialect_for("mistral5"),
+        anthropic_think_unasked=True,
+        thinking_kwargs=lambda kw: kw,
+        render_text=render_text,
+        encode_prompt=encode_prompt,
+    )
+    return types.SimpleNamespace(svc=svc, _json=lambda status, body: None)
+
+
+def handler_refuse(method, req):
+    """The `str(e)` of the `ValueError` the real `RawRoutes` method raises for `req`."""
+    try:
+        method(_routes(), req)
+    except _Reached:
+        raise AssertionError(f"{method.__name__} was expected to refuse {req!r}")
+    except ValueError as e:
+        return str(e)
+    raise AssertionError(f"{method.__name__} returned without a refusal")
+
+
 def refusals():
     rows = []
     # `/apply-template`: `check_format(req.get("response_format"))`.
     for name, fmt in [
+        ("apply_template_empty_object", {}),
+        ("apply_template_type_number", {"type": 5}),
+        ("apply_template_type_null", {"type": None}),
         ("apply_template_non_object", "x"),
         ("apply_template_bogus_type", {"type": "bogus"}),
         ("apply_template_json_schema_no_spec", {"type": "json_schema"}),
@@ -168,37 +205,27 @@ def refusals():
             "request": {"messages": MESSAGES, **part},
             "error": refuse(lambda part=part: anthropic_format(part)),
         })
-    # Order: the handler's steps in Python's order, so the first refusal wins.
-    # `/apply-template` runs `forced_call` before `check_format`.
-    order = {"messages": MESSAGES, "tool_choice": "required", "response_format": "x"}
-
-    def apply_order(req=order):
-        messages, tools, _kw = openai_to_messages(req)
-        forced_call(req.get("tool_choice"), tools, dialect_for("mistral5").forced_opening)
-        check_format(req.get("response_format"))
-
-    rows.append({
-        "route": "apply-template",
-        "name": "apply_template_order_tool_choice_before_format",
-        "request": order,
-        "error": refuse(apply_order),
-    })
-    # `/v1/messages/count_tokens` runs `stop_strings` before `anthropic_format`.
-    order = {"messages": MESSAGES, "stop_sequences": [1],
-             "output_config": {"format": {"type": "json_object"}}}
-
-    def count_order(req=order):
-        _messages, tools, _kw = anthropic_to_messages(req, True)
-        forced_call(req.get("tool_choice"), tools, dialect_for("mistral5").forced_opening)
-        stop_strings(req)
-        anthropic_format(req)
-
-    rows.append({
-        "route": "count_tokens",
-        "name": "count_tokens_order_stop_before_format",
-        "request": order,
-        "error": refuse(count_order),
-    })
+    # Order: the real handler methods, so the first refusal wins.
+    for name, method, req in [
+        ("apply_template_order_tool_choice_before_format", RawRoutes._apply_template,
+         {"messages": MESSAGES, "tool_choice": "required", "response_format": "x"}),
+        ("apply_template_order_format_before_effort", RawRoutes._apply_template,
+         {"messages": MESSAGES, "response_format": {"type": "bogus"}, "reasoning_effort": "medium"}),
+        ("apply_template_bad_effort_alone", RawRoutes._apply_template,
+         {"messages": MESSAGES, "reasoning_effort": "medium"}),
+        ("count_tokens_order_stop_before_format", RawRoutes._count_tokens,
+         {"messages": MESSAGES, "stop_sequences": [1],
+          "output_config": {"format": {"type": "json_object"}}}),
+        ("count_tokens_order_tool_choice_before_format", RawRoutes._count_tokens,
+         {"messages": MESSAGES, "tool_choice": {"type": "any"},
+          "output_config": {"format": {"type": "json_object"}}}),
+    ]:
+        rows.append({
+            "route": "apply-template" if method is RawRoutes._apply_template else "count_tokens",
+            "name": name,
+            "request": req,
+            "error": handler_refuse(method, req),
+        })
     return rows
 
 

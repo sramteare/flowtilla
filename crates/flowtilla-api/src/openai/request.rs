@@ -1402,7 +1402,7 @@ pub(crate) fn check_format(value: Option<&Value>) -> Result<ResponseFormat, Stri
         return Err("response_format must be an object".to_string());
     };
     match format.get("type").and_then(Value::as_str) {
-        Some("text") | None => Ok(ResponseFormat::None),
+        Some("text") => Ok(ResponseFormat::None),
         Some("json_object") => Ok(ResponseFormat::JsonObject),
         Some("json_schema") => {
             let Some(spec) = format.get("json_schema").and_then(Value::as_object) else {
@@ -1429,7 +1429,7 @@ pub(crate) fn check_format(value: Option<&Value>) -> Result<ResponseFormat, Stri
                 strict: spec.get("strict").and_then(Value::as_bool).unwrap_or(false),
             })
         }
-        Some(_) => Err("response_format.type must be text, json_object or json_schema".to_string()),
+        None | Some(_) => Err("response_format.type must be text, json_object or json_schema".to_string()),
     }
 }
 
