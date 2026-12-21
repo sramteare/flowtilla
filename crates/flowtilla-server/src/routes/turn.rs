@@ -174,10 +174,10 @@ struct MonitorWriter {
 }
 
 impl MonitorWriter {
-    /// Parse one frame and send it as `MonitorEat`, skipping what is not an
+    /// Parse one frame into a `MonitorEat` item, skipping what is not an
     /// item. The API by route: chat `Openai`, responses `Responses`,
     /// messages `Anthropic` with the event name as the first `Value`.
-    fn eat_frame(&self, frame: &str) {
+    fn eat_frame(&self, frame: &str) -> Option<crate::telemetry::EatItem> {
         let mut event: Option<String> = None;
         let mut data: Option<String> = None;
         for line in frame.lines() {
@@ -187,29 +187,25 @@ impl MonitorWriter {
                 data = Some(payload.trim().to_string());
             }
         }
-        let Some(data) = data else {
-            return;
-        };
+        let data = data?;
         if data == "[DONE]" {
-            return;
+            return None;
         }
-        let Ok(parsed) = serde_json::from_str::<Value>(&data) else {
-            return;
-        };
-        let item = match self.monitor.api {
+        let parsed = serde_json::from_str::<Value>(&data).ok()?;
+        Some(match self.monitor.api {
             crate::telemetry::monitor::Api::Anthropic => {
                 crate::telemetry::EatItem::Anthropic(Value::String(event.unwrap_or_default()), parsed)
             }
             crate::telemetry::monitor::Api::Openai | crate::telemetry::monitor::Api::Responses => {
                 crate::telemetry::EatItem::Json(parsed)
             }
-        };
-        self.monitor.eat(item);
+        })
     }
 
     fn eat_all(&self, frames: &[String]) {
-        for frame in frames {
-            self.eat_frame(frame);
+        let items: Vec<crate::telemetry::EatItem> = frames.iter().filter_map(|frame| self.eat_frame(frame)).collect();
+        if !items.is_empty() {
+            self.monitor.eat(items);
         }
     }
 }
@@ -1124,13 +1120,13 @@ struct MonitorFinish {
 }
 
 impl MonitorFinish {
-    /// Send `MonitorEat` for one parsed streamed frame.
-    fn eat(&self, item: crate::telemetry::EatItem) {
-        self.telemetry.send(TelemetryMsg::MonitorEat {
+    /// Send one `MonitorEat` with the items of one writer call.
+    fn eat(&self, items: Vec<crate::telemetry::EatItem>) {
+        self.telemetry.send_monitor(TelemetryMsg::MonitorEat {
             model: Arc::clone(&self.model),
             id: self.id.clone(),
             api: self.api,
-            item,
+            items,
             stamp: monitor_stamp(),
         });
     }
@@ -1152,6 +1148,7 @@ impl Drop for MonitorFinish {
             model: Arc::clone(&self.model),
             id: self.id.clone(),
             stamp: monitor_stamp(),
+            timings: None,
         });
     }
 }
@@ -1207,7 +1204,7 @@ fn monitor_begin(
         .map(|(_, name)| name.clone());
     let served = served.filter(|name| !name.is_empty())?;
     let id = format!("{:012x}", turn.0);
-    telemetry.send(TelemetryMsg::MonitorBegin {
+    telemetry.send_monitor(TelemetryMsg::MonitorBegin {
         model: Arc::from(served.as_str()),
         id: id.clone(),
         path,

@@ -29,6 +29,12 @@ use crate::telemetry::registry::{CounterSnapshot, Drafts, GaugeSnapshot, ModelSn
 /// The bound [`TelemetryThread::shutdown`] waits for the thread to join.
 pub const SHUTDOWN_JOIN_BOUND: Duration = Duration::from_secs(10);
 
+/// The inbox slots the monitor never takes: [`TelemetryHandle::send_monitor`]
+/// sends only while `capacity() > MONITOR_RESERVE`, so the last 256 slots
+/// stay free for `RequestFinished`, hardware samples and gather/clear under
+/// a monitor burst. The production inbox is 1024 slots.
+pub const MONITOR_RESERVE: usize = 256;
+
 /// The gap between two hardware samples: Python's 1.0 s sampler tick
 /// (basalt @ 0db0a4faa serve/util/telemetry.py 371).
 pub const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
@@ -119,14 +125,15 @@ pub enum TelemetryMsg {
         req: Arc<Value>,
         stamp: Stamp,
     },
-    /// One streamed item for a begun record (`serve/handler_chat.py`'s
-    /// `monitor.capture`): the hub folds it into the record with `id` in the
-    /// ring of `model`. An unknown model or id is ignored.
+    /// The streamed items of one writer call for a begun record
+    /// (`serve/handler_chat.py`'s `monitor.capture`): the hub folds them, in
+    /// order, into the record with `id` in the ring of `model`. An unknown
+    /// model or id is ignored.
     MonitorEat {
         model: Arc<str>,
         id: String,
         api: Api,
-        item: EatItem,
+        items: Vec<EatItem>,
         stamp: Stamp,
     },
     /// A JSON reply body for a begun record (`serve/handler.py` `_json`'s
@@ -142,7 +149,14 @@ pub enum TelemetryMsg {
     /// `monitor.finish`): the hub closes the record with `id` in the ring of
     /// `model`, exactly once per begun record (the ring's `finish` is safe
     /// twice, but the feed sends it once). An unknown model or id is ignored.
-    MonitorFinish { model: Arc<str>, id: String, stamp: Stamp },
+    /// `timings` fills the record's timings when it has none
+    /// (`serve/monitor.py` `Monitor.finish`'s `svc.last_timings` fallback).
+    MonitorFinish {
+        model: Arc<str>,
+        id: String,
+        stamp: Stamp,
+        timings: Option<Value>,
+    },
 }
 
 /// One streamed item for [`TelemetryMsg::MonitorEat`]: an object for the
@@ -227,10 +241,26 @@ impl HubState {
     }
 }
 
+/// Fold one batched `MonitorEat` into its ring, in item order.
+fn eat_monitor(state: &mut HubState, model: &Arc<str>, id: &str, api: Api, items: &[EatItem], stamp: Stamp) {
+    if let Some(ring) = state.ring_of(model) {
+        for item in items {
+            let parsed = match item {
+                EatItem::Json(value) => monitor::StreamItem::Json(value),
+                EatItem::Anthropic(name, data) => monitor::StreamItem::Anthropic(name, data),
+            };
+            ring.eat(id, api, &parsed, stamp);
+        }
+    }
+}
+
 /// The one place a message is handled: only the hub task calls it, and after
-/// every message it publishes a fresh snapshot naming the thread that ran
-/// this handler.
+/// every message except the monitor ones it publishes a fresh snapshot naming
+/// the thread that ran this handler. The monitor messages touch only the
+/// rings, never the registry, hardware or drop count, so rebuilding and
+/// publishing the whole registry snapshot for them is wasted work.
 fn handle(state: &mut HubState, msg: TelemetryMsg) {
+    let mut publish = true;
     match msg {
         TelemetryMsg::RequestFinished {
             model,
@@ -264,6 +294,7 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
             state.hardware.apply(*sample);
         }
         TelemetryMsg::MonitorGather { request_id, reply } => {
+            publish = false;
             // The rings live on this thread, so the read runs here and never
             // on a request task (`serve/monitor.py` 312-322 holds the model's
             // lock for the same read).
@@ -271,6 +302,7 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
             let _ = reply.send(monitor::gather(&models, request_id.as_deref()));
         }
         TelemetryMsg::MonitorClear { reply } => {
+            publish = false;
             let _ = reply.send(monitor::clear(&mut state.monitors));
         }
         TelemetryMsg::MonitorBegin {
@@ -280,6 +312,7 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
             req,
             stamp,
         } => {
+            publish = false;
             if let Some(ring) = state.ring_of(&model) {
                 ring.begin(&id, path, &req, stamp);
             }
@@ -288,28 +321,27 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
             model,
             id,
             api,
-            item,
+            items,
             stamp,
         } => {
-            if let Some(ring) = state.ring_of(&model) {
-                let parsed = match &item {
-                    EatItem::Json(value) => monitor::StreamItem::Json(value),
-                    EatItem::Anthropic(name, data) => monitor::StreamItem::Anthropic(name, data),
-                };
-                ring.eat(&id, api, &parsed, stamp);
-            }
+            publish = false;
+            eat_monitor(state, &model, &id, api, &items, stamp);
         }
         TelemetryMsg::MonitorReply { model, id, code, obj } => {
+            publish = false;
             if let Some(ring) = state.ring_of(&model) {
                 ring.reply(&id, code, &obj);
             }
         }
-        TelemetryMsg::MonitorFinish { model, id, stamp } => {
+        TelemetryMsg::MonitorFinish {
+            model,
+            id,
+            stamp,
+            timings,
+        } => {
+            publish = false;
             if let Some(ring) = state.ring_of(&model) {
-                // `last_timings: None`: the feed has no last timings at hand
-                // here (the guard's `End` timings ride the eaten finish
-                // chunk / the reply instead), so the ring keeps what it has.
-                ring.finish(&id, stamp, None);
+                ring.finish(&id, stamp, timings.as_ref());
             }
         }
         TelemetryMsg::Gate { entered, release } => {
@@ -320,6 +352,12 @@ fn handle(state: &mut HubState, msg: TelemetryMsg) {
             panic!("telemetry: PanicForTest is a test-only message and kills the hub thread");
         }
     }
+    if publish {
+        publish_snapshot(state);
+    }
+}
+
+fn publish_snapshot(state: &mut HubState) {
     let registry = state.registry.snapshot();
     let snapshot = Arc::new(TelemetrySnapshot {
         models: registry.models,
@@ -378,6 +416,7 @@ async fn hub(mut inbox: mpsc::Receiver<TelemetryMsg>, mut state: HubState, mut s
 pub struct TelemetryHandle {
     tx: mpsc::Sender<TelemetryMsg>,
     dropped: Arc<AtomicU64>,
+    monitor_dropped: Arc<AtomicU64>,
     snapshots: watch::Receiver<Arc<TelemetrySnapshot>>,
 }
 
@@ -400,6 +439,28 @@ impl TelemetryHandle {
     #[must_use]
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Hand one monitor message to the hub without ever blocking or awaiting:
+    /// unlike [`TelemetryHandle::send`], it sends only while the inbox keeps
+    /// [`MONITOR_RESERVE`] slots free, so a burst of monitor traffic never
+    /// takes the last slots `RequestFinished`, hardware samples and
+    /// gather/clear need. A send refused by the reserve (or a full or closed
+    /// inbox) drops the message and bumps [`TelemetryHandle::monitor_dropped`],
+    /// not `dropped`. `MonitorFinish` and `MonitorReply` must not go through
+    /// this - a dropped finish leaves a record running - they use `send`.
+    pub fn send_monitor(&self, msg: TelemetryMsg) {
+        if self.tx.capacity() > MONITOR_RESERVE && self.tx.try_send(msg).is_ok() {
+            return;
+        }
+        self.monitor_dropped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many `send_monitor` sends the reserve (or a full or closed inbox)
+    /// could not take so far.
+    #[must_use]
+    pub fn monitor_dropped(&self) -> u64 {
+        self.monitor_dropped.load(Ordering::Relaxed)
     }
 
     /// The [`MonitorHub`] the monitor routes are mounted on: a sender into
@@ -523,11 +584,13 @@ impl Telemetry {
     pub fn start_with_monitors(cap: usize, monitors: Vec<MonitorRing>) -> (TelemetryHandle, TelemetryThread) {
         let (tx, inbox) = mpsc::channel::<TelemetryMsg>(cap);
         let dropped = Arc::new(AtomicU64::new(0));
+        let monitor_dropped = Arc::new(AtomicU64::new(0));
         let (snapshots, latest) = watch::channel(Arc::new(TelemetrySnapshot::initial()));
         let (stop, stopping) = watch::channel(false);
         let handle = TelemetryHandle {
             tx,
             dropped: Arc::clone(&dropped),
+            monitor_dropped,
             snapshots: latest,
         };
         let state = HubState {
@@ -644,5 +707,112 @@ impl TelemetryBoot {
     pub fn shutdown(self) -> bool {
         self.sampler.stop();
         self.thread.shutdown()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stamp() -> Stamp {
+        Stamp {
+            unix: 1.0,
+            counter: 1.0,
+        }
+    }
+
+    fn eat_msg() -> TelemetryMsg {
+        TelemetryMsg::MonitorEat {
+            model: Arc::from("m1"),
+            id: "id1".to_owned(),
+            api: Api::Openai,
+            items: vec![EatItem::Json(Value::Object(serde_json::Map::default()))],
+            stamp: stamp(),
+        }
+    }
+
+    /// A monitor message is handled but publishes no snapshot: the `Gate`
+    /// behind it proves the monitor message was handled first (FIFO), and
+    /// the snapshot Arc is still the one published before it.
+    #[test]
+    fn telemetry_monitor_message_does_not_publish_a_snapshot() {
+        let (handle, thread) = Telemetry::start(8);
+        let before = handle.snapshot();
+        handle.send_monitor(TelemetryMsg::MonitorBegin {
+            model: Arc::from("m1"),
+            id: "id1".to_owned(),
+            path: "/v1/chat/completions",
+            req: Arc::new(Value::Object(serde_json::Map::default())),
+            stamp: stamp(),
+        });
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        handle.send(TelemetryMsg::Gate {
+            entered: entered_tx,
+            release: release_rx,
+        });
+        assert!(
+            entered_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "the hub takes the gate behind the monitor message"
+        );
+        assert!(
+            Arc::ptr_eq(&before, &handle.snapshot()),
+            "a monitor message must not rebuild or publish the registry snapshot"
+        );
+        assert!(release_tx.send(()).is_ok(), "the gate releases");
+        assert!(thread.shutdown(), "the thread joins within the bound");
+    }
+
+    /// With the hub held on a gate and the inbox filled down to
+    /// `MONITOR_RESERVE` free slots, `send_monitor` drops and counts in
+    /// `monitor_dropped` (not `dropped`), while a `RequestFinished` and a
+    /// `MonitorFinish` still enter through the plain `send`.
+    #[test]
+    fn telemetry_send_monitor_reserves_slots_for_metrics_and_finish() {
+        let cap = MONITOR_RESERVE + 4;
+        let (handle, thread) = Telemetry::start(cap);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        handle.send(TelemetryMsg::Gate {
+            entered: entered_tx,
+            release: release_rx,
+        });
+        assert!(
+            entered_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "the hub takes the gate"
+        );
+        // Exactly `cap - MONITOR_RESERVE` monitor sends fit above the reserve.
+        for _ in 0..(cap - MONITOR_RESERVE) {
+            handle.send_monitor(eat_msg());
+        }
+        assert_eq!(handle.monitor_dropped(), 0, "sends above the reserve enter");
+        handle.send_monitor(eat_msg());
+        assert_eq!(
+            handle.monitor_dropped(),
+            1,
+            "a send at the reserve is dropped and counted separately"
+        );
+        assert_eq!(handle.dropped(), 0, "the reserve drop is not a metrics drop");
+        // The reserve slots still take metrics and the never-dropped finish.
+        handle.send(TelemetryMsg::RequestFinished {
+            model: "m1".to_owned(),
+            finish: "stop".to_owned(),
+            ttft_s: Some(0.5),
+            duration_s: Some(1.0),
+            decode_ms: Some(20.0),
+            output_tokens: 40,
+            drafts_offered: None,
+            drafts_accepted: None,
+        });
+        handle.send(TelemetryMsg::MonitorFinish {
+            model: Arc::from("m1"),
+            id: "id1".to_owned(),
+            stamp: stamp(),
+            timings: None,
+        });
+        assert_eq!(handle.dropped(), 0, "metrics and finish enter through the reserve");
+        assert_eq!(handle.monitor_dropped(), 1);
+        assert!(release_tx.send(()).is_ok(), "the gate releases");
+        assert!(thread.shutdown(), "the thread joins within the bound");
     }
 }

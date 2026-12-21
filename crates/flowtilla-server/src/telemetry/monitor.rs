@@ -97,6 +97,9 @@ pub struct Call {
     pub name: Value,
     /// The arguments, concatenated and truncated.
     pub arguments: String,
+    /// Characters in `arguments`, kept so a fragment appends in O(fragment)
+    /// instead of recounting the whole accumulated text.
+    args_chars: usize,
 }
 
 impl Default for Call {
@@ -105,6 +108,7 @@ impl Default for Call {
             id: Value::String(String::new()),
             name: Value::String(String::new()),
             arguments: String::new(),
+            args_chars: 0,
         }
     }
 }
@@ -223,8 +227,13 @@ pub struct Record {
     pub input: String,
     /// The streamed text.
     pub output: String,
+    /// Characters in `output`, kept so an item appends in O(delta) instead of
+    /// recounting the whole accumulated text.
+    output_chars: usize,
     /// The streamed reasoning.
     pub reasoning: String,
+    /// Characters in `reasoning`, kept as for `output_chars`.
+    reasoning_chars: usize,
     /// The JSON reply body.
     pub response: String,
     /// Which of the bounded texts were cut.
@@ -337,7 +346,9 @@ impl MonitorRing {
             response_format,
             input,
             output: String::new(),
+            output_chars: 0,
             reasoning: String::new(),
+            reasoning_chars: 0,
             response: String::new(),
             truncated: Truncations::default(),
             tools,
@@ -390,18 +401,14 @@ impl MonitorRing {
         let had_calls = !parsed.calls.is_empty();
         let record = &mut self.records[index];
         for call in parsed.calls {
-            fold_call(record, call.slot, call.id, call.name, call.arguments, call.whole);
+            fold_call(record, call.slot, call.id, call.name, &call.arguments, call.whole);
         }
         if !parsed.content.is_empty() {
-            let joined = record.output.clone() + &parsed.content;
-            let (kept, cut) = truncate(&joined);
-            record.output = kept;
+            let cut = append_bounded(&mut record.output, &mut record.output_chars, &parsed.content);
             record.truncated.set(Truncations::OUTPUT, cut);
         }
         if !parsed.reasoning.is_empty() {
-            let joined = record.reasoning.clone() + &parsed.reasoning;
-            let (kept, cut) = truncate(&joined);
-            record.reasoning = kept;
+            let cut = append_bounded(&mut record.reasoning, &mut record.reasoning_chars, &parsed.reasoning);
             record.truncated.set(Truncations::REASONING, cut);
         }
         if let Some(usage) = parsed.usage {
@@ -471,7 +478,7 @@ impl MonitorRing {
                         Slot::Int(i64::try_from(n).unwrap_or(i64::MAX)),
                         call_id,
                         Some(name),
-                        arguments,
+                        &arguments,
                         true,
                     );
                 }
@@ -798,6 +805,32 @@ fn truncate(value: &str) -> (String, bool) {
     (kept, rest.next().is_some())
 }
 
+/// Append `delta` to a bounded text already holding `chars` characters,
+/// keeping the first `CHARS` characters of the whole and reporting whether
+/// anything was cut - the same text and flag `truncate` on the concatenation
+/// would give, in O(delta): the stored count says how much room is left, so
+/// the accumulated text is never cloned or rescanned (`serve/monitor.py`
+/// `_TextBuf.append` appends until the field reaches `CHARS` and then marks
+/// it truncated).
+fn append_bounded(buf: &mut String, chars: &mut usize, delta: &str) -> bool {
+    if *chars >= CHARS {
+        return true;
+    }
+    let room = CHARS - *chars;
+    let mut taken = 0usize;
+    let mut cut = false;
+    for c in delta.chars() {
+        if taken >= room {
+            cut = true;
+            break;
+        }
+        buf.push(c);
+        taken += 1;
+    }
+    *chars += taken;
+    cut
+}
+
 /// Python's whitespace for `str.split()` with no argument
 /// (`serve/monitor.py` 29): the Unicode `White_Space` property - what
 /// [`char::is_whitespace`] tests - plus U+001C-U+001F, the file, group, record
@@ -938,7 +971,7 @@ fn fold_call(
     slot: Slot,
     call_id: Option<Value>,
     name: Option<Value>,
-    arguments: String,
+    arguments: &str,
     whole: bool,
 ) {
     let index = if let Some((_, index)) = record.slots.iter().find(|(s, _)| *s == slot) {
@@ -960,13 +993,14 @@ fn fold_call(
         call.name = name;
     }
     if !arguments.is_empty() {
-        let joined = if whole {
-            arguments
+        let cut = if whole {
+            let (kept, cut) = truncate(arguments);
+            call.args_chars = kept.chars().count();
+            call.arguments = kept;
+            cut
         } else {
-            call.arguments.clone() + &arguments
+            append_bounded(&mut call.arguments, &mut call.args_chars, arguments)
         };
-        let (kept, cut) = truncate(&joined);
-        call.arguments = kept;
         record.truncated.set_or(Truncations::TOOL_CALLS, cut);
     }
 }
