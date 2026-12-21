@@ -887,7 +887,7 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
         let moved = core.models.get(&head).and_then(|entry| entry.active);
         if moved != standing {
             if let Some(placement) = moved {
-                effects.extend(crate::placements::use_placement(core, head, placement));
+                effects.extend(crate::placements::use_placement(core, head, placement, now));
             }
         }
     } else if let Some(first) = core
@@ -896,7 +896,7 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
         .filter(|entry| entry.active.is_none())
         .and_then(|entry| entry.placements.first().copied())
     {
-        effects.extend(crate::placements::use_placement(core, head, first));
+        effects.extend(crate::placements::use_placement(core, head, first, now));
     }
     // With co-resident off at most one model is resident at a time (T12), so
     // the old is `current`; with co-resident on it is every non-hold resident

@@ -55,7 +55,7 @@ use std::time::Instant;
 use crate::bounds::{HISTORY_LIMIT, HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL, TOTALS_RESET_DEADLINE};
 use crate::choice;
 use crate::core::state::{Core, Tombstone, TotalsResetState};
-use crate::core::transitions::{may_end_model, replica_carries_op, replica_generation, replica_pid, turn_is_terminal};
+use crate::core::transitions::{may_end_model, replica_carries_op, replica_generation, turn_is_terminal};
 use crate::core::types::{
     Effect, Generation, HeldSettle, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload,
     ReplicaId, ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnLive, TurnStart, TurnState,
@@ -65,7 +65,7 @@ use crate::records::RequestSummary;
 
 use coresident::{load_beside, olds, waiting_before};
 use fail::{
-    cleanup_opened, end_gone, end_pick_if_idle, fail_batch, fail_end, fail_head, fail_load_turns, fail_swap, kill,
+    cleanup_opened, end_gone, end_pick_if_idle, fail_batch, fail_end, fail_head, fail_load_turns, fail_swap,
     live_load_turns, load_failure, name_of, open_unload, release, unended,
 };
 use grant::{admit, admit_residents, engine_lives, grant, grant_batch, refused, turn_of, Grant};
@@ -606,11 +606,16 @@ fn unload_resident(core: &mut Core, model: ModelId, targeted: Option<ReplicaId>,
 /// fails with the stopping error and every pick goes.
 ///
 /// Rule F11, `docs/design-rules-scheduling.md` §4 (`Router.stop`,
-/// `serve/router.py` L756-786). The engines are the actor's to end, so the last
-/// step is one [`Effect::Kill`] per replica in [`crate::park::evict::stop_order`]:
-/// the loaded models first, so a parked copy gets its VRAM back to exit. Running
-/// requests are not failed here - the engine's end answers them (task 12b), and a
-/// reply that already reached its cap keeps `finish_reason: length` (task 6).
+/// `serve/router.py::Router.stop`). Python's `Router.stop` kills nothing: it
+/// fails the queue, and `serve/server.py::main`'s stop path then calls each
+/// engine's `close()` (`serve/engine/process.py::ProcessEngine.close`), which
+/// sends `QUIT` and waits its ladder before terminating or killing. The Rust
+/// actor's `stop_engines` does that closing through each backend, and, as the
+/// last resort, kills what closing leaves (mid-op states and engines that did
+/// not end). So this emits no [`Effect::Kill`] at all, in any replica state.
+/// Running requests are not failed here: the engine's end answers them
+/// (task 12b), and a reply that already reached its cap keeps
+/// `finish_reason: length` (task 6).
 pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
     core.stopping = true;
@@ -653,20 +658,11 @@ pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
     for model in picks {
         choice::end_choice(core, model);
     }
-    // F11: the engines stop, the loaded ones first (`serve/router.py` L775-783).
-    for replica in crate::park::evict::stop_order(core) {
-        // A parked engine's process is not in its state (R1.2 keeps the tree while
-        // the process is alive, `Parked` included), so the books are read after the
-        // state: the stop ends every engine it can name, parked ones last.
-        let pid = core
-            .replicas
-            .get(&replica)
-            .and_then(|entry| replica_pid(&entry.state))
-            .or_else(|| core.pids.get(&replica).and_then(|tree| tree.first().copied()));
-        if let Some(pid) = pid {
-            kill(&mut effects, pid);
-        }
-    }
+    // F11: the engines stop in the actor, not here. Python's `Router.stop`
+    // kills nothing - the actor's `stop_engines` closes each engine through
+    // its backend (`QUIT` and wait, then terminate, then kill), loaded ones
+    // first, and kills only what closing leaves as a last resort. No
+    // `Effect::Kill` is emitted here, in any replica state.
     effects
 }
 
@@ -941,6 +937,47 @@ fn apply_queued_for(core: &mut Core, model: ModelId) -> Vec<Effect> {
     apply_model_now(core, model, reserve_mib).1
 }
 
+/// A placement move's graceful end (stability (a)): a replica in
+/// `Core::moving` is not an old of a swap and not a cleanup - its
+/// `placements::use_placement` recorded the placement the model moves
+/// to, and the books still stand on the placement the engine left.
+/// A successful end leaves them exactly as a self-exited engine's
+/// (`fail::end_corpse`: `Cold`, still resident, `current` unchanged)
+/// and only then moves `active` and the replica's `cards`; a failed
+/// end keeps the engine where it was, as a failed unload is kept
+/// today. `ended_old` never runs for it. `Some` where the op is a
+/// moving replica's, `None` for every other op.
+fn moving_answered(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>, now: Instant) -> Option<Vec<Effect>> {
+    let record = core.ops.get(&op).cloned()?;
+    if record.kind != OpKind::Unload {
+        return None;
+    }
+    let destination = core.moving.get(&record.target).copied()?;
+    if matches!(result, Ok(OpResult::Done | OpResult::NotLoaded | OpResult::Already)) {
+        core.ops.remove(&op);
+        core.moving.remove(&record.target);
+        crate::schedule::fail::end_corpse(core, record.target);
+        let standing = core.placements.get(&destination).and_then(|one| one.cards.clone());
+        if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
+            if let Some(entry) = core.models.get_mut(&model) {
+                entry.active = Some(destination);
+            }
+        }
+        if let Some(one) = core.replicas.get_mut(&record.target) {
+            one.cards.clone_from(&standing);
+        }
+        return Some(Vec::new());
+    }
+    core.moving.remove(&record.target);
+    // In bound, the failed unload goes back to the resident it is,
+    // op and all (`unended`); past its deadline the sweep owns
+    // the replica and the op still stands for it.
+    if record.deadline > now {
+        unended(core, op, record.target);
+    }
+    Some(Vec::new())
+}
+
 /// An effect task finished (design.md §4.1). The op table's kind picks the
 /// owner: `Load` is task 5b's swap step, `Park` task 11a's, `Sleep` and
 /// `WakeFromSleep` task 11c's, `Unload` tasks 5a and 5d's. This is the one
@@ -959,6 +996,9 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
     let Some(record) = core.ops.get(&op).cloned() else {
         return Vec::new();
     };
+    if let Some(effects) = moving_answered(core, op, result, now) {
+        return effects;
+    }
     // S1's exception path with a pool (P1): an ending of one of the replicas a
     // failed load left behind. It is not an old's ending - the swap's record is
     // still standing, `Failing`, on this very target - so it folds here and F1's
@@ -2412,7 +2452,7 @@ fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<E
     let moved = core.models.get(&head).and_then(|entry| entry.active);
     if moved != standing {
         if let Some(placement) = moved {
-            effects.extend(crate::placements::use_placement(core, head, placement));
+            effects.extend(crate::placements::use_placement(core, head, placement, now));
         }
     }
     let olds = olds(core, head);
