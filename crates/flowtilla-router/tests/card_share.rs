@@ -562,6 +562,44 @@ fn asleep_or_parked_resident_still_gates_the_not_on_card_model_on_free() {
     }
 }
 
+#[test]
+fn parked_non_resident_joiner_is_gated_on_free() {
+    let mut driver = share_driver(0);
+    let (a, _) = resident_on(&mut driver, "A", 0, Some(40_000));
+    let b = cold_on(&mut driver, "B", 0, Some(40_000));
+    // B is not a resident: its only replica is Parked in the model cache,
+    // holding no VRAM on card 0, so rule 5 must still gate B on free.
+    let generation = driver.core().ids().next_generation();
+    let b_replica = engine(&driver, b);
+    driver
+        .core_mut()
+        .replicas
+        .get_mut(&b_replica)
+        .expect("the replica")
+        .state = ReplicaState::Parked {
+        placement: None,
+        generation,
+        held_mib: 0,
+    };
+    assert!(
+        !driver.core().residents.contains(&b),
+        "B is not a resident, only parked"
+    );
+    sample(&mut driver, Some(5_000), Some(100_000));
+    assert!(
+        !choice::shares(driver.core(), a, b),
+        "free is short of B's budget despite B's parked copy"
+    );
+    assert!(choice::conflicts(driver.core(), a, b));
+    assert_eq!(
+        choice::share_refusal(driver.core(), a, b),
+        Some("free 5000 MiB < budget 40000 MiB".to_string())
+    );
+    sample(&mut driver, Some(40_000), Some(100_000));
+    assert!(choice::shares(driver.core(), a, b), "free exactly B's budget shares");
+    assert!(!choice::conflicts(driver.core(), a, b));
+}
+
 // ------------------------------------------------------------- grows past budget --
 
 #[test]

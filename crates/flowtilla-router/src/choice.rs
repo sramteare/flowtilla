@@ -846,10 +846,12 @@ fn third_name(core: &Core, other: ModelId) -> String {
         .map_or_else(|| other.0.to_string(), |entry| entry.name.clone())
 }
 
-/// Whether the model is on a card: resident, or any replica of it has an
-/// engine in `Loading`, `Resident`, `Parked`, `Asleep`, `Waking`, `Parking`
-/// or `Sleeping` state. A loading or sleeping engine already holds the card,
-/// so rule 5 does not gate the pair on it.
+/// Whether the model is on a card: resident (in any state, `Parked` and
+/// `Asleep` included), or any replica of it has an engine in `Loading`,
+/// `Resident`, `Waking`, `Parking` or `Sleeping` state. A loading or
+/// sleeping engine already holds the card, so rule 5 does not gate the
+/// pair on it. A parked or asleep copy that is not resident holds no VRAM
+/// the rule can count on, so it does not count as on the card.
 fn on_card(core: &Core, model: ModelId) -> bool {
     core.residents.contains(&model)
         || core.replicas.values().any(|replica| {
@@ -858,8 +860,6 @@ fn on_card(core: &Core, model: ModelId) -> bool {
                     replica.state,
                     ReplicaState::Loading { .. }
                         | ReplicaState::Resident { .. }
-                        | ReplicaState::Parked { .. }
-                        | ReplicaState::Asleep { .. }
                         | ReplicaState::Waking { .. }
                         | ReplicaState::Parking { .. }
                         | ReplicaState::Sleeping { .. }
