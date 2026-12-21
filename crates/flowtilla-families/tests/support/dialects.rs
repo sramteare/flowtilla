@@ -24,6 +24,7 @@ pub fn qwen_texts() -> DialectTexts {
         answer_lead: String::new(),
         call_newlines: 2,
         thinks_in_blocks: false,
+        call_closes_message: false,
     }
 }
 
@@ -37,6 +38,7 @@ pub fn qwen4_texts() -> DialectTexts {
         answer_lead: String::new(),
         call_newlines: 2,
         thinks_in_blocks: false,
+        call_closes_message: false,
     }
 }
 
@@ -54,6 +56,7 @@ pub fn deepseek41_texts() -> DialectTexts {
         answer_lead: String::new(),
         call_newlines: 2,
         thinks_in_blocks: false,
+        call_closes_message: false,
     }
 }
 
@@ -71,6 +74,7 @@ pub fn gemma4_texts() -> DialectTexts {
         answer_lead: String::new(),
         call_newlines: 0,
         thinks_in_blocks: false,
+        call_closes_message: false,
     }
 }
 
@@ -89,6 +93,7 @@ pub fn museglimmer_texts() -> DialectTexts {
         answer_lead: String::new(),
         call_newlines: 0,
         thinks_in_blocks: false,
+        call_closes_message: false,
     }
 }
 
