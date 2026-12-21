@@ -22,6 +22,11 @@ lints = ["clippy::too_many_arguments"]
 reason = "the merge's own parts, read once each"
 
 [[allow]]
+path = "crates/flowtilla-config/src/cli.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "ServerArgs' four bools are four separate switches (co_resident, card_share, replace_drain, mock_engine); they do not form states"
+
+[[allow]]
 path = "crates/flowtilla-config/src/sampling.rs"
 lints = ["clippy::cast_precision_loss"]
 reason = "a seed beyond 2^53 loses its last digits as a float, as Python's `float(v)` does"
@@ -218,6 +223,11 @@ reason = "the `alive` field is never read: its only job is its Drop, which stops
 path = "crates/flowtilla-router/src/bounds.rs"
 lints = ["clippy::duration_suboptimal_units"]
 reason = "every bound is written in the unit of the rule it encodes (30 min, 15 s, 30 s)"
+
+[[allow]]
+path = "crates/flowtilla-router/src/core/state.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "Config's four bools are four separate switches (co_resident, replace_drain, card_share, swap_fewest_tokens); they do not form states"
 
 [[allow]]
 path = "crates/flowtilla-router/src/choice.rs"
@@ -708,12 +718,12 @@ reason = "the stop driver takes the router stop, both signals, the drain gate, t
 [[allow]]
 path = "crates/flowtilla-server/src/main.rs"
 lints = ["clippy::too_many_lines"]
-reason = "EU8: the launch-flag probe threads its cache and the config path through start-up's three long steps (run, checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"
+reason = "the two long functions left in this file: `run`, handing EU8's `config_path` to `checked_books`, and `stop_after_first`, whose stop select loop stays in one driver with its inputs (including the settle drain and its bound)"
 
 [[allow]]
 path = "crates/flowtilla-server/src/launch.rs"
 lints = ["clippy::too_many_lines"]
-reason = "EU8 (moved from main.rs by T3.1): the launch-flag probe threads its cache and the config path through start-up's two long steps (checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"
+reason = "EU8: the launch-flag probe threads its cache and the config path through start-up's two long steps (checked_books_with_probe, basalt_backend), each one ordered walk over the booked models"
 
 [[allow]]
 path = "crates/flowtilla-api/src/openai/request.rs"

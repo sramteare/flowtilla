@@ -1,6 +1,6 @@
-//! The per-model checks and the Basalt launch moved out of `main.rs`
-//! (task T3.1): the backend builds, the flag probe, the booked facts
-//! and the vision/cache helpers, kept apart from the stop wiring.
+//! The per-model checks and the Basalt launch: the backend builds, the
+//! flag probe, the booked facts and the vision/cache helpers, kept apart
+//! from the stop wiring in `main.rs`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

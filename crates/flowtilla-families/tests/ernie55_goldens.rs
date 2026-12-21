@@ -11,7 +11,7 @@
 //! compares the same figures.
 
 use flowtilla_families::ernie55::dialect::{Ernie55Parser, Ernie55Template, TemplateArgs, TemplateError};
-use flowtilla_models::parse::py_json_dumps_text_value;
+use flowtilla_models::parse::py_json_dumps_value;
 use flowtilla_models::parse::EventKind;
 use serde_json::{json, Value};
 
@@ -302,7 +302,7 @@ fn check_call(name: &str, want: &Value, got: &Value) -> bool {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("{name}: arguments_json"));
         assert_eq!(
-            py_json_dumps_text_value(got.get("arguments").unwrap_or_else(|| panic!("{name}: arguments"))),
+            py_json_dumps_value(got.get("arguments").unwrap_or_else(|| panic!("{name}: arguments"))),
             want_json,
             "{name}: the call arguments_json"
         );
@@ -462,7 +462,7 @@ fn the_parser_goldens_match() {
             // The streamed text cannot agree with the golden: Python
             // streams `json.dumps` of the lone-surrogate string, recorded
             // with the surrogate spelled `\\uXXXX`, while the port
-            // streams `py_json_dumps_text_value` of its raw-text
+            // streams `py_json_dumps_value` of its raw-text
             // fallback (the 8-character `"\ud800"` including quotes,
             // JSON-escaped as `"\"\\ud800\""`). Assert the golden's
             // escaped spelling and the port's streamed text exactly.
