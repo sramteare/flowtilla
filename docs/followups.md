@@ -13,6 +13,10 @@ LOW review findings that did not block a commit. Newest first.
 - if `begin_grow` fails in `drain_check`, the Drain entry is restored silently (looks unreachable);
 - an unload that keeps failing restarts the drain each round (turns are served between rounds).
 - (DeepSeek) the `reload` Shrink fix applies with the switch off too (intended: it is the live log-spam fix); a stalled ending keeps the Shrink entry, as above.
+- LOW (Opus re-review): `replace.rs::drain_check`: if `begin_grow` keeps returning false with no turn running, the drain is re-booked each pass and the wait bound never fires (it only fires while turns run); `open_unload` refusing there looks unreachable.
+- LOW (Opus re-review): `drain_check` never re-arms the wake at `since + replace_drain_wait`; if an earlier deadline consumes the wake, the drain's own is lost - harmless today only because a non-empty queue re-arms the 50 ms beat.
+- LOW (Opus re-review): startup refuses a `--replace-drain-wait-s` of 900 s or more even when `--replace-drain` is off.
+- LOW (Opus re-review): a `--replace-drain-wait-s` of 0 is accepted and cancels every drain the moment it starts.
 
 ## Named flakes (2026-12-21)
 
