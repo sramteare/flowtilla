@@ -55,6 +55,14 @@ pub struct Config {
     /// The MiB held back from a card's total when two budgeted models share it
     /// (docs/card-share-design.md: the engine's `vram-reserve-mib`); 0 by default.
     pub card_share_reserve_mib: u64,
+    /// P6.5: whether a swap ends the resident with fewest cached conversation
+    /// tokens (`--swap-policy fewest-tokens`) instead of today's ported rule.
+    /// Off by default (`--swap-policy ported`).
+    pub swap_fewest_tokens: bool,
+    /// P6.5: how many swaps in a row one model may be the victim under
+    /// `fewest-tokens` before it is protected for the next choice. Accepted
+    /// with either policy (ignored under `ported`); 3 by default.
+    pub swap_fairness: u32,
 }
 
 /// Why a model's engine is being ended for a re-place (Phase 6 step 7).
@@ -80,6 +88,8 @@ impl Default for Config {
             replace_grace: None,
             card_share: false,
             card_share_reserve_mib: 0,
+            swap_fewest_tokens: false,
+            swap_fairness: 3,
         }
     }
 }
