@@ -304,6 +304,17 @@ impl Setup {
         self.launch_specs.insert((model, Some(placement)), spec);
     }
 
+    /// The VRAM budget of `model` in MiB (docs/card-share-design.md): the most
+    /// VRAM the model may hold on each of its cards. Call before
+    /// [`Setup::spawn`]; a model never given one never shares a card.
+    pub fn vram_budget(&mut self, model: ModelId, mib: u64) {
+        if let Some(staged) = self.core.staged.get_mut(&model) {
+            staged.entry.vram_budget_mib = Some(mib);
+        } else if let Some(entry) = self.core.models.get_mut(&model) {
+            entry.vram_budget_mib = Some(mib);
+        }
+    }
+
     /// The model's accounted requests so far (TM10b-2a): the `requests` its
     /// totals file restored (basalt @ 0db0a4faa serve/service.py 310-311), the
     /// seed of [`Model::requests_done`](crate::core::state::Model::requests_done),

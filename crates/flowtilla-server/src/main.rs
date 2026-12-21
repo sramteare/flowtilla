@@ -1713,11 +1713,15 @@ fn book_settings(
         let placement_ids = book_placements(setup, model_settings);
         let card = booked_card(model_settings);
         let (model, replica) = setup.stage_model(&spec.name, card, placement_ids.clone());
+        if let Some(mib) = model_settings.and_then(ModelSettings::vram_budget_mib) {
+            setup.vram_budget(model, mib);
+        }
         // The model-wide spec carries the vision the launch ends with: the
         // merged words' mode, an explicit `"off"` where the lazy drop took it
         // (`PL1b` - the engine reads the spec's mode first, `basalt/argv.rs`'s
         // `launch`, so a dropped sidecar never reaches a command line).
         let mut wide = LaunchSpec::from_model_spec(spec);
+        append_kv_pool(&mut wide, model_settings);
         wide.vision = launched_vision(
             vision_word_of(spec, model_settings),
             model_settings.is_some_and(ModelSettings::lazy),
@@ -1832,11 +1836,34 @@ fn book_placement_specs(
 /// the router's flags.
 fn placement_launch(spec: &ModelSpec, one: &Placement, variant: &ModelSettings, multi: bool) -> LaunchSpec {
     let mut launch = LaunchSpec::from_model_spec(spec).with_cards(one.cards.clone());
+    append_kv_pool(&mut launch, Some(variant));
     launch.gpu_mode = one.gpu_mode.map(gpu_mode_word);
     launch.shares = one.gpu_share.clone().unwrap_or_default();
     launch.vision =
         Some(launched_vision(variant.get("--vision"), variant.lazy(), multi).unwrap_or_else(|| "off".to_string()));
     launch
+}
+
+/// Append the kv-pool floor the config validated to `launch`'s engine
+/// words. It is a model option, so the entry's engine words do not carry
+/// it. The command line's `--kv-pool` wins
+/// over the entry's (`cli_words` over `file_words`); a spec that already
+/// carries `--kv-pool` keeps its own. `--vram-budget-mib` is a server
+/// setting, never an engine word, and is not read here.
+fn append_kv_pool(launch: &mut LaunchSpec, settings: Option<&ModelSettings>) {
+    let Some(settings) = settings else {
+        return;
+    };
+    let Some(value) = flowtilla_config::schema::flag_value(&settings.cli_words, "--kv-pool")
+        .or_else(|| flowtilla_config::schema::flag_value(&settings.file_words, "--kv-pool"))
+    else {
+        return;
+    };
+    if launch.engine_words.iter().any(|word| word == "--kv-pool") {
+        return;
+    }
+    launch.engine_words.push("--kv-pool".to_string());
+    launch.engine_words.push(value.to_string());
 }
 
 /// The gpu-mode as the engine's word, the text [`LaunchSpec::gpu_mode`]
@@ -3027,7 +3054,7 @@ fn museglimmer_vision_check(mode: Option<&str>, meta: &serde_json::Value) -> Res
     // `if not (meta.get("gguf_kv") or {}).get(key)`.
     if !python_truthy(
         meta.get("gguf_kv")
-            .and_then(|kv| kv.get(flowtilla_models::museglimmer_dialect::VISION_LAYERS_KEY)),
+            .and_then(|kv| kv.get(flowtilla_families::museglimmer::dialect::VISION_LAYERS_KEY)),
     ) {
         return Err("this model file has no image encoder; drop --vision".to_string());
     }
@@ -3324,7 +3351,7 @@ mod tests {
         grammar_on, guarded, guarded_books, idle_announce_name, kill_engine_children, lazy_vision,
         museglimmer_vision_check, parked_footprint_reader, placement_launch, report_slots, spawn_cards_sampler,
         startup_registry, stop_after_first, stop_step, vision_of, Act, BasaltOptions, CheckedBackend, CudaDriver,
-        Duration, EagerRow, First, Future, Instant, PackInfo, Phase, ProbeCtx, StopEvent, StopState, Vision,
+        Duration, EagerRow, First, Future, Instant, PackInfo, Phase, ProbeCtx, Snapshot, StopEvent, StopState, Vision,
         BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE, REFUSED,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
@@ -3538,7 +3565,7 @@ mod tests {
     /// The meta of one Muse Glimmer pack with the encoder's block count under
     /// `museglimmer_dialect::VISION_LAYERS_KEY` (`museglimmer.vision.block_count`).
     fn glimmer_meta(blocks: &serde_json::Value) -> serde_json::Value {
-        serde_json::json!({"gguf_kv": {flowtilla_models::museglimmer_dialect::VISION_LAYERS_KEY: blocks}})
+        serde_json::json!({"gguf_kv": {flowtilla_families::museglimmer::dialect::VISION_LAYERS_KEY: blocks}})
     }
 
     /// Python's `if vision and ...` (`serve/engine/modelfile.py:125`): no
@@ -7422,6 +7449,211 @@ mod tests {
         // One slot short of the books: the mismatch is the whole start's.
         let answer = startup_registry(&mut setup, &booked, &settings[..1]);
         assert!(answer.is_none(), "a count mismatch gives up on the whole start");
+        Ok(())
+    }
+
+    /// Books two models on card 0 under card-share, loads both and reads the
+    /// card view's residents: the booked `vram-budget-mib` values are the
+    /// only thing that lets the second load stand beside the first, so the
+    /// residents are the booking's proof (the `Setup` core is not readable
+    /// from here). `budgets` gives both entries the same budget, or neither
+    /// the key.
+    async fn residents_after_two_loads(budgets: bool, file: &str) -> Result<Vec<String>, String> {
+        let budget = if budgets { ", \"vram-budget-mib\": 48000" } else { "" };
+        let text = format!(
+            r#"{{"server": {{"co-resident": true, "card-share": true}},
+                        "models": [
+                            {{"model": "packs/a.basalt", "alias": "A", "backend": "basalt"{budget}}},
+                            {{"model": "packs/b.basalt", "alias": "B", "backend": "basalt"{budget}}}]}}"#
+        );
+        let (loaded, settings) = merged(&text, file, 1)?;
+        let mut setup = Setup::new(Config {
+            co_resident: true,
+            card_share: true,
+            card_share_reserve_mib: 1024,
+            ..Config::default()
+        });
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        let (registry, slots) =
+            startup_registry(&mut setup, &booked, &settings).ok_or("the booked models and the start-up slots pair")?;
+        let (recorder, _rx) = ArgvRecorder::new();
+        let recorder = Arc::new(recorder);
+        let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        for entry in &booked {
+            backends.insert(entry.replica, Arc::clone(&recorder) as Arc<dyn ReplicaBackend>);
+        }
+        let handle = setup.spawn_with_registry(registry, backends, None, Hooks::logging());
+        // Both budgets plus the reserve fit the total, and the free VRAM
+        // covers a budget, so a budgeted pair shares (docs/card-share-design.md).
+        handle
+            .hw(Snapshot {
+                taken_at: Instant::now(),
+                cards: vec![CardReading {
+                    nvml_index: 0,
+                    cuda_index: Some(0),
+                    total_mib: Some(100_000),
+                    free_mib: Some(90_000),
+                    processes: Some(Vec::new()),
+                }],
+                available_ram_mib: Some(65_536),
+            })
+            .map_err(|err| err.to_string())?;
+        report_slots(&handle.registry(), &slots, &[None, None]);
+        for entry in &booked {
+            let turn = handle.ids().next_turn();
+            let waiter = handle.load(turn, entry.model).map_err(|err| format!("{err:?}"))?;
+            answered(waiter).await?;
+        }
+        let mut residents = Vec::new();
+        for _ in 0..500 {
+            let waiter = handle.views(Views::Cards).map_err(|err| err.to_string())?;
+            let reply = tokio::time::timeout(Duration::from_secs(5), waiter)
+                .await
+                .map_err(|_| "the actor never answered the cards view".to_string())?
+                .map_err(|err| err.to_string())?;
+            let Reply::Cards(rows) = reply else {
+                return Err("the cards view answers with its rows".to_string());
+            };
+            residents = rows
+                .into_iter()
+                .find(|row| row.card == 0)
+                .map(|row| row.residents)
+                .unwrap_or_default();
+            residents.sort();
+            if residents == ["A".to_string(), "B".to_string()] || residents == ["B".to_string()] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        handle.stop().await.map_err(|err| format!("{err:?}"))?;
+        Ok(residents)
+    }
+
+    /// A `"vram-budget-mib": 48000` entry books `Model.vram_budget_mib ==
+    /// Some(48000)`: with budgets on both models the second load stands
+    /// beside the first on card 0. Without the key the budget is `None` and
+    /// the second load swaps the first out as S6 does today.
+    #[tokio::test]
+    async fn booking_a_vram_budget_shares_the_card() -> Result<(), String> {
+        assert_eq!(
+            residents_after_two_loads(true, "card_share_booking_budget.json").await?,
+            ["A".to_string(), "B".to_string()],
+            "two budgeted models share card 0"
+        );
+        assert_eq!(
+            residents_after_two_loads(false, "card_share_booking_no_budget.json").await?,
+            ["B".to_string()],
+            "without a budget the second load swaps the first out"
+        );
+        Ok(())
+    }
+
+    /// Books one model from `text` (plus `extra` command-line words),
+    /// loads it through a recording backend and returns the booked launch
+    /// spec the actor launched with - the `Setup` store itself is not
+    /// readable from here.
+    async fn booked_launch_spec(text: &str, file: &str, extra: &[&str]) -> Result<LaunchSpec, String> {
+        let (loaded, settings) = merged_with(text, file, 1, extra)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        let (registry, slots) =
+            startup_registry(&mut setup, &booked, &settings).ok_or("the booked models and the start-up slots pair")?;
+        let (recorder, mut rx) = ArgvRecorder::new();
+        let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        backends.insert(booked[0].replica, Arc::new(recorder) as Arc<dyn ReplicaBackend>);
+        let handle = setup.spawn_with_registry(registry, backends, None, Hooks::logging());
+        handle
+            .hw(flowtilla_server::testing::machine_snapshot(1))
+            .map_err(|err| err.to_string())?;
+        report_slots(&handle.registry(), &slots, &[None]);
+        let turn = handle.ids().next_turn();
+        let waiter = handle.load(turn, booked[0].model).map_err(|err| format!("{err:?}"))?;
+        answered(waiter).await?;
+        let spec = await_spec(&mut rx).await?;
+        handle.stop().await.map_err(|err| format!("{err:?}"))?;
+        Ok(spec)
+    }
+
+    /// A `"kv-pool": 1000000` entry books a launch spec whose engine words
+    /// carry `--kv-pool 1000000` and no `--vram-budget-mib` (the budget is
+    /// a server setting); `--kv-pool full` on the command line wins over
+    /// the entry's value, and an entry without a kv-pool books no word.
+    #[tokio::test]
+    async fn booking_a_kv_pool_reaches_the_engine_words() -> Result<(), String> {
+        let spec = booked_launch_spec(
+            r#"{"models": [{"model": "packs/kv.basalt", "backend": "basalt", "kv-pool": 1000000, "vram-budget-mib": 48000}]}"#,
+            "f2_kv_entry.json",
+            &[],
+        )
+        .await?;
+        assert!(
+            has_pair(&spec.engine_words, "--kv-pool", "1000000"),
+            "the entry's kv-pool reaches the engine: {:?}",
+            spec.engine_words
+        );
+        assert!(
+            !spec.engine_words.iter().any(|word| word == "--vram-budget-mib"),
+            "the vram budget is a server setting, not an engine word: {:?}",
+            spec.engine_words
+        );
+
+        let spec = booked_launch_spec(
+            r#"{"models": [{"model": "packs/kv.basalt", "backend": "basalt", "kv-pool": 1000000}]}"#,
+            "f2_kv_cli.json",
+            &["--kv-pool", "full"],
+        )
+        .await?;
+        assert!(
+            has_pair(&spec.engine_words, "--kv-pool", "full"),
+            "the command line wins over the entry: {:?}",
+            spec.engine_words
+        );
+        assert!(
+            !has_pair(&spec.engine_words, "--kv-pool", "1000000"),
+            "the entry's value does not stand beside the command line's: {:?}",
+            spec.engine_words
+        );
+
+        let spec = booked_launch_spec(
+            r#"{"models": [{"model": "packs/kv.basalt", "backend": "basalt"}]}"#,
+            "f2_kv_none.json",
+            &[],
+        )
+        .await?;
+        assert!(
+            !spec.engine_words.iter().any(|word| word == "--kv-pool"),
+            "no kv-pool, no word: {:?}",
+            spec.engine_words
+        );
+        Ok(())
+    }
+
+    /// A placement variant of a `"kv-pool"` entry gets the floor too: the
+    /// variant's launch spec carries `--kv-pool 1000000` and no
+    /// `--vram-budget-mib`.
+    #[test]
+    fn a_placement_variant_gets_the_kv_pool() -> Result<(), String> {
+        let text = r#"{"server": {"co-resident": true},
+                       "models": [{"model": "packs/kvplaced.basalt", "backend": "basalt", "kv-pool": 1000000, "vram-budget-mib": 48000,
+                       "placements": [{"gpu": 0}, {"gpu": 1}]}]}"#;
+        let (loaded, settings) = merged(text, "f2_kv_placement.json", 2)?;
+        let model = settings.first().ok_or("the entry merges into settings")?;
+        let multi = config_multi(&settings);
+        for (one, variant) in model.placements.iter().zip(&model.variants) {
+            let launch = placement_launch(&loaded.models[0], one, variant, multi);
+            assert!(
+                has_pair(&launch.engine_words, "--kv-pool", "1000000"),
+                "the variant's launch carries the entry's kv-pool: {:?}",
+                launch.engine_words
+            );
+            assert!(
+                !launch.engine_words.iter().any(|word| word == "--vram-budget-mib"),
+                "the vram budget is a server setting, not an engine word: {:?}",
+                launch.engine_words
+            );
+        }
         Ok(())
     }
 

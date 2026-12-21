@@ -14,18 +14,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use flowtilla_engine::shaping::{Action, Next, PState, ShapeParser, ShapeTok, Shaper};
+use flowtilla_families::museglimmer::dialect::{GlimmerParser, REASONING_CLOSE};
 use flowtilla_models::byte_tok::ByteTokenizer;
-use flowtilla_models::museglimmer_dialect::{GlimmerParser, REASONING_CLOSE};
 use flowtilla_models::parse::{Event, EventKind};
 use serde_json::Value;
 
 // The run needs only the marks; `qwen_shape_dialect` rides along in the shared
 // helper (the run-8g crates load the module the same way) and is unused here.
 #[allow(dead_code)]
-#[path = "data/shaping_la7/shaper_dialect.rs"]
+#[path = "../../flowtilla-engine/tests/data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
 use shaper_dialect::marks;
-#[path = "data/shaping_la7/shaper_units.rs"]
+#[path = "../../flowtilla-engine/tests/data/shaping_la7/shaper_units.rs"]
 mod shaper_units;
 
 #[path = "support/dialects.rs"]

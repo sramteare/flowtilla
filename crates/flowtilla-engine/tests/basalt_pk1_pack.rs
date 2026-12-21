@@ -17,6 +17,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/dialects.rs"]
+mod dialects;
 #[path = "basalt_pk1_pack/settings.rs"]
 mod settings;
 #[path = "basalt_pk1_pack/support.rs"]
@@ -355,10 +357,7 @@ fn dialect_museglimmer_is_picked_by_its_arch_alone() {
 
 #[test]
 fn dialect_museglimmer_reads_video_and_has_no_own_video_budget() {
-    assert_eq!(
-        DialectKind::MuseGlimmer.video_pad(),
-        flowtilla_models::museglimmer_dialect::VIDEO_PAD
-    );
+    assert_eq!(DialectKind::MuseGlimmer.video_pad(), dialects::museglimmer::VIDEO_PAD);
     assert_eq!(DialectKind::MuseGlimmer.video_max_tokens(), 0);
 }
 

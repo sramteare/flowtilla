@@ -521,3 +521,15 @@ Test dependencies
 - WC1 LOW: `schedule.rs` `attach_or_push_record` logs a dropped duplicate summary with `tracing::debug!` from the pure core; return an `Effect::Log` (or drop the line) and lower `tools/router-purity.toml`'s `schedule.rs`/`tracing::` count to 0.
 - WC1 LOW: `tests/router_purity.rs` is a text scan: file-system calls through `std::path` methods (`Path::exists`, `.metadata()`, `.canonicalize()`, `.read_dir()`) need no banned token and pass, as do effects reached through a re-export or a macro defined elsewhere. A typed check (rustdoc JSON or a `syn` pass) would close them.
 - WC1 LOW (review of rounds 2-3): crate prefixes are exact names - `futures_*` crates and a fully qualified `crossbeam_channel::...` call (no `use`) pass; unreachable today because the router's direct dependencies are tokio, tracing, serde_json, sha2 and ours, and a new one shows in Cargo.toml review. Loud false positives (none in today's tree): a pure field named `elapsed`, and a local module path such as `use crate::log::Entry` once its import is plain-scanned; `use std::sync::{self, *}` counts twice.
+
+## P6.1 card sharing, follow-up (2026-12-20, #298 reviews)
+
+- Pre-existing recursion path, not introduced by #298 (Opus and DeepSeek reviews): `choice::cards_of` for a resident
+  goes to `placement_of`, whose step 2 re-picks (`chosen` -> `pick` -> `free_key` -> `free_of`) when the resident has
+  a recorded pick (`core.choice`) and its active placement is held. `free_of` and `load_of` then call `cards_of` on
+  the other residents, so two such residents can recurse until the stack overflows. The state is narrow: a load that
+  succeeds ends its pick (`end_choice`), and the invariants do not forbid a resident keeping one. #298's
+  `third_on_card` reads residents from their standing cards and never picks, but `cards_of`, `free_of` and `load_of`
+  still can. Fix: read a resident's standing cards (active placement, else replica cards) in those readers, or
+  thread a visited set through the pick. Test: two residents with stale picks and held active placements on one card.
+  — open

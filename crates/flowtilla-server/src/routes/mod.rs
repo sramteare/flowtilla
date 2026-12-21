@@ -60,6 +60,8 @@ pub struct ServerConfig {
     pub models: Vec<(ModelId, String)>,
     /// The API key; empty means no auth (Python `shared.api_key`).
     pub api_key: String,
+    /// The `--card-share` option (docs/card-share-design.md).
+    pub card_share: bool,
     /// The `--co-resident` option (rule R5.2, R2.2 step 5).
     pub co_resident: bool,
     /// How many cards the server has, as nvidia-smi numbers them (rule R2.2
@@ -203,6 +205,7 @@ impl Default for ServerConfig {
         Self {
             models: Vec::new(),
             api_key: String::new(),
+            card_share: false,
             co_resident: false,
             card_count: 1,
             trusted_origins: Vec::new(),

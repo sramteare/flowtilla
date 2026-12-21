@@ -4,7 +4,7 @@
 //! `tools/museglimmer_fixtures.py` over the Basalt v0.10.0 @ a4cfc94
 //! reference (`tests/data/museglimmer/render_corpus.json`), replayed through
 //! the production Muse Glimmer render arm
-//! (`flowtilla_engine::basalt::render::museglimmer`), plus three end-to-end
+//! (`flowtilla_families::museglimmer::engines::basalt`), plus three end-to-end
 //! renders through `render::render`.
 //!
 //! The corpus records what the Python reference's `ServicePrompt.render_text`
@@ -14,7 +14,7 @@
 //! replay builds the `RenderModel` with the families crate's Muse Glimmer
 //! `render_model` over the corpus' template and the byte-per-char stand-in tokenizer
 //! (`render_models::fake_bpe`, as `basalt_ds41_render.rs` uses it), but
-//! OVERRIDES `literal_tags` with `museglimmer_dialect::literal_tags` over the
+//! OVERRIDES `literal_tags` with `dialect::literal_tags` over the
 //! corpus' `controls` - the generator's `self.literals` are the real pack's
 //! control literals, and the stand-in tokenizer carries other control tokens.
 //! Per case the arm's inputs are derived the way `render.rs`'s `render_text`
@@ -32,12 +32,13 @@
 //! against the family's below, so a `render_model` building the wrong
 //! renderer is still caught.
 
-use flowtilla_engine::basalt::render::{museglimmer, render, RenderModel};
+use flowtilla_engine::basalt::render::{render, RenderModel};
 use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, Role, ToolSpec};
 use flowtilla_engine::outcome::EngineError;
+use flowtilla_families::museglimmer::dialect;
 use flowtilla_families::museglimmer::engines::basalt as glimmer_basalt;
+use flowtilla_families::museglimmer::engines::basalt as museglimmer;
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::museglimmer_dialect;
 use serde_json::{json, Value};
 
 #[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
@@ -91,7 +92,7 @@ fn corpus_model(corpus: &Value) -> RenderModel {
         .iter()
         .map(|v| v.as_str().expect("a control is a string"))
         .collect();
-    model.literal_tags = museglimmer_dialect::literal_tags(&controls);
+    model.literal_tags = dialect::literal_tags(&controls);
     model
 }
 
@@ -330,7 +331,7 @@ fn user_req(parts: Vec<ContentPart>, max_new: u32) -> GenRequest {
 /// generation's opening.
 fn assert_glimmer_body(body: &str, what: &str) {
     assert!(
-        body.starts_with(museglimmer_dialect::BOS),
+        body.starts_with(dialect::BOS),
         "{what}: the body does not open with the BOS: {:?}",
         &body[..body.len().min(40)]
     );
@@ -379,7 +380,7 @@ fn e2e_image_part_holds_the_dialects_patch() {
     let (prompt, _) = render(&model, &req, MAX_CONTEXT).expect("the image render");
     assert_glimmer_body(&prompt.body, "the image render");
     assert!(
-        prompt.body.contains(museglimmer_dialect::IMAGE_PAD),
+        prompt.body.contains(dialect::IMAGE_PAD),
         "the image render does not hold the dialect's image pad: {:?}",
         &prompt.body[..prompt.body.len().min(400)]
     );

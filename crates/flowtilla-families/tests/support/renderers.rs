@@ -52,76 +52,11 @@ impl Renderer for JinjaRenderer {
 /// The `DeepSeek41` family's renderer, from the families crate.
 pub use flowtilla_families::deepseek41::engines::basalt::DeepSeek41Renderer;
 
-/// The Gemma 4 family's renderer: the pack's compiled Jinja template
-/// behind the dialect's `_Renderer`.
-#[derive(Debug)]
-pub struct Gemma4Renderer {
-    template: ChatTemplate,
-}
+/// The Gemma 4 family's renderer, from the families crate.
+pub use flowtilla_families::gemma4::engines::basalt::Gemma4Renderer;
 
-impl Gemma4Renderer {
-    #[must_use]
-    pub fn new(template: ChatTemplate) -> Self {
-        Self { template }
-    }
-}
-
-impl Renderer for Gemma4Renderer {
-    fn media(&self) -> MediaDialect {
-        crate::dialects::GEMMA4
-    }
-
-    fn source(&self) -> &str {
-        self.template.source()
-    }
-
-    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
-        flowtilla_engine::basalt::render::gemma4::render(
-            model,
-            &self.template,
-            input.messages,
-            input.tools,
-            input.thinking,
-            input.preserve,
-        )
-    }
-}
-
-/// The Muse Glimmer family's renderer: the pack's compiled Jinja
-/// template behind the dialect's `_Renderer`.
-#[derive(Debug)]
-pub struct MuseGlimmerRenderer {
-    template: ChatTemplate,
-}
-
-impl MuseGlimmerRenderer {
-    #[must_use]
-    pub fn new(template: ChatTemplate) -> Self {
-        Self { template }
-    }
-}
-
-impl Renderer for MuseGlimmerRenderer {
-    fn media(&self) -> MediaDialect {
-        crate::dialects::MUSEGLIMMER
-    }
-
-    fn source(&self) -> &str {
-        self.template.source()
-    }
-
-    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
-        flowtilla_engine::basalt::render::museglimmer::render(
-            model,
-            &self.template,
-            input.messages,
-            input.tools,
-            input.thinking,
-            input.effort,
-            &flowtilla_engine::basalt::render::museglimmer::utc_today(),
-        )
-    }
-}
+/// The Muse Glimmer family's renderer, from the families crate.
+pub use flowtilla_families::museglimmer::engines::basalt::MuseGlimmerRenderer;
 
 /// The `DeepSeek41` chat render of one model, built by the families crate's
 /// `render_model`.
