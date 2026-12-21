@@ -70,6 +70,8 @@ impl Task {
             // `finally` puts in every queue (P952-553, P574-583), and the jobs
             // still waiting for the lines never reached the pipe.
             Event::Closed(Channel::Enc) => self.enc_eof(),
+            Event::Closed(Channel::Cache) => self.side_eof(),
+            Event::Cache(line) => self.cache_event(line),
             // MV1b slice 5: an `ENC OK `/`ENC ERR ` reply - the encode waiter's
             // line (reader.rs's `Dest::Enc`), never a control line.
             Event::Enc(line) => self.enc_event(&line),
