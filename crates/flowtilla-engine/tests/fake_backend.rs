@@ -416,7 +416,6 @@ async fn figures_come_from_the_builder() {
             Capabilities::new()
                 .with_can_unload(true)
                 .with_can_sleep(true)
-                .with_vision(true)
                 .with_memory_model(flowtilla_engine::capabilities::MemoryModel::MappedWeights)
                 .with_multi_card(vec![flowtilla_engine::capabilities::GpuMode::Tensor]),
         )
@@ -428,7 +427,6 @@ async fn figures_come_from_the_builder() {
     assert_eq!(be.weights_bytes(), Some(1234));
     assert_eq!(be.launch_fingerprint(), "fp-1");
     assert_eq!(be.death_note().as_deref(), Some("the engine was killed by signal 11"));
-    assert!(be.capabilities().vision);
     assert_eq!(
         be.capabilities().multi_card,
         vec![flowtilla_engine::capabilities::GpuMode::Tensor]

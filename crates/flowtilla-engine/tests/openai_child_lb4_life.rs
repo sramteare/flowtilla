@@ -448,7 +448,7 @@ async fn start_reaches_ready_and_reports_the_spawned_tree() {
     assert_eq!(ready.max_context, 0, "no context claim until run (b)");
     assert!(ready.info.is_empty());
     let caps = ready.capabilities.expect("the adapter reports its own capabilities");
-    assert!(caps.can_unload && caps.tools && caps.logprobs && !caps.can_park && !caps.can_vram && !caps.can_sleep);
+    assert!(caps.can_unload && !caps.can_park && !caps.can_vram && !caps.can_sleep);
 
     let spawned = seen.try_recv().expect("start reported the spawn");
     assert_eq!(spawned.generation, Generation(1));
@@ -1034,10 +1034,6 @@ async fn fingerprint_weights_and_capabilities_report_the_launch() {
         "signals end it, and the profile has a sleep"
     );
     assert!(!caps.can_park && !caps.can_vram, "run (a) neither parks nor reserves");
-    assert!(
-        caps.tools && caps.logprobs && !caps.vision,
-        "the profile's caps, verbatim"
-    );
 
     let (report, seen) = spawn_report();
     let mut launch = spec(fake.port);

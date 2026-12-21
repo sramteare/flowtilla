@@ -353,27 +353,18 @@ async fn a_delta_carrying_every_field_survives_the_channel() {
 async fn capabilities_carry_the_new_fields_through_the_fake() {
     let plain = FakeBackend::builder("A").build();
     let caps = plain.capabilities();
-    assert!(!caps.tools);
-    assert!(!caps.logprobs);
-    assert!(!caps.grammar);
     assert!(!caps.prompt_cache);
     assert!(!caps.token_prompts);
     let be = FakeBackend::builder("A")
         .capabilities(
             Capabilities::new()
                 .with_can_unload(true)
-                .with_tools(true)
-                .with_logprobs(true)
-                .with_grammar(true)
                 .with_prompt_cache(true)
                 .with_token_prompts(true),
         )
         .build();
     let caps = be.capabilities();
     assert!(caps.can_unload);
-    assert!(caps.tools);
-    assert!(caps.logprobs);
-    assert!(caps.grammar);
     assert!(caps.prompt_cache);
     assert!(caps.token_prompts);
 }

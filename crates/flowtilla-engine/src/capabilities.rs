@@ -30,14 +30,12 @@ pub enum MemoryModel {
 ///
 /// Python: the duck-typed questions of `serve/service.py` — `can_sleep()`
 /// (`serve/engine/process.py`), `hasattr(engine, "unload")` (the `NoUnload`
-/// wrapper of `serve/tests/test_router.py`), the vision sidecar
-/// (`serve/engine/vision.py`), the launch's gpu mode, and the request features
-/// the engine answers (`serve/api/openai.py`'s tool calls and logprobs,
-/// `serve/api/grammar.py`'s grammar, the `INFO` keys of `docs/design.md` §5.1:
-/// `text_prompt`, the conversation cache's `slot_cache`/`RESUME`).
+/// wrapper of `serve/tests/test_router.py`), the launch's gpu mode, and the
+/// `INFO` keys of `docs/design.md` §5.1: `text_prompt`, the conversation
+/// cache's `slot_cache`/`RESUME`.
 // The bools are the Python's separate capability questions
-// (`unload`, `park`, `sleep`, `vision`, `vram`, tools, logprobs, grammar,
-// prompt cache, text prompts); they do not form states.
+// (`unload`, `park`, `sleep`, `vram`, prompt cache, text prompts); they do
+// not form states.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -60,23 +58,6 @@ pub struct Capabilities {
     /// Python: the `hasattr(engine, "vram")` questions of `serve/service.py`
     /// L523, L534 and L806.
     pub can_vram: bool,
-    /// The model has a vision sidecar the backend starts and ends with it
-    /// (Python `serve/engine/vision.py`, the `FakeEncoder` of
-    /// `serve/tests/test_router.py`).
-    pub vision: bool,
-    /// The engine takes tool calls: the request's `tools` and `tool_choice`
-    /// (`serve/api/openai.py`'s tool chunks, `serve/frontend.py`
-    /// `tool_choice_of`). A request offering tools to a backend without it is
-    /// the API layer's 400 (plan §4: "a request needing a capability the
-    /// backend lacks gets a clear 400").
-    pub tools: bool,
-    /// The engine answers logprobs (`serve/api/logprobs.py`, the engine's `P`
-    /// line, `docs/design.md` §5.3).
-    pub logprobs: bool,
-    /// The engine takes a grammar / structured output (`serve/api/grammar.py`,
-    /// the engine's `grammar=` word, `docs/design.md` §5.2; Basalt's
-    /// `--grammar` flag of plan §5.1).
-    pub grammar: bool,
     /// The engine keeps a prompt cache the conversation can resume from
     /// (Basalt's conversation cache: `INFO slot_cache`, the `RESUME` line and
     /// the `reused` count of `DONE`, `docs/design.md` §5.1, §5.3).
@@ -106,10 +87,6 @@ impl Capabilities {
             can_park: false,
             can_sleep: false,
             can_vram: false,
-            vision: false,
-            tools: false,
-            logprobs: false,
-            grammar: false,
             prompt_cache: false,
             token_prompts: false,
             memory_model: MemoryModel::Anonymous,
@@ -142,34 +119,6 @@ impl Capabilities {
     #[must_use]
     pub fn with_can_vram(mut self, yes: bool) -> Self {
         self.can_vram = yes;
-        self
-    }
-
-    /// [`Capabilities::vision`].
-    #[must_use]
-    pub fn with_vision(mut self, yes: bool) -> Self {
-        self.vision = yes;
-        self
-    }
-
-    /// [`Capabilities::tools`].
-    #[must_use]
-    pub fn with_tools(mut self, yes: bool) -> Self {
-        self.tools = yes;
-        self
-    }
-
-    /// [`Capabilities::logprobs`].
-    #[must_use]
-    pub fn with_logprobs(mut self, yes: bool) -> Self {
-        self.logprobs = yes;
-        self
-    }
-
-    /// [`Capabilities::grammar`].
-    #[must_use]
-    pub fn with_grammar(mut self, yes: bool) -> Self {
-        self.grammar = yes;
         self
     }
 
