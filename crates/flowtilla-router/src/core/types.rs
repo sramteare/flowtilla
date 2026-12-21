@@ -302,6 +302,29 @@ pub enum ReplicaState {
     },
 }
 
+impl ReplicaState {
+    /// The generation this state is at, or `None` where it carries none
+    /// (`Cold`). The match is exhaustive, so a new state forces this to
+    /// move.
+    #[must_use]
+    pub fn generation(&self) -> Option<Generation> {
+        match self {
+            ReplicaState::Cold => None,
+            ReplicaState::Loading { generation, .. }
+            | ReplicaState::Resident { generation, .. }
+            | ReplicaState::Parked { generation, .. }
+            | ReplicaState::Asleep { generation, .. }
+            | ReplicaState::Waking { generation, .. }
+            | ReplicaState::Parking { generation, .. }
+            | ReplicaState::Sleeping { generation, .. }
+            | ReplicaState::Unloading { generation, .. }
+            | ReplicaState::Exiting { generation, .. }
+            | ReplicaState::Killing { generation, .. }
+            | ReplicaState::Stuck { generation, .. } => Some(*generation),
+        }
+    }
+}
+
 /// What a turn is for (T1, F8, F9, H1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnKind {

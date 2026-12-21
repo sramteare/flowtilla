@@ -356,6 +356,11 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
         }
     }
     // R1.5 step 2: the least loaded of every placement of every group.
+    // P6.5 `fewest-tokens` (rule R1.5 step 2 only): fill `cached_tokens`
+    // and `streak` only when the policy is not the ported one, so the
+    // ported path makes no new reads.
+    let policy = SwapPolicy::from_config(core.config.swap_fewest_tokens, core.config.swap_fairness);
+    let fewest = !matches!(policy, SwapPolicy::Ported);
     let facts: Vec<ResidentFacts> = core
         .residents
         .iter()
@@ -366,6 +371,12 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
             queued: queued_turns(core, resident),
             conflicts_head: false,
             hold: false,
+            cached_tokens: if fewest { core.cached_tokens(resident) } else { 0 },
+            streak: if fewest {
+                core.victim_streak.get(&resident).copied().unwrap_or(0)
+            } else {
+                0
+            },
         })
         .collect();
     let mut candidates: Vec<Candidate> = Vec::new();
@@ -389,7 +400,7 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
             });
         }
     }
-    if let Some(pick) = swap_policy::busy_pick(SwapPolicy::default(), &candidates, &facts) {
+    if let Some(pick) = swap_policy::busy_pick(policy, &candidates, &facts) {
         let at = pick.group;
         let keys: Vec<(f64, f64)> = groups[at]
             .placements
