@@ -127,6 +127,18 @@ const SHARED_ARGUMENTS_DEVIATIONS: &[&str] = &[
     "decode_pyjson_integer_count_big_int_step7",
 ];
 
+/// ERNIE-specific parser cases whose decoded parameter is a string
+/// holding a lone surrogate: Python's `json.loads` keeps the lone
+/// surrogate, but a Rust `String` cannot hold it, so the port keeps
+/// the raw-text fallback (see `check_call`).
+const SURROGATE_ARGUMENTS_DEVIATIONS: &[&str] = &[
+    "decode_pyjson_untyped_unknown_lone_surrogate",
+    "decode_pyjson_untyped_unknown_lone_surrogate_step1",
+    "decode_pyjson_untyped_unknown_lone_surrogate_step2",
+    "decode_pyjson_untyped_unknown_lone_surrogate_step3",
+    "decode_pyjson_untyped_unknown_lone_surrogate_step7",
+];
+
 /// Render cases whose Python result a Rust `String` cannot hold: a lone
 /// surrogate in the rendered text. The port answers a request error
 /// naming the surrogate instead.
@@ -231,12 +243,18 @@ fn the_render_goldens_match() {
 }
 
 /// A golden's tagged `arguments` as a `serde_json::Value`, or `None` when a
-/// tagged value cannot be held: a `$py_float`, or a `$py_int` outside
-/// i64/u64. A `$py_int` within u64 untags to the `u64` number.
+/// tagged value cannot be held: a `$py_float`, a `$py_int` outside
+/// i64/u64, or a `$py_str` (a string holding a lone surrogate, which a
+/// Rust `String` cannot hold). A `$py_int` within u64 untags to the
+/// `u64` number.
 fn untag(value: &Value) -> Option<Value> {
     match value {
         Value::Object(map) if map.len() == 1 => {
             if let Some(tag) = map.get("$py_float") {
+                let _ = tag;
+                return None;
+            }
+            if let Some(tag) = map.get("$py_str") {
                 let _ = tag;
                 return None;
             }
@@ -271,7 +289,9 @@ fn untag_object(map: &serde_json::Map<String, Value>) -> Option<Value> {
 /// One finished call against its golden: the name and, when the golden's
 /// tagged `arguments` can be held as a `serde_json::Value`, the arguments
 /// and their `arguments_json` text. Returns whether the call deviates
-/// because `serde_json::Value` cannot hold a tagged value.
+/// because `serde_json::Value` cannot hold a tagged value. A
+/// [`SURROGATE_ARGUMENTS_DEVIATIONS`] case asserts the raw-text fallback
+/// the port produces instead of the tagged arguments.
 fn check_call(name: &str, want: &Value, got: &Value) -> bool {
     assert_eq!(want.get("name"), got.get("name"), "{name}: the call name");
     let want_arguments = want.get("arguments").unwrap_or_else(|| panic!("{name}: arguments"));
@@ -287,10 +307,38 @@ fn check_call(name: &str, want: &Value, got: &Value) -> bool {
             "{name}: the call arguments_json"
         );
         false
+    } else if SURROGATE_ARGUMENTS_DEVIATIONS.contains(&name) {
+        // Python's `json.loads` of the raw parameter text `"\ud800"`
+        // (backslash-u as literal characters) decodes to a string holding
+        // a lone surrogate, which Python keeps: the golden records it as
+        // `{"$py_str": "\\ud800"}` and its `arguments_json` as the
+        // lone-surrogate-spelled `{"unknown": "\ud800"}`. A Rust
+        // `String` cannot hold a lone surrogate, and neither `serde_json`
+        // nor `PyJson` parses it, so `decode_param_py`
+        // (crates/flowtilla-families/src/ernie55/dialect.rs) falls back
+        // to `decode_param`, whose `serde_json` failure keeps the raw
+        // text verbatim - the 8-character string `"\ud800"` including
+        // its quotes - as the argument. Assert exactly that.
+        assert_eq!(
+            want_arguments,
+            &json!({"unknown": {"$py_str": "\\ud800"}}),
+            "{name}: the golden arguments keep Python's lone surrogate"
+        );
+        assert_eq!(
+            want.get("arguments_json").and_then(Value::as_str),
+            Some("{\"unknown\": \"\\ud800\"}"),
+            "{name}: the golden arguments_json"
+        );
+        assert_eq!(
+            got.get("arguments"),
+            Some(&json!({"unknown": "\"\\ud800\""})),
+            "{name}: the call arguments (raw-text fallback)"
+        );
+        true
     } else {
         assert!(
             SHARED_ARGUMENTS_DEVIATIONS.contains(&name),
-            "{name}: an unrepresentable call is not in SHARED_ARGUMENTS_DEVIATIONS"
+            "{name}: an unrepresentable call is not in SHARED_ARGUMENTS_DEVIATIONS or SURROGATE_ARGUMENTS_DEVIATIONS"
         );
         true
     }
@@ -379,6 +427,7 @@ fn replay_case(case: &Value) -> (String, String, Vec<Value>, Vec<Value>) {
 fn the_parser_goldens_match() {
     let (_, parsers) = corpus();
     let mut seen_deviations: Vec<&str> = Vec::new();
+    let mut seen_surrogate_deviations: Vec<&str> = Vec::new();
     for case in &parsers {
         let name = case.get("name").and_then(Value::as_str).unwrap_or_default();
         let (reasoning, content, calls, streamed) = replay_case(case);
@@ -403,17 +452,41 @@ fn the_parser_goldens_match() {
             case_deviates |= check_call(name, want, got);
         }
         if case_deviates {
-            seen_deviations.push(name);
+            if SURROGATE_ARGUMENTS_DEVIATIONS.contains(&name) {
+                seen_surrogate_deviations.push(name);
+            } else {
+                seen_deviations.push(name);
+            }
         }
-        assert_eq!(
-            case.get("streamed").and_then(Value::as_array),
-            Some(&streamed),
-            "{name}: the streamed arguments"
-        );
+        if SURROGATE_ARGUMENTS_DEVIATIONS.contains(&name) {
+            // The streamed text cannot agree with the golden: Python
+            // streams `json.dumps` of the lone-surrogate string, recorded
+            // with the surrogate spelled `\\uXXXX`, while the port
+            // streams `py_json_dumps_text_value` of its raw-text
+            // fallback (the 8-character `"\ud800"` including quotes,
+            // JSON-escaped as `"\"\\ud800\""`). Assert the golden's
+            // escaped spelling and the port's streamed text exactly.
+            assert_eq!(
+                case.get("streamed").and_then(Value::as_array),
+                Some(&vec![json!("{\"unknown\":\"\\ud800\"}")]),
+                "{name}: the golden streamed arguments (lone surrogate escaped)"
+            );
+            assert_eq!(
+                streamed,
+                vec![json!("{\"unknown\":\"\\\"\\\\ud800\\\"\"}")],
+                "{name}: the streamed arguments (raw-text fallback)"
+            );
+        } else {
+            assert_eq!(
+                case.get("streamed").and_then(Value::as_array),
+                Some(&streamed),
+                "{name}: the streamed arguments"
+            );
+        }
     }
     assert_eq!(
         parsers.len(),
-        444,
+        449,
         "the corpus carries the parser cases: {}",
         parsers.len()
     );
@@ -424,6 +497,17 @@ fn the_parser_goldens_match() {
     println!(
         "SHARED_ARGUMENTS_DEVIATIONS: {} case(s)",
         SHARED_ARGUMENTS_DEVIATIONS.len()
+    );
+    seen_surrogate_deviations.sort_unstable();
+    let mut want_surrogate_deviations: Vec<&str> = SURROGATE_ARGUMENTS_DEVIATIONS.to_vec();
+    want_surrogate_deviations.sort_unstable();
+    assert_eq!(
+        seen_surrogate_deviations, want_surrogate_deviations,
+        "the surrogate-arguments deviations seen"
+    );
+    println!(
+        "SURROGATE_ARGUMENTS_DEVIATIONS: {} case(s)",
+        SURROGATE_ARGUMENTS_DEVIATIONS.len()
     );
 }
 

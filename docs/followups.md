@@ -533,3 +533,20 @@ Test dependencies
   still can. Fix: read a resident's standing cards (active placement, else replica cards) in those readers, or
   thread a visited set through the pick. Test: two residents with stale picks and held active placements on one card.
   — open
+
+## Python-JSON value type for tool-call arguments (2026-12-21, T2.7 reviews)
+
+- Shared-layer gap, found porting ERNIE 5.5 Flash (T2.7) and present in every family: `ToolCall.arguments` is a
+  `serde_json::Value` (`crates/flowtilla-models/src/parse.rs`), and request arguments and tools are parsed into
+  `serde_json::Value` before any dialect sees them. Python's `json.loads` gives values that type cannot hold:
+  `NaN`/`Infinity`/`-Infinity` (nested too), overflowing floats (`1e400` is `inf`), integers outside i64/u64 (exact
+  digits), and `-0` (the int 0; serde reads `-0.0`). Affected:
+  - finished tool calls in every ported family (`deepseek41`, `gemma4`, `museglimmer`, `qwen`, `qwen4`, `ernie55`);
+  - the chat shaping sinks that print `arguments` (`flowtilla-engine/src/shaping/sink/deltas.rs`);
+  - template `str()`/`_json` of request arguments.
+- ERNIE's family-private `PyJson` (`ernie55/pyjson.rs`) fixes the streamed text and string arguments only. Its goldens
+  test names the remaining cases in `SHARED_ARGUMENTS_DEVIATIONS` and `RENDER_DEVIATIONS`.
+- Fix: a Python-JSON value type (non-finite floats, big ints, int-versus-float) for `ToolCall.arguments` and request
+  arguments, serialised as Python's `json.dumps` spells them. Then shrink the ERNIE deviation lists and add the same
+  cases to the other families' goldens. Not stability work; after checkpoint 12.
+  — open

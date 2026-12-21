@@ -17,8 +17,12 @@ Writes crates/flowtilla-families/tests/data/ernie55/goldens.json:
      "renders": [{"name", "ok", "text" | "error", "message"}],
      "parsers": [{"name", "reasoning", "content", "calls", "streamed"}]}
      Each call records its `arguments` with non-finite floats and ints
-     outside i64 tagged (`$py_float` / `$py_int`) and its `arguments_json`,
-     Python's exact `json.dumps` text.
+     outside i64 tagged (`$py_float` / `$py_int`) and strings holding a
+     lone surrogate tagged (`$py_str`, the lone surrogate spelled
+     `\\uXXXX`), and its `arguments_json`, Python's exact `json.dumps`
+     text with any lone surrogate spelled `\\uXXXX`. Each `streamed`
+     text is likewise escaped: the file is UTF-8 and cannot hold a raw
+     lone surrogate.
 
 The render cases are conversations and kwargs through
 `serve/models/ernie55.py::Ernie55Template.render`; the error cases record Python's exception
@@ -487,8 +491,10 @@ def _escape_lone_surrogates(text):
 
     `json.dumps(..., ensure_ascii=False)` leaves a lone surrogate as a raw
     code point, which cannot be written as UTF-8 (and `serde_json` refuses
-    the escape), so the golden stores the escape spelling; the goldens
-    test's `RENDER_DEVIATIONS` handles that case.
+    the escape), so the golden stores the escape spelling. The goldens
+    test's `RENDER_DEVIATIONS` handles the render case, and `_tagged_value`
+    / `parse_case` use the same spelling for a parser argument, its
+    `arguments_json` and its `streamed` text.
     """
     return "".join(f"\\u{ord(c):04x}" if 0xD800 <= ord(c) <= 0xDFFF else c for c in text)
 
@@ -511,11 +517,18 @@ def _tagged_value(value):
 
     A non-finite float becomes `{"$py_float": "NaN" | "Infinity" |
     "-Infinity"}` and an int outside i64 becomes `{"$py_int": "<digits>"}`,
-    so a str `"NaN"` and a float NaN differ in the file. The call's
-    `arguments_json` (Python's exact `json.dumps` text) is recorded
-    alongside; the Rust final `serde_json::Value` cannot hold a tagged
-    value, which the goldens test names as a deviation.
+    so a str `"NaN"` and a float NaN differ in the file. A `str` holding
+    a code point in U+D800..U+DFFF becomes `{"$py_str": "<the text with
+    each lone surrogate spelled `\\uXXXX`>"}` (see
+    `_escape_lone_surrogates`): the file is UTF-8 and cannot hold a raw
+    lone surrogate, while Python keeps it. The call's `arguments_json`
+    (Python's exact `json.dumps` text, lone surrogates escaped the same
+    way) is recorded alongside; the Rust final `serde_json::Value`
+    cannot hold a tagged value, which the goldens test names as a
+    deviation.
     """
+    if isinstance(value, str) and any(0xD800 <= ord(c) <= 0xDFFF for c in value):
+        return {"$py_str": _escape_lone_surrogates(value)}
     if isinstance(value, bool):
         return value
     if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
@@ -546,7 +559,8 @@ def parse_case(name, text, thinking=True, cuts=None, tools=None, stream_tools=Tr
         {
             "name": e.call.name,
             "arguments": _tagged_value(e.call.arguments),
-            "arguments_json": json.dumps(e.call.arguments, ensure_ascii=False),
+            "arguments_json": _escape_lone_surrogates(
+                json.dumps(e.call.arguments, ensure_ascii=False)),
         }
         for e in events
         if e.kind == "tool_call"
@@ -568,7 +582,7 @@ def parse_case(name, text, thinking=True, cuts=None, tools=None, stream_tools=Tr
         "reasoning": reasoning,
         "content": content,
         "calls": calls,
-        "streamed": [streamed[i] for i in order],
+        "streamed": [_escape_lone_surrogates(streamed[i]) for i in order],
     }
 
 
@@ -716,6 +730,13 @@ for _key, _kind in [("unknown", "untyped"), ("count", "integer")]:
             f"decode_pyjson_{_kind}_{_key}_{_vlabel}", True,
             f'{THINK_END}{CALL}\n<invoke name="ws"><parameter name="{_key}">{_value}</parameter></invoke>\n{CALL_END}',
             WS_TOOLS))
+# Python `json.loads` of `"\ud800"` (backslash-u as literal characters)
+# decodes to a string holding a lone surrogate, which Python keeps; the
+# Rust port cannot hold it in a `String` and falls back to the raw text.
+W_CASES.append((
+    "decode_pyjson_untyped_unknown_lone_surrogate", True,
+    f'{THINK_END}{CALL}\n<invoke name="ws"><parameter name="unknown">"\\ud800"</parameter></invoke>\n{CALL_END}',
+    WS_TOOLS))
 _ws_special = "x" + chr(0x2028) + "y" + chr(0x00) + "z"
 W_CASES.append((
     "value_2028_and_nul_label", True,
