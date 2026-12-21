@@ -184,21 +184,23 @@ pub fn messages_request(
     })
 }
 
-/// What `basalt @ 0db0a4faa serve/handler.py` 1584-1589 `_count_tokens` renders and tokenizes: the
-/// messages, the tools it offers and the reasoning words, without running the
-/// model. Its checks are the request's own minus the cap, the format, the grammar
-/// and the sampling - `_count_tokens` calls `anthropic_to_messages`,
-/// `forced_call` and `stop_strings` and nothing else.
+#[allow(clippy::type_complexity)]
+/// What `serve/handler_raw.py::RawRoutes._count_tokens` renders and tokenizes:
+/// the messages, the tools it offers, the reasoning words and the response
+/// format, without running the model. Its checks are the request's own minus
+/// the cap, the grammar and the sampling - `_count_tokens` calls
+/// `anthropic_to_messages`, `forced_call`, `stop_strings` and
+/// `anthropic_format`, in that order.
 ///
 /// # Errors
 ///
-/// The `ValueError` text of those three, which is the message of the 400 the
+/// The `ValueError` text of those four, which is the message of the 400 the
 /// route answers with, and [`effort_of`]'s unknown-server-default refusal.
 pub fn count_tokens_request(
     fields: &Map<String, Value>,
     defaults: &ChatDefaults,
     think_unasked: bool,
-) -> Result<(Vec<ChatMessage>, Vec<ToolSpec>, ReasoningSpec), String> {
+) -> Result<(Vec<ChatMessage>, Vec<ToolSpec>, ReasoningSpec, Option<Value>), String> {
     let translated = translate(fields, think_unasked)?;
     let tool_choice = tool_choice_of(fields, &translated.tools)?;
     let tools = if matches!(tool_choice, ToolChoice::None) {
@@ -206,10 +208,12 @@ pub fn count_tokens_request(
     } else {
         translated.tools
     };
-    // 1587: stop_strings - the same 400 as the request itself. Its value is not
+    // `stop_strings` - the same 400 as the request itself. Its value is not
     // read here: the route counts the prompt, it does not stop it.
     anthropic_stop(fields)?;
-    // `_count_tokens` (1584-1589) renders the prompt with the thinking kwargs
+    // `anthropic_format(req)` - after `stop_strings`, before the render.
+    let format = anthropic_format(fields)?;
+    // `RawRoutes._count_tokens` renders the prompt with the thinking kwargs
     // `anthropic_to_messages` answered and never calls `reasoning_budget`, so the
     // count route carries no budget at all - neither the request's nor the server's
     // default. The level a budget names is still there, because it comes from the
@@ -229,7 +233,7 @@ pub fn count_tokens_request(
         thinking: !off,
         ..ReasoningSpec::default()
     };
-    Ok((translated.messages, tools, reasoning))
+    Ok((translated.messages, tools, reasoning, render_format(&format)))
 }
 
 /// The thinking ask of an Anthropic request (basalt @ 0db0a4faa
@@ -1281,7 +1285,7 @@ mod tests {
             panic!("the body must be a JSON object, got: {body}")
         };
         match count_tokens_request(&fields, defaults, true) {
-            Ok((_messages, _tools, reasoning)) => reasoning,
+            Ok((_messages, _tools, reasoning, _format)) => reasoning,
             Err(message) => panic!("the count must translate, refused with: {message}"),
         }
     }

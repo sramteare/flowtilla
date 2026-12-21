@@ -20,8 +20,10 @@
 //! here), as the LC1 chat-golden tests do.
 
 #![allow(
+    clippy::disallowed_types,
     clippy::doc_markdown,
     clippy::expect_used,
+    clippy::option_option,
     clippy::too_many_lines,
     clippy::unwrap_used
 )]
@@ -30,7 +32,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::to_bytes;
 use flowtilla_engine::backend::{
@@ -361,6 +363,29 @@ impl Backend for GoldenBackend {
 /// `docs/followups.md`, the real port is LC5's).
 struct FixedCount {
     n: u32,
+    /// The `response_format` of the last `render`/`count_tokens` ask: `None`
+    /// before any ask, else what the route handed the port (`Some(None)` for
+    /// plain text).
+    seen: Mutex<Option<Option<Value>>>,
+}
+
+impl FixedCount {
+    fn new(n: u32) -> Self {
+        Self {
+            n,
+            seen: Mutex::new(None),
+        }
+    }
+
+    /// The `response_format` the port was last asked with, or `None` if it
+    /// was never asked at all.
+    fn seen(&self) -> Option<Option<Value>> {
+        self.seen.lock().expect("seen lock").clone()
+    }
+
+    fn record(&self, response_format: Option<&Value>) {
+        *self.seen.lock().expect("seen lock") = Some(response_format.cloned());
+    }
 }
 
 impl ModelText for FixedCount {
@@ -379,8 +404,21 @@ impl ModelText for FixedCount {
         _messages: &[ChatMessage],
         _tools: &[ToolSpec],
         _reasoning: &ReasoningSpec,
+        response_format: Option<&Value>,
     ) -> Result<String, String> {
+        self.record(response_format);
         Ok("x".repeat(self.n as usize))
+    }
+
+    fn count_tokens(
+        &self,
+        _messages: &[ChatMessage],
+        _tools: &[ToolSpec],
+        _reasoning: &ReasoningSpec,
+        response_format: Option<&Value>,
+    ) -> Result<u32, String> {
+        self.record(response_format);
+        Ok(self.n)
     }
 }
 
@@ -610,7 +648,7 @@ fn load_json(rel: &str) -> Value {
 async fn raised_with(backend: Arc<GoldenBackend>, input_tokens: Option<u32>) -> TestServer {
     let server = TestServer::start_with(&[MODEL], vec![backend as Arc<dyn ReplicaBackend>], |cfg| {
         if let Some(n) = input_tokens {
-            cfg.model_text.insert(ModelId(1), Arc::new(FixedCount { n }));
+            cfg.model_text.insert(ModelId(1), Arc::new(FixedCount::new(n)));
         }
     })
     .await
@@ -1197,7 +1235,7 @@ async fn a_start_time_death_streamed_is_only_the_api_error_frame() {
 async fn count_tokens_on_a_cold_model_counts_without_loading() {
     let backend = GoldenBackend::new(vec![DEFAULT_SCRIPT]);
     let server = TestServer::start_cold_with(&[MODEL], vec![backend as Arc<dyn ReplicaBackend>], |cfg| {
-        cfg.model_text.insert(ModelId(1), Arc::new(FixedCount { n: 7 }));
+        cfg.model_text.insert(ModelId(1), Arc::new(FixedCount::new(7)));
     })
     .await
     .expect("the server starts");
@@ -1450,7 +1488,7 @@ async fn count_tokens_server_with_port(vision: Option<bool>, reads_video: Option
         }
         cfg.engine_facts = facts;
         if with_port {
-            cfg.model_text.insert(ModelId(1), Arc::new(FixedCount { n: 7 }));
+            cfg.model_text.insert(ModelId(1), Arc::new(FixedCount::new(7)));
         }
     })
     .await
@@ -1483,7 +1521,7 @@ async fn count_tokens_server_with_video_line(
             .with_video(BTreeMap::from([(ReplicaId(1), rx)]))
             .with_replicas(BTreeMap::from([(ModelId(1), ReplicaId(1))]));
         cfg.engine_facts = facts;
-        cfg.model_text.insert(ModelId(1), Arc::new(FixedCount { n: 7 }));
+        cfg.model_text.insert(ModelId(1), Arc::new(FixedCount::new(7)));
     })
     .await
     .expect("server");
@@ -1619,4 +1657,56 @@ async fn count_tokens_with_an_image_and_no_text_port_answers_503_before_the_medi
         (status, body),
         "the missing port answers before the media refusal"
     );
+}
+
+// `response_format` on `/v1/messages/count_tokens`, against the golden
+// corpus `tools/text_route_format_fixtures.py` generates: a bad format is
+// the 400 `invalid_request_error` with Python's text (the bad
+// `stop_sequences` first, where the request holds both), and a good one
+// reaches `ModelText::count_tokens`.
+
+/// The text-route format corpus, read from the server crate's test data.
+fn text_route_format_corpus() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/text_route_format/corpus.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("bad json in {}: {e}", path.display()))
+}
+
+#[tokio::test]
+async fn count_tokens_checks_the_response_format() {
+    let port = Arc::new(FixedCount::new(7));
+    let backend = GoldenBackend::new(vec![DEFAULT_SCRIPT]);
+    let server = TestServer::start_cold_with(&[MODEL], vec![backend as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.model_text.insert(ModelId(1), port.clone() as Arc<dyn ModelText>);
+    })
+    .await
+    .expect("the server starts");
+    let corpus = text_route_format_corpus();
+    for row in corpus["refusals"].as_array().expect("refusals") {
+        if row["route"].as_str() != Some("count_tokens") {
+            continue;
+        }
+        let name = row["name"].as_str().unwrap_or("<unnamed>");
+        let (status, body) = server.post("/v1/messages/count_tokens", row["request"].clone()).await;
+        assert_eq!(status, 400, "{name}: {body}");
+        assert_eq!(body["error"]["type"], "invalid_request_error", "{name}: {body}");
+        assert_eq!(body["error"]["message"], row["error"], "{name}: {body}");
+    }
+    for row in corpus["prompts"].as_array().expect("prompts") {
+        if row["route"].as_str() != Some("count_tokens") {
+            continue;
+        }
+        let name = row["name"].as_str().unwrap_or("<unnamed>");
+        let (status, body) = server.post("/v1/messages/count_tokens", row["request"].clone()).await;
+        assert_eq!(
+            (status, body.clone()),
+            (200, json!({"input_tokens": 7})),
+            "{name}: {body}"
+        );
+        assert_eq!(
+            port.seen(),
+            Some(Some(row["response_format"].clone())),
+            "{name}: the format reaches `ModelText::count_tokens`"
+        );
+    }
 }

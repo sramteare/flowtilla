@@ -1,0 +1,492 @@
+{
+ "header": {
+  "generated_by": "tools/text_route_format_fixtures.py",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/text_route_format_fixtures.py --pack PACK",
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
+  "pack": "Mistral-5-Nano-Preview-MXFP4.basalt",
+  "sections": {
+   "tokenizer/merges.txt": "fbb29af5ffc68022ec99acc73d194c4e446d2e8e8942d278c257888a025f6761",
+   "tokenizer/token_type.json": "e2d67522315833e4d40242d4c92a1841060f6b658e1644baa7a51e37af78adca",
+   "tokenizer/tokenizer.json": "4a55c8388d5298ddd92dd4610b157c8c41526897e096d33b5530186aa5cc2eff",
+   "tokenizer/vocab.json": "d672caf0307106d7679a72eeb3dc4b2ed97fbaacd773029725f8e8271a0ebf16"
+  },
+  "pre": "mistral5"
+ },
+ "refusals": [
+  {
+   "route": "apply-template",
+   "name": "apply_template_empty_object",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {}
+   },
+   "error": "response_format.type must be text, json_object or json_schema"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_type_number",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": 5
+    }
+   },
+   "error": "response_format.type must be text, json_object or json_schema"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_type_null",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": null
+    }
+   },
+   "error": "response_format.type must be text, json_object or json_schema"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_non_object",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": "x"
+   },
+   "error": "response_format must be an object"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_bogus_type",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": "bogus"
+    }
+   },
+   "error": "response_format.type must be text, json_object or json_schema"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_json_schema_no_spec",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": "json_schema"
+    }
+   },
+   "error": "response_format.json_schema needs a schema object"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_json_schema_no_name",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": "json_schema",
+     "json_schema": {
+      "schema": {
+       "type": "object"
+      }
+     }
+    }
+   },
+   "error": "response_format.json_schema needs a name"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_json_schema_strict_not_bool",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": "json_schema",
+     "json_schema": {
+      "name": "r",
+      "schema": {
+       "type": "object"
+      },
+      "strict": "yes"
+     }
+    }
+   },
+   "error": "response_format.json_schema.strict must be boolean"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_json_schema_root_not_object",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": "json_schema",
+     "json_schema": {
+      "name": "r",
+      "schema": {
+       "type": "array"
+      }
+     }
+    }
+   },
+   "error": "response_format schema must have type object at its root"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_json_schema_non_local_ref",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": "json_schema",
+     "json_schema": {
+      "name": "r",
+      "schema": {
+       "type": "object",
+       "properties": {
+        "x": {
+         "$ref": "http://example.com/s.json"
+        }
+       }
+      }
+     }
+    }
+   },
+   "error": "response_format supports only local schema references (#...)"
+  },
+  {
+   "route": "count_tokens",
+   "name": "count_tokens_json_object",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "output_config": {
+     "format": {
+      "type": "json_object"
+     }
+    }
+   },
+   "error": "output_config.format.type must be json_schema"
+  },
+  {
+   "route": "count_tokens",
+   "name": "count_tokens_json_schema_no_schema",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "output_config": {
+     "format": {
+      "type": "json_schema"
+     }
+    }
+   },
+   "error": "output_config.format needs a schema object"
+  },
+  {
+   "route": "count_tokens",
+   "name": "count_tokens_json_schema_root_not_object",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "output_config": {
+     "format": {
+      "type": "json_schema",
+      "schema": {
+       "type": "array"
+      }
+     }
+    }
+   },
+   "error": "output_config.format schema must have type object at its root"
+  },
+  {
+   "route": "count_tokens",
+   "name": "count_tokens_output_format_bad_type",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "output_format": {
+     "type": "bogus"
+    }
+   },
+   "error": "output_format.type must be json_schema"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_order_tool_choice_before_format",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "tool_choice": "required",
+    "response_format": "x"
+   },
+   "error": "tool_choice: required needs at least one tool in the request"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_order_effort_before_format",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": "x",
+    "reasoning_effort": "bogus"
+   },
+   "error": "unknown reasoning effort 'bogus': use none, low, medium, high or max"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_order_effort_before_tool_choice",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "tool_choice": "required",
+    "reasoning_effort": "bogus"
+   },
+   "error": "unknown reasoning effort 'bogus': use none, low, medium, high or max"
+  },
+  {
+   "route": "apply-template",
+   "name": "apply_template_order_template_kwargs_before_format",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "chat_template_kwargs": 5,
+    "response_format": "x"
+   },
+   "error": "chat_template_kwargs must be an object"
+  },
+  {
+   "route": "count_tokens",
+   "name": "count_tokens_order_stop_before_format",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "stop_sequences": [
+     1
+    ],
+    "output_config": {
+     "format": {
+      "type": "json_object"
+     }
+    }
+   },
+   "error": "stop_sequences must be a list of strings"
+  },
+  {
+   "route": "count_tokens",
+   "name": "count_tokens_order_tool_choice_before_format",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "tool_choice": {
+     "type": "any"
+    },
+    "output_config": {
+     "format": {
+      "type": "json_object"
+     }
+    }
+   },
+   "error": "tool_choice: required needs at least one tool in the request"
+  }
+ ],
+ "prompts": [
+  {
+   "name": "apply_template_json_object",
+   "route": "apply-template",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": "json_object"
+    }
+   },
+   "response_format": {
+    "type": "json_object"
+   },
+   "prompt": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"anyOf\": [{\"type\": \"object\"}, {\"type\": \"array\"}]}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Give me JSON.[/INST]",
+   "count": 40
+  },
+  {
+   "name": "apply_template_json_schema",
+   "route": "apply-template",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "response_format": {
+     "type": "json_schema",
+     "json_schema": {
+      "name": "r",
+      "schema": {
+       "type": "object",
+       "properties": {
+        "b": {
+         "type": "integer"
+        },
+        "a": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   },
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "b": {
+        "type": "integer"
+       },
+       "a": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "prompt": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"type\": \"object\", \"properties\": {\"b\": {\"type\": \"integer\"}, \"a\": {\"type\": \"string\"}}}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Give me JSON.[/INST]",
+   "count": 51
+  },
+  {
+   "name": "count_tokens_json_schema",
+   "route": "count_tokens",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Give me JSON."
+     }
+    ],
+    "output_config": {
+     "format": {
+      "type": "json_schema",
+      "schema": {
+       "type": "object",
+       "properties": {
+        "b": {
+         "type": "integer"
+        },
+        "a": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   },
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "b": {
+        "type": "integer"
+       },
+       "a": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "prompt": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"type\": \"object\", \"properties\": {\"b\": {\"type\": \"integer\"}, \"a\": {\"type\": \"string\"}}}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Give me JSON.[/INST]",
+   "count": 51
+  }
+ ]
+}
