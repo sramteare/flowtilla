@@ -74,7 +74,8 @@ async fn chat_from(server: &TestServer, peer: Option<SocketAddr>) -> (u16, Value
     let mut req: Request<axum::body::Body> =
         server.build_post("/v1/chat/completions", chat_body().to_string().into_bytes(), &[]);
     if let Some(peer) = peer {
-        req.extensions_mut().insert(ConnectInfo(peer));
+        req.extensions_mut()
+            .insert(ConnectInfo(flowtilla_server::conn::ConnInfo::from_peer(peer)));
     }
     server.request(req).await
 }
@@ -179,7 +180,8 @@ async fn a_forwarded_loopback_connection_reads_remote() {
         chat_body().to_string().into_bytes(),
         &[("X-Forwarded-For", "203.0.113.9")],
     );
-    req.extensions_mut().insert(ConnectInfo(peer));
+    req.extensions_mut()
+        .insert(ConnectInfo(flowtilla_server::conn::ConnInfo::from_peer(peer)));
     let (status, body) = server.request(req).await;
     assert_eq!(200, status, "{body}");
     let asked = engine.last_request().expect("the engine was asked");
