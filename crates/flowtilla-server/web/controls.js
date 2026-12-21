@@ -79,7 +79,7 @@ const BTControls = (() => {
   };
 
   const onKeydown = (event) => {
-    if (event.key === "Escape" && open) {
+    if (event.key === "Escape" && open && !busy) {
       event.preventDefault();
       close();
     }
@@ -109,12 +109,12 @@ const BTControls = (() => {
   const run = async (calls) => {
     if (!open || busy || calls.length === 0) return;
     const id = runId;
-    const lines = [t("ctl.working")];
+    const lines = [];
     busy = true;
     cancelButton.disabled = true;
     okButton.disabled = true;
     resultElement.hidden = false;
-    resultElement.textContent = lines.join("\n");
+    resultElement.textContent = t("ctl.working");
 
     for (const call of calls) {
       const r = await post(call.path, call.body);
