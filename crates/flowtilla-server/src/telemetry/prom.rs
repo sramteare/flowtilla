@@ -1228,6 +1228,7 @@ fn render_conversation_disk_files(conv: &Value, b: &mut Builder, ml: &[(&str, St
                 "Conversations of this model the disk tier keeps.",
             ),
         )?;
+        // Python reads conv["disk_bytes"] unguarded once disk_files is present (a KeyError when the engine omits it); Flowtilla skips the one family instead of failing the whole render - a deliberate deviation (the engine always sends both).
         add_conversation_int(
             conv,
             b,

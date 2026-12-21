@@ -32,6 +32,17 @@ fn assert_valid_prometheus(text: &str) {
     }
 }
 
+fn assert_line(text: &str, line: &str) {
+    assert!(text.lines().any(|l| l == line), "missing exposition line: {line}");
+}
+
+fn assert_no_line_with_prefix(text: &str, prefix: &str) {
+    assert!(
+        !text.lines().any(|line| line.starts_with(prefix)),
+        "unexpected exposition line with prefix: {prefix}"
+    );
+}
+
 fn render(conversation: &Value) -> String {
     let m = json!({
         "engine": {"model": "M", "max_context": 4096},
@@ -69,7 +80,15 @@ fn prom_conversation_disk_tier_figures() {
         "basalt_conversation_disk_refusals_total{model_name=\"M\",gate=\"volume\"} 3",
         "basalt_conversation_disk_refusals_total{model_name=\"M\",gate=\"budget\"} 0",
     ] {
-        assert!(text.contains(line), "missing exposition line: {line}");
+        assert_line(&text, line);
+    }
+    for line in [
+        "# HELP basalt_conversation_disk_budget_bytes The disk tier's byte budget (--conversation-cache-disk-mib).",
+        "# TYPE basalt_conversation_disk_budget_bytes gauge",
+        "# HELP basalt_conversation_disk_refusals_total Times a disk-tier gate refused a write before it began, by gate: the budget, the volume's free space, or the write queue.",
+        "# TYPE basalt_conversation_disk_refusals_total counter",
+    ] {
+        assert_line(&text, line);
     }
     let refusals = text
         .lines()
@@ -91,6 +110,53 @@ fn prom_conversation_parking_decisions_and_lock_bytes() {
         "basalt_conversation_cache_locked_bytes{model_name=\"M\"} 3145728",
         "basalt_conversation_cache_lock_skipped_bytes_total{model_name=\"M\"} 1048576",
     ] {
-        assert!(text.contains(line), "missing exposition line: {line}");
+        assert_line(&text, line);
     }
+}
+
+#[test]
+fn prom_conversation_disk_absent_for_cache_only_fields() {
+    let text = render(&json!({
+        "parked": 1, "bytes": 2, "evictions": 3, "refused": 4
+    }));
+    assert_valid_prometheus(&text);
+    for prefix in [
+        "basalt_conversation_disk_",
+        "basalt_conversation_parking_decisions_total",
+        "basalt_conversation_cache_locked_bytes",
+        "basalt_conversation_cache_lock_skipped_bytes_total",
+    ] {
+        assert_no_line_with_prefix(&text, prefix);
+    }
+}
+
+#[test]
+fn prom_conversation_disk_bytes_require_disk_files() {
+    let text = render(&json!({"disk_bytes": 3_082_856_832_i64}));
+    assert_valid_prometheus(&text);
+    assert_no_line_with_prefix(&text, "basalt_conversation_disk_conversations");
+    assert_no_line_with_prefix(&text, "basalt_conversation_disk_bytes");
+}
+
+#[test]
+fn prom_conversation_disk_budget_only() {
+    let text = render(&json!({"disk_budget": 68_719_476_736_i64}));
+    assert_valid_prometheus(&text);
+    assert_line(
+        &text,
+        "basalt_conversation_disk_budget_bytes{model_name=\"M\"} 68719476736",
+    );
+    for line in text
+        .lines()
+        .filter(|line| line.starts_with("basalt_conversation_disk_"))
+    {
+        assert!(
+            line.starts_with("basalt_conversation_disk_budget_bytes{"),
+            "unexpected disk family line: {line}"
+        );
+    }
+
+    let without_budget = render(&json!({}));
+    assert_valid_prometheus(&without_budget);
+    assert_no_line_with_prefix(&without_budget, "basalt_conversation_disk_budget_bytes");
 }
