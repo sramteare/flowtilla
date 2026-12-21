@@ -632,7 +632,10 @@ fn a_null_grammar_schema_is_no_grammar() {
 #[test]
 fn tools_ask_for_a_tools_grammar() {
     let req = chat(json!({"tools": [{"type": "function", "function": {"name": "f"}}]}));
-    assert_eq!(grammar_value(&req), tools_grammar_one());
+    let mut expected = tools_grammar_one();
+    expected["tools"][0]["function"]["parameters"]["additionalProperties"] = json!(true);
+    // `chat_params_missing` in grammar_open/cases.json.
+    assert_eq!(grammar_value(&req), expected);
 }
 
 /// Python: `grammar_spec`'s `_strict` (serve/api/grammar.py 19-25, 52-58) - a
@@ -648,7 +651,10 @@ fn strict_tools_force_the_tools_grammar() {
         &no_grammar,
         false,
     );
-    assert_eq!(grammar_value(&req), tools_grammar_one());
+    let mut expected = tools_grammar_one();
+    expected["tools"][0]["function"]["strict"] = json!(true);
+    // `chat_strict_true` in grammar_open/cases.json.
+    assert_eq!(grammar_value(&req), expected);
 }
 
 /// Python: `grammar_spec` (serve/api/grammar.py 52-58) - without `--grammar` and
@@ -675,11 +681,12 @@ fn a_json_format_with_tools_merges_the_answer() {
         "response_format": {"type": "json_object"},
         "tools": [{"type": "function", "function": {"name": "f"}}],
     }));
+    // `chat_params_missing` in grammar_open/cases.json.
     assert_eq!(
         grammar_value(&req),
         json!({
             "kind": "json_object",
-            "tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}],
+            "tools": [{"type": "function", "function": {"name": "f", "parameters": {"additionalProperties": true}}}],
         })
     );
 }

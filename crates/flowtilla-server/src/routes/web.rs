@@ -1,4 +1,4 @@
-//! `TM5b`: the shell page (`GET /`, `GET /api-monitor`, `GET /timeline` and `GET /cards`) and the files it
+//! `TM5b`: the shell page (`GET /`, `GET /api-monitor`, `GET /timeline`, `GET /cards` and `GET /engines`) and the files it
 //! loads (`GET /web/<file>`, `GET /fonts/<file>`), not mounted yet.
 //!
 //! Python v0.10.0: `serve/handler.py::make_handler`, `Handler.do_GET` - the
@@ -53,7 +53,7 @@ struct Served {
 /// content type. The page itself is reached through `/` and `/api-monitor`
 /// (one shell serves both views); the table keeps every served file in one
 /// place.
-static TABLE: [(&str, Served); 29] = [
+static TABLE: [(&str, Served); 31] = [
     (
         "index.html",
         Served {
@@ -216,6 +216,20 @@ static TABLE: [(&str, Served); 29] = [
         },
     ),
     (
+        "controls.js",
+        Served {
+            bytes: include_bytes!("../../web/controls.js"),
+            content_type: "text/javascript; charset=utf-8",
+        },
+    ),
+    (
+        "engines.js",
+        Served {
+            bytes: include_bytes!("../../web/engines.js"),
+            content_type: "text/javascript; charset=utf-8",
+        },
+    ),
+    (
         "share.js",
         Served {
             bytes: include_bytes!("../../web/share.js"),
@@ -355,10 +369,10 @@ async fn page(State(csp): State<String>, uri: OriginalUri) -> Response {
     html_response(served, &csp)
 }
 
-/// `GET /timeline` and `GET /cards` serve the same shell page as `/` and `/api-monitor`.
+/// `GET /timeline`, `GET /cards` and `GET /engines` serve the same shell page as `/` and `/api-monitor`.
 /// Every trailing `/` is stripped as `Handler.request_path` does.
 async fn view_page(State(csp): State<String>, uri: OriginalUri) -> Response {
-    if !matches!(uri.path().trim_end_matches('/'), "/timeline" | "/cards") {
+    if !matches!(uri.path().trim_end_matches('/'), "/timeline" | "/cards" | "/engines") {
         return not_found();
     }
     let Some(served) = lookup("index.html") else {
@@ -431,6 +445,8 @@ pub fn router_with(trusted_origins: &[String]) -> Router {
         .route("/timeline/", get(view_page))
         .route("/cards", get(view_page))
         .route("/cards/", get(view_page))
+        .route("/engines", get(view_page))
+        .route("/engines/", get(view_page))
         .route("/web/{*rest}", get(web_file))
         .route("/fonts/{*rest}", get(font_file))
         .with_state(crate::security::frame_ancestors(trusted_origins))

@@ -1,0 +1,924 @@
+{
+ "cases": [
+  {
+   "grammar_on": true,
+   "name": "chat_params_no_key",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "route": "chat",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "chat_params_missing",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "function": {
+       "name": "f"
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "route": "chat",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "chat_params_empty",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {}
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "route": "chat",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "chat_params_closed",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "additionalProperties": false,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "route": "chat",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "additionalProperties": false,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "chat_params_open",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "route": "chat",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "chat_strict_true",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "strict": true
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "route": "chat",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "strict": true
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": false,
+   "name": "chat_strict_true_off",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "strict": true
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "route": "chat",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "strict": true
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "chat_strict_false",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "strict": false
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "route": "chat",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "strict": false
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "chat_mixed",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "function": {
+       "name": "strict",
+       "parameters": {
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "strict": true
+      },
+      "type": "function"
+     },
+     {
+      "function": {
+       "name": "open",
+       "parameters": {
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "route": "chat",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "name": "strict",
+       "parameters": {
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "strict": true
+      },
+      "type": "function"
+     },
+     {
+      "function": {
+       "name": "open",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "chat_unwrapped",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "name": "f",
+      "parameters": {
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     }
+    ]
+   },
+   "route": "chat",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "chat_required",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tool_choice": "required",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "route": "chat",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "required",
+    "tools": [
+     {
+      "function": {
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "anthropic_input_schema",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "description": "fixture",
+      "input_schema": {
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "name": "f"
+     }
+    ]
+   },
+   "route": "anthropic",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "description": "fixture",
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "anthropic_no_schema",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "description": "fixture",
+      "name": "f"
+     }
+    ]
+   },
+   "route": "anthropic",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "description": "fixture",
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "anthropic_strict",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "description": "fixture",
+      "input_schema": {
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "name": "f",
+      "strict": true
+     }
+    ]
+   },
+   "route": "anthropic",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "description": "fixture",
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": false,
+   "name": "anthropic_strict_off",
+   "request": {
+    "max_tokens": 32,
+    "messages": [
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "model": "m",
+    "tools": [
+     {
+      "description": "fixture",
+      "input_schema": {
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "name": "f",
+      "strict": true
+     }
+    ]
+   },
+   "route": "anthropic",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "description": "fixture",
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "responses_function",
+   "request": {
+    "input": [
+     {
+      "content": "hello",
+      "role": "user",
+      "type": "message"
+     }
+    ],
+    "max_output_tokens": 32,
+    "model": "m",
+    "tools": [
+     {
+      "name": "f",
+      "parameters": {
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "route": "responses",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "description": "",
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "responses_no_params",
+   "request": {
+    "input": [
+     {
+      "content": "hello",
+      "role": "user",
+      "type": "message"
+     }
+    ],
+    "max_output_tokens": 32,
+    "model": "m",
+    "tools": [
+     {
+      "name": "f",
+      "type": "function"
+     }
+    ]
+   },
+   "route": "responses",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "description": "",
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {},
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  },
+  {
+   "grammar_on": true,
+   "name": "responses_strict",
+   "request": {
+    "input": [
+     {
+      "content": "hello",
+      "role": "user",
+      "type": "message"
+     }
+    ],
+    "max_output_tokens": 32,
+    "model": "m",
+    "tools": [
+     {
+      "name": "f",
+      "parameters": {
+       "properties": {
+        "a": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "strict": true,
+      "type": "function"
+     }
+    ]
+   },
+   "route": "responses",
+   "spec": {
+    "kind": "tools",
+    "tool_choice": "auto",
+    "tools": [
+     {
+      "function": {
+       "description": "",
+       "name": "f",
+       "parameters": {
+        "additionalProperties": true,
+        "properties": {
+         "a": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   }
+  }
+ ],
+ "header": {
+  "command": "$BASALT_REF/.venv/bin/python -I tools/grammar_open_fixtures.py",
+  "source": "Basalt v0.10.0 @ a4cfc94f7, serve/api/grammar.py, serve/frontend.py, serve/api/responses.py, serve/tool_calls.py"
+ }
+}

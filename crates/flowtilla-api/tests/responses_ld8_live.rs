@@ -36,6 +36,9 @@ use flowtilla_api::responses::request::{responses_request, ResponsesAsk, Respons
 use flowtilla_engine::generate::{expand_documents, ChatMessage, ContentPart, Prompt, Role, ToolChoice};
 use serde_json::{json, Map, Value};
 
+#[path = "support/grammar_v010.rs"]
+mod grammar_v010;
+
 /// The captured request bodies, and the expectations beside them.
 const LIVE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/responses/live");
 
@@ -639,6 +642,7 @@ fn grammar_choice(choice: &ToolChoice) -> Value {
 /// the normalized choice [`requested_choice`] answers; everything else about it is
 /// a difference this fails on - a tools grammar that is missing, another kind,
 /// another tool, another choice, a grammar where the route answers none.
+/// The recorded tools' parameters are also opened like Basalt v0.10.0's `_as_function`.
 fn check_grammar(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
     let recorded = &case["grammar_for"];
     let expected: Option<Value> = if recorded.is_null() {
@@ -649,6 +653,7 @@ fn check_grammar(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Dif
             .cloned()
             .unwrap_or_else(|| panic!("{name}: the recorded grammar must be an object or null"));
         spec.insert("tool_choice".to_string(), grammar_choice(&requested_choice(name, case)));
+        grammar_v010::open_like_v010(&mut spec);
         Some(Value::Object(spec))
     };
     let got: Option<Value> =
