@@ -93,6 +93,16 @@ impl BatchCore {
         // P1752-1755: the loop top before the first poll: a pre-set `stop_soon` BSTOPs.
         s.stop_sent = self.stream_loop_top(&s, out);
         self.state = BatchState::SlotStream(s);
+        // finding 1's entry rule: a close kept from a no-yield state lands at the stream's
+        // first yield (P1769) - the phase-`slot` hand to the release. Today no path reaches
+        // this entry with `events.left` set (AdmitRead acts on ConsumerLeft at once); the
+        // check is the guard. It runs before the replay: `generator_exit` in phase Slot ends
+        // the run and its release (`enter_slot_release`, batch_release.rs) replays
+        // `slot_early` itself, so the buffered lines go to the release drain, not to a
+        // stream whose consumer left.
+        if self.events.left {
+            self.generator_exit(now, board, out);
+        }
         // Replay the lines that beat the BADM, in order, through the stream itself
         // (Python's queue read, process_batch.py:421). Stop feeding once the stream
         // has ended (a replayed BDONE): what is left is dropped, and the buffer is
@@ -102,11 +112,6 @@ impl BatchCore {
                 continue;
             }
             self.step_slot_stream(now, I::Slot(line), board, out);
-        }
-        // finding 1's entry rule: a close kept from a no-yield state lands at the stream's
-        // first yield (P1769) - the phase-`slot` hand to the release.
-        if matches!(self.state, BatchState::SlotStream(_)) && self.events.left {
-            self.generator_exit(now, board, out);
         }
     }
 

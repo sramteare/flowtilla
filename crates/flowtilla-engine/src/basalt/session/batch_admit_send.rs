@@ -122,8 +122,8 @@ impl BatchCore {
             return;
         }
         self.left = self.left.min(room); // P1667: the slot's room
-                                         // P1668-1669: the slot's line queue being drained before the send is the glue's
-                                         // reader business, as everywhere else in the port.
+                                         // P1668-1669: the slot's line queue being drained before the send is
+                                         // `slot_early`'s: lines buffered before this send are cleared below.
                                          // P1670-1671: another request waits to be admitted: the engine waits for it before
                                          // its next round (`BGEN more=1`).
         let more = board.waiting > 0;
