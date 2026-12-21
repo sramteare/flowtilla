@@ -333,6 +333,7 @@ same PR.
 | W4 | the Requests view is empty on :8000: expected until #354 is live in checkpoint 14; re-check after that checkpoint | P7.7 | requests made after checkpoint 14 show in `/api-monitor` |
 | W5 | optional: a summed `live.total` block (decode and prefill tok/s, busy, slots, queued) in the state stream and `/metrics`, so the page and llm-stats share one definition of the grand totals | P7.7 | the block equals the sum of `live.models[]` in a route test |
 | W6 | optional: `experts_map` per MoE model in the state stream, so the Overview needs no extra `/metrics?model=` fetch for a pinned model | P7.7 | the stream carries one map per loaded MoE model |
+| W7 | `chat.js` still names its internals after the v0.10.0 persona (`SALTY_PROMPT`, `SALTY_TOOLS`, `streamingSalty`, `saltyTokens`, the "Salty" comments): rename them to neutral names, and drop the now unused `chat.ctxNoDocs` string from the nine i18n files. Not user-visible; done when `chat.js` is next touched | P7.7 | `grep -i salty` finds nothing in `web/` |
 
 ## 9. llm-stats, the planned UI and the v0.10.0 page
 
