@@ -31,9 +31,9 @@ use tower::ServiceExt;
 /// The final sha256 of the branded `index.html` (the one shell page, served
 /// at both `/` and `/api-monitor`), pinned here so the pin survives a
 /// re-copy of the file.
-const PAGE_SHA: &str = "72887e1f5374bccb58b82b663cbad89c87333be2e04b7b93bdc7033a1ab67cd4";
+const PAGE_SHA: &str = "0fa72aedbd9a1a5d65167bada54fd21f39dc1aca44a27e64393b460a5c009d0a";
 const MONITOR_JS_SHA: &str = "f8201663eb221cad97dcd70405a2df5a0d48f5bb4394d265fcd69f0556784708";
-const APP_CSS_SHA: &str = "16c4343f802c948e585fc6dbc8e327717bb1a5e7e26b70298b1a732b51cc46b6";
+const APP_CSS_SHA: &str = "dd78069af6715a8721f60b213f68972883c7b5642321ccbd5f7d1b3d72fabed4";
 const GEIST_SHA: &str = "19f9c92546aa300c312235e3125af1b81394d8db9a4bc4a425cd5b641d2d54e1";
 const GEIST_MONO_SHA: &str = "684ad5b531f81d43c1e8c7038262d5db7cdc1f68006e04d6c7769efa8d33c8cc";
 
@@ -123,7 +123,15 @@ async fn page_get_answers_the_index_html() {
     assert_eq!(root_body, body, "/api-monitor answers the same index.html bytes as /");
     let text = String::from_utf8(body).expect("the page is utf-8");
     assert!(text.contains("<title>Flowtilla</title>"));
-    assert!(!text.to_lowercase().contains("basalt"), "no Basalt branding survives");
+    let without_copy: String = text
+        .lines()
+        .filter(|line| !line.contains("copy any old one forward"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !without_copy.to_lowercase().contains("basalt"),
+        "no Basalt branding survives (beyond the old storage-key copy)"
+    );
 }
 
 /// Python checks no key before the page branch (`Handler.do_GET`: "the page

@@ -55,7 +55,19 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
     assert_eq!(body, disk);
     let text = String::from_utf8(body).expect("utf-8");
     assert!(text.contains("<title>Flowtilla</title>"));
-    assert!(!text.to_lowercase().contains("basalt"));
+    let without_copy: String = text
+        .lines()
+        .filter(|line| !line.contains("copy any old one forward"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !without_copy.to_lowercase().contains("basalt"),
+        "no basalt name on the page beyond the old storage-key copy"
+    );
+    assert!(
+        text.contains("\"flowtilla.\" + k.slice(7)"),
+        "the old basalt.* storage keys are copied forward"
+    );
     assert!(text.contains("web/app.js"));
     assert!(text.contains("web/logs.js"));
     assert!(text.contains("web/overview.js"));
