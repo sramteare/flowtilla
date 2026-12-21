@@ -7,19 +7,19 @@
 //! `serve/router_status.py::RouterStatus.metrics`, built on
 //! `serve/router_status.py::RouterStatus._requests_of` and
 //! `serve/router_status.py::RouterStatus._run_state`, which in turn call
-//! `serve/service_status.py::ServiceStatus.run_state`. There are no pools
-//! here: `replicas_for(s)` is `[s]` and `_pool_slots` returns its history
-//! unchanged, so `_run_state` collapses to one `run_state` call. The
-//! router-queue `waiting` tail of `RouterStatus.metrics` is empty in every
-//! golden and is left to the caller (a later step wires this in).
+//! `serve/service_status.py::ServiceStatus.run_state`. A pool lead's
+//! `replicas` (its `router.replicas` members, from
+//! `RouterStatus.replicas_for`) join the lead in the others-rate sum and
+//! in `_run_state` (the busiest member, with the summed non-`None` rate);
+//! a non-pool model has no `replicas`, so both collapse to the lead alone.
+//! The router-queue `waiting` tail is assembled by the caller
+//! (`assemble::router_metrics`), after this branch.
 
 use std::cmp::Ordering;
 
 use serde_json::{Map, Number, Value};
 
-/// How many of each model's recent finished requests are shown:
-/// `REQUESTS_SHOWN` in `serve/router_status.py`.
-pub const REQUESTS_SHOWN: usize = 12;
+use crate::telemetry::assemble::{py_round1, REQUESTS_SHOWN};
 
 /// The inputs `serve/service_status.py::ServiceStatus.run_state` reads:
 /// the service's `status` dict, its `live_reqs` values in insertion
@@ -40,22 +40,15 @@ pub struct RunStateIn {
 
 /// One loaded model for `RouterStatus.metrics`' combined branch:
 /// its name, its run-state inputs, and its finished-request history,
-/// oldest first, as the Python `history` deque.
+/// oldest first, as the Python `history` deque. `replicas` are the pool
+/// members' run-state inputs (`router.replicas`, via `replica_of` in
+/// `assemble`); empty for a non-pool model.
 #[derive(Clone, Debug)]
 pub struct CombinedModel {
     pub model: String,
     pub run: RunStateIn,
+    pub replicas: Vec<RunStateIn>,
     pub history: Vec<Value>,
-}
-
-/// Python's `round(x, 1)`: half-to-even on the exact decimal value, as
-/// `telemetry::assemble`'s private `py_round1` does it. A non-finite
-/// value passes through unchanged.
-fn py_round1(x: f64) -> f64 {
-    if !x.is_finite() {
-        return x;
-    }
-    format!("{x:.1}").parse::<f64>().unwrap_or(x)
 }
 
 /// A JSON number as `f64`, `None` for any other value (Python's
@@ -95,6 +88,57 @@ fn is_none(v: Option<&Value>) -> bool {
         None | Some(Value::Null) => true,
         Some(_) => false,
     }
+}
+
+/// `LIVE_ORDER` in `serve/router_status.py`: the busiest state first
+/// (lower index wins `_run_state`'s `min`).
+const LIVE_ORDER: [&str; 6] = ["generating", "reading", "loading", "idle", "asleep", "unloaded"];
+
+/// `serve/router_status.py::RouterStatus._run_state`: the busiest of the
+/// lead and its replicas (first on a tie), with `tok_s` the
+/// `round(x, 1)` of the sum of every member's non-`None` run `tok_s`,
+/// or `None` when all are `None`. A non-pool model has one member, so
+/// this is `run_state` of its `run`.
+fn pool_run_state(c: &CombinedModel, now: f64) -> Value {
+    let mut members: Vec<&RunStateIn> = Vec::with_capacity(c.replicas.len() + 1);
+    members.push(&c.run);
+    members.extend(c.replicas.iter());
+    let mut best: Option<Value> = None;
+    let mut best_rank = usize::MAX;
+    let mut rates: Vec<f64> = Vec::new();
+    for member in &members {
+        let run = run_state(member, now);
+        if let Value::Object(obj) = &run {
+            if let Some(Value::Number(tok)) = obj.get("tok_s") {
+                if let Some(rate) = tok.as_f64() {
+                    rates.push(rate);
+                }
+            }
+            let rank = obj
+                .get("state")
+                .and_then(Value::as_str)
+                .and_then(|state| LIVE_ORDER.iter().position(|s| *s == state))
+                .unwrap_or(usize::MAX);
+            if rank < best_rank {
+                best_rank = rank;
+                best = Some(run);
+            }
+        }
+    }
+    let Some(mut best) = best else {
+        return Value::Null;
+    };
+    if let Value::Object(obj) = &mut best {
+        obj.insert(
+            "tok_s".to_owned(),
+            if rates.is_empty() {
+                Value::Null
+            } else {
+                num_value(py_round1(rates.iter().sum()))
+            },
+        );
+    }
+    best
 }
 
 /// `serve/service_status.py::ServiceStatus.run_state` exactly: the
@@ -189,21 +233,29 @@ pub fn run_state(svc: &RunStateIn, now: f64) -> Value {
 /// The combined branch of `serve/router_status.py::RouterStatus.metrics`,
 /// applied to the shown model's already-assembled frame `m`
 /// (`{"live": ..., "requests": ..., "slots": [...]}`). `active` is the
-/// loaded models in router order; `now` is `time.time()`.
+/// loaded models in input order (the `input.services` order; Python's
+/// `Router.active` is least-recently-used first, but Flowtilla's router
+/// keeps residents in load order - design rule T12 - so the input's
+/// order stands, a documented deviation); `now` is `time.time()`.
 ///
-/// When `max_loaded > 1`, the other active models' rates are summed:
-/// a positive sum is added to `live.tok_s` and promotes an idle, asleep
-/// or unloaded `live.state` to `generating`. When more than one model
-/// is loaded, `live` gains `models` (each `{"model": ..., ...run_state}`)
-/// and `m` gains `loaded_requests`: every loaded model's newest
-/// `REQUESTS_SHOWN` history records, each tagged with `model` at the
-/// end, sorted newest first by a stable sort and cut to
-/// `REQUESTS_SHOWN`.
+/// When `max_loaded > 1`, the other active models' rates are summed
+/// over every replica of each other model (the lead and its
+/// `replicas`): a positive sum is added to `live.tok_s` and promotes
+/// an idle, asleep or unloaded `live.state` to `generating`. When more
+/// than one model is loaded, `live` gains `models` (each
+/// `{"model": ..., ..._run_state}`) and `m` gains `loaded_requests`:
+/// every loaded model's newest `REQUESTS_SHOWN` history records, each
+/// tagged with `model` at the end, sorted newest first by a stable
+/// sort and cut to `REQUESTS_SHOWN`.
 pub fn apply_combined(m: &mut Map<String, Value>, shown: &str, max_loaded: i64, active: &[CombinedModel], now: f64) {
     if max_loaded <= 1 {
         return;
     }
-    let rate: f64 = active.iter().filter(|c| c.model != shown).map(|c| c.run.tok_s).sum();
+    let rate: f64 = active
+        .iter()
+        .filter(|c| c.model != shown)
+        .map(|c| c.run.tok_s + c.replicas.iter().map(|rep| rep.tok_s).sum::<f64>())
+        .sum();
     if rate > 0.0 {
         if let Some(Value::Object(live)) = m.get("live").cloned() {
             let mut live = live;
@@ -220,7 +272,7 @@ pub fn apply_combined(m: &mut Map<String, Value>, shown: &str, max_loaded: i64, 
         for c in active {
             let mut entry = Map::new();
             entry.insert("model".to_owned(), Value::String(c.model.clone()));
-            if let Value::Object(rs) = run_state(&c.run, now) {
+            if let Value::Object(rs) = pool_run_state(c, now) {
                 for (k, v) in rs {
                     entry.insert(k, v);
                 }
@@ -246,8 +298,10 @@ pub fn apply_combined(m: &mut Map<String, Value>, shown: &str, max_loaded: i64, 
             let ta = num_f64(a.as_object().and_then(|o| o.get("time")));
             let tb = num_f64(b.as_object().and_then(|o| o.get("time")));
             match (ta, tb) {
-                (Some(x), Some(y)) => y.partial_cmp(&x).unwrap_or(Ordering::Equal),
-                _ => Ordering::Equal,
+                (Some(x), Some(y)) => y.total_cmp(&x),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
             }
         });
         all.truncate(REQUESTS_SHOWN);
@@ -257,7 +311,7 @@ pub fn apply_combined(m: &mut Map<String, Value>, shown: &str, max_loaded: i64, 
 
 #[cfg(test)]
 mod tests {
-    use super::{py_round1, run_state, RunStateIn};
+    use super::{apply_combined, py_round1, run_state, CombinedModel, RunStateIn};
     use serde_json::{json, Map, Value};
 
     fn input(
@@ -363,6 +417,36 @@ mod tests {
         assert_eq!(out["prompt_tokens"], json!(640));
         assert_eq!(out["elapsed_s"], json!(8.0));
         assert_eq!(out["tok_s"], json!(20.0));
+    }
+
+    #[test]
+    fn loaded_requests_missing_time_sorts_last_stably() {
+        let mut m = Map::new();
+        m.insert("live".to_owned(), Value::Object(Map::new()));
+        let idle = || input(json!({}), vec![], false, true, false, 0.0);
+        let active = vec![
+            CombinedModel {
+                model: "a".to_owned(),
+                run: idle(),
+                replicas: Vec::new(),
+                history: vec![json!({"id": "a_no_time"}), json!({"id": "a_50", "time": 50.0})],
+            },
+            CombinedModel {
+                model: "b".to_owned(),
+                run: idle(),
+                replicas: Vec::new(),
+                history: vec![json!({"id": "b_90", "time": 90.0}), json!({"id": "b_no_time"})],
+            },
+        ];
+        apply_combined(&mut m, "a", 2, &active, 100.0);
+        let Value::Array(requests) = &m["loaded_requests"] else {
+            panic!("loaded_requests is not an array: {}", m["loaded_requests"]);
+        };
+        let ids: Vec<&str> = requests
+            .iter()
+            .filter_map(|r| r.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(ids, ["b_90", "a_50", "a_no_time", "b_no_time"]);
     }
 
     #[test]

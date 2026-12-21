@@ -87,6 +87,7 @@ fn service_to_combined(svc: &Value) -> CombinedModel {
             // Optional per-service key (case 13 only): absent -> None.
             prefill_tok_s_mean: svc.get("prefill_tok_s_mean").and_then(Value::as_f64),
         },
+        replicas: Vec::new(),
         history: as_array(field(svc, "history", "service"), "history").to_vec(),
     }
 }

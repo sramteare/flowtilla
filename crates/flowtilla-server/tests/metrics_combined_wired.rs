@@ -127,18 +127,77 @@ fn combined_with_max_loaded_one_changes_nothing() {
 }
 
 #[test]
-fn non_lead_pool_member_is_not_a_separate_loaded_model() {
+fn pool_replica_rate_counts_for_the_other_model() {
+    // A real pool shape: the replica lives in `router.replicas`, not
+    // `services`. The lead `model-b` is idle; its replica generates
+    // at 8.0, so the shown model's pooled rate is the replica's.
     let mut v = input(2);
-    let r1_status = json!({"busy": true, "first_token": 99.0});
-    v["services"]
-        .as_array_mut()
-        .expect("services array")
-        .push(service("model-a-r1", &r1_status, true, 99.0, &[]));
-    v["router"]["pools"] = json!({"model-a": ["model-a-r1"]});
+    v["services"][1] = service("model-b", &json!({}), true, 0.0, &[record("r_b", 95.0)]);
+    let replica_status =
+        json!({"busy": true, "first_token": 99.0, "prompt_tokens": 100, "generated": 10, "phase": "answering"});
+    let replica = service("model-b-r1", &replica_status, true, 8.0, &[]);
+    v["router"]["pools"] = json!({"model-b": ["model-b-r1"]});
+    v["router"]["replicas"] = json!([replica]);
     let doc = assemble(&v, true);
-    assert_eq!(doc["live"]["tok_s"], json!(12.5), "replica rate excluded: {doc}");
+    assert_eq!(doc["live"]["tok_s"], json!(8.0), "replica rate pooled: {doc}");
     let models = doc["live"]["models"].as_array().expect("live.models");
-    assert_eq!(models.len(), 2, "{doc}");
+    assert_eq!(models.len(), 2, "replica is not a separate loaded model: {doc}");
+    assert_eq!(models[1]["model"], json!("model-b"));
+    assert_eq!(models[1]["state"], json!("generating"), "busiest member: {doc}");
+    assert_eq!(models[1]["tok_s"], json!(8.0), "summed non-None member rates: {doc}");
+}
+
+#[test]
+fn models_rows_carry_running_and_queued_and_loaded_models_last() {
+    let mut v = input(2);
+    v["services"][0]["in_flight"] = json!(2);
+    v["services"][1]["in_flight"] = json!(1);
+    v["router"]["queue"] = json!([
+        {"model": "model-a", "at": 99.0, "holds": true},
+        {"model": "model-a", "at": 98.0, "holds": false},
+        {"model": "model-b", "at": 97.0, "holds": true},
+        {"model": "model-b", "at": 96.0, "holds": true},
+        {"model": "model-c", "at": 95.0, "holds": true},
+    ]);
+    let doc = assemble(&v, true);
+    let models = doc["models"].as_array().expect("top-level models");
+    assert_eq!(models[0]["running"], json!(2), "{doc}");
+    assert_eq!(models[0]["queued"], json!(1), "only held turns: {doc}");
+    assert_eq!(models[1]["running"], json!(1), "{doc}");
+    assert_eq!(models[1]["queued"], json!(2), "{doc}");
+    for row in models {
+        let keys: Vec<&str> = row
+            .as_object()
+            .expect("row object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            &keys[keys.len() - 2..],
+            ["running", "queued"],
+            "appended at the end: {doc}"
+        );
+    }
+    assert_eq!(doc["loaded_models"], json!(["model-a", "model-b"]), "{doc}");
+    let keys: Vec<&str> = doc
+        .as_object()
+        .expect("doc object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys.last(), Some(&"loaded_models"), "loaded_models is last: {doc}");
+}
+
+#[test]
+fn models_rows_and_loaded_models_absent_with_max_loaded_one() {
+    let mut v = input(1);
+    v["services"][0]["in_flight"] = json!(2);
+    v["router"]["queue"] = json!([{"model": "model-a", "at": 99.0, "holds": true}]);
+    let doc = assemble(&v, true);
+    let models = doc["models"].as_array().expect("top-level models");
+    assert!(models[0].get("running").is_none(), "{doc}");
+    assert!(models[0].get("queued").is_none(), "{doc}");
+    assert!(doc.get("loaded_models").is_none(), "{doc}");
 }
 
 #[tokio::test]

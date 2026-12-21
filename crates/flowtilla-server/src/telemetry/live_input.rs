@@ -566,6 +566,7 @@ impl ModelState<'_> {
         service.insert("telemetry".to_string(), self.telemetry.clone());
         service.insert("prom".to_string(), self.prom.clone());
         service.insert("gpu_index".to_string(), Value::from(self.gpu_index()));
+        service.insert("in_flight".to_string(), Value::from(self.in_flight));
         if let Some(best) = &self.best {
             service.insert("best".to_string(), best.clone());
             if let Some(generation) = generation_of_replicas(self.replicas) {

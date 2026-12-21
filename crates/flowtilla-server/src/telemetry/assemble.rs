@@ -34,7 +34,7 @@ use crate::telemetry::{prom, totals};
 
 /// `REQUESTS_SHOWN`: the finished requests `/metrics` lists
 /// (basalt @ 0db0a4faa `serve/service.py` 79).
-const REQUESTS_SHOWN: usize = 12;
+pub(crate) const REQUESTS_SHOWN: usize = 12;
 /// `BEST_MIN_OUT`: output tokens for the best decode rate
 /// (basalt @ 0db0a4faa `serve/service.py` 81).
 const BEST_MIN_OUT: i64 = 256;
@@ -160,6 +160,10 @@ struct ServiceIn {
     /// 0db0a4faa `serve/service.py` 248); `None` when the input carries no
     /// `best`, and the best is replayed from the history as before.
     best: Option<Value>,
+    /// The granted-turn count `Router._row`'s `running` reads
+    /// (`serve/router.py` `Router._row`, basalt v0.10.0): the input's
+    /// `in_flight` (the live input's per-model count), `0` when absent.
+    in_flight: i64,
 }
 
 /// One router-queue turn: `{model, at, holds}`.
@@ -198,6 +202,8 @@ struct RouterIn {
     registry_done: bool,
     /// `--max-loaded-models` (`serve/router_status.py::RouterStatus.metrics`
     /// combined branch): the input's `max_loaded` integer, `1` when absent.
+    /// Flowtilla has no `--max-loaded-models`; the live input maps
+    /// `--co-resident` / `--card-share` on to `2`, both off to `1`.
     max_loaded: i64,
     /// `Router.created` - the router's start time (basalt @ 0db0a4faa
     /// `serve/router.py` 348, passed to the placeholder at 760); the input's
@@ -498,7 +504,7 @@ fn rfc6901(part: &str) -> String {
 /// Python's `round(x, 1)`: the exact binary value decides, a tie goes to the
 /// even neighbour, and a non-finite `x` is itself. Basalt: `builtins.round`
 /// as `serve/service.py` 1228-1229 and `serve/router.py` 809, 813 use it.
-fn py_round1(x: f64) -> f64 {
+pub(crate) fn py_round1(x: f64) -> f64 {
     if !x.is_finite() {
         return x;
     }
@@ -1004,6 +1010,7 @@ fn parse_service(v: &Value, pointer: &str, floats: &HashMap<String, f64>) -> Res
     let best_gen = opt_int_field(o, "best_gen", pointer)?;
     let history_gens = parse_history_gens(o, pointer, history.len())?;
     let stub = parse_stub_fields(o, pointer)?;
+    let in_flight = opt_int_field(o, "in_flight", pointer)?.unwrap_or(0);
     Ok(ServiceIn {
         model,
         status: status.clone(),
@@ -1028,6 +1035,7 @@ fn parse_service(v: &Value, pointer: &str, floats: &HashMap<String, f64>) -> Res
         gaps: stub.gaps,
         vision: stub.vision,
         best: stub.best,
+        in_flight,
     })
 }
 
@@ -1727,36 +1735,48 @@ fn router_metrics(
     }
     // The combined branch (basalt v0.10.0 `serve/router_status.py::RouterStatus.metrics`):
     // right after the pool merge and before the router queue's waiting rows.
-    // Loaded services in input order, skipping non-lead pool members (the
-    // replica names in `router.pools` values - they are merged by the pool
-    // merge, not separate loaded models). `ServiceIn.live_reqs` is a
+    // Loaded services in input order (pool replicas are in
+    // `router.replicas`, not `services`). `ServiceIn.live_reqs` is a
     // `Vec<Value>` whose entries are JSON objects (validated in
     // `parse_service`), mapped to `RunStateIn`'s `Vec<Map>` by keeping each
     // object's map; `prefill_tok_s_mean` is the engine figure
     // (`EngineIn.prefill_tok_s_mean`).
     if query.combined {
-        let mut non_lead: Vec<&str> = Vec::new();
-        for (_, reps) in &input.router.pools {
-            for rep in reps {
-                non_lead.push(rep.as_str());
-            }
-        }
+        // The loaded services in input order: pool replicas live in
+        // `input.router.replicas` (never in `input.services`), so they
+        // are not separate entries - they ride inside their lead's
+        // `replicas` via `replica_of`, in `router.pools` order.
         let active: Vec<CombinedModel> = input
             .services
             .iter()
-            .filter(|s| s.loaded && !non_lead.contains(&s.model.as_str()))
-            .map(|s| CombinedModel {
-                model: s.model.clone(),
-                run: RunStateIn {
-                    status: s.status.as_object().cloned().unwrap_or_default(),
-                    live_reqs: s.live_reqs.iter().filter_map(|req| req.as_object().cloned()).collect(),
-                    loading: s.loading,
-                    loaded: s.loaded,
-                    asleep: s.asleep,
-                    tok_s: s.tok_s,
-                    prefill_tok_s_mean: s.engine.prefill_tok_s_mean,
-                },
-                history: s.history.clone(),
+            .filter(|s| s.loaded)
+            .map(|s| {
+                let run_state_in = |rep: &ServiceIn| RunStateIn {
+                    status: rep.status.as_object().cloned().unwrap_or_default(),
+                    live_reqs: rep
+                        .live_reqs
+                        .iter()
+                        .filter_map(|req| req.as_object().cloned())
+                        .collect(),
+                    loading: rep.loading,
+                    loaded: rep.loaded,
+                    asleep: rep.asleep,
+                    tok_s: rep.tok_s,
+                    prefill_tok_s_mean: rep.engine.prefill_tok_s_mean,
+                };
+                let replicas: Vec<RunStateIn> = pool_of(input, &s.model)
+                    .map(|(_, reps)| {
+                        reps.iter()
+                            .filter_map(|rep_model| replica_of(input, rep_model).map(|(rep, _)| run_state_in(rep)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                CombinedModel {
+                    model: s.model.clone(),
+                    run: run_state_in(s),
+                    replicas,
+                    history: s.history.clone(),
+                }
             })
             .collect();
         combined::apply_combined(&mut m, &svc.model, input.router.max_loaded, &active, input.now);
@@ -1771,6 +1791,21 @@ fn router_metrics(
     }
     // EU5 step A: always present, empty when all is well.
     m.insert("rollback_signals".to_string(), rollback_signals(input));
+    // `RouterStatus.extra_fields` (basalt v0.10.0 `serve/router.py`):
+    // `loaded_models` last, only when `max_loaded > 1`. Python lists
+    // `Router.active` least-recently-used first (moved to the end per
+    // granted turn); Flowtilla keeps residents in load order (design
+    // rule T12), so this is the loaded `input.services` order - the
+    // combined branch's active order - a documented deviation.
+    if input.router.max_loaded > 1 {
+        let loaded: Vec<Value> = input
+            .services
+            .iter()
+            .filter(|s| s.loaded)
+            .map(|s| Value::String(s.model.clone()))
+            .collect();
+        m.insert("loaded_models".to_string(), Value::Array(loaded));
+    }
     Ok(Value::Object(m))
 }
 
@@ -3227,6 +3262,22 @@ fn service_row(input: &MetricsInput, ix: usize) -> Result<Value, String> {
             Value::from(parked_sum)
         };
         model.insert("parked_mib".to_string(), parked);
+    }
+    // `Router._row`'s tail (basalt v0.10.0 `serve/router.py`): only when
+    // `max_loaded > 1`, `running` is the granted-turn count (the input's
+    // `in_flight`) and `queued` the held queue turns for this model.
+    if input.router.max_loaded > 1 {
+        model.insert("running".to_string(), Value::from(svc.in_flight));
+        let queued = input
+            .router
+            .queue
+            .iter()
+            .filter(|turn| turn.model == svc.model && turn.holds)
+            .count();
+        model.insert(
+            "queued".to_string(),
+            Value::from(i64::try_from(queued).unwrap_or(i64::MAX)),
+        );
     }
     Ok(Value::Object(model))
 }
