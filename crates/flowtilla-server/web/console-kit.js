@@ -48,7 +48,7 @@ const baseLine = `<line x1="0" y1="100" x2="100" y2="100" stroke="var(--line)" s
 function spark(a, max) {
   const segs = lines(a, v => 100 - Math.min(v, max) / max * 96 - 2);
   return `<div class="spark"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${baseLine}`
-    + segs.map(p => area(p, "rgba(154,164,173,.08)") + poly(p, `stroke="var(--fg-2)" stroke-width="1.4"`)).join("") + `</svg></div>`;
+    + segs.map(p => area(p, "var(--chart-fill)") + poly(p, `stroke="var(--fg-2)" stroke-width="1.4"`)).join("") + `</svg></div>`;
 }
 // a hero chart: one 60 s line with its fill, and the top of the axis as the only tick
 // `shown`: the number above the chart, so an idle chart's axis is not smaller than its headline
@@ -97,9 +97,11 @@ const cached = (conv, live) => !["unloaded", "asleep", "loading"].includes(live.
 const usd = v => !num(v) || v === 0 ? "$0" : v < 0.01 ? `$${v.toFixed(4)}` : v < 1 ? `$${v.toFixed(3)}` : v < 100 ? `$${v.toFixed(2)}` : `$${fmt(v, 2)}`;
 /* ---- the heat scale: 0..400 tok/s and up; only the colour of the live decode and prefill numbers uses it ---- */
 const HEAT = [[0, [42, 51, 60]], [.30, [90, 42, 30]], [.48, [184, 64, 26]], [.64, [242, 102, 43]], [.82, [255, 181, 71]], [1, [255, 241, 214]]];
+const HEAT_LIGHT = [[0, [86, 97, 108]], [.30, [120, 60, 40]], [.48, [170, 60, 22]], [.64, [194, 65, 12]], [.82, [176, 52, 6]], [1, [140, 36, 0]]];
 function heatAt(t) {
+  const S = document.documentElement.dataset.theme === "light" ? HEAT_LIGHT : HEAT;
   t = clamp(t, 0, 1);
-  const i = HEAT.findIndex(s => s[0] >= t), b = HEAT[Math.max(1, i)], a = HEAT[Math.max(0, i - 1)];
+  const i = S.findIndex(s => s[0] >= t), b = S[Math.max(1, i)], a = S[Math.max(0, i - 1)];
   const f = b[0] === a[0] ? 0 : (t - a[0]) / (b[0] - a[0]);
   return `rgb(${a[1].map((c, k) => Math.round(c + (b[1][k] - c) * f)).join(",")})`;
 }
