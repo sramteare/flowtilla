@@ -755,6 +755,52 @@ fn settle_resident(core: &mut Core, model: ModelId) {
     }
 }
 
+/// The olds (S5) of a swap to `head` and the card-share fallback lines for
+/// them, read before any state change: opening the first old's ending moves
+/// its replica out of `Resident`, so a refusal read afterwards would no
+/// longer see the old as loaded and lose the `free ... < budget ...` reason.
+///
+/// With co-resident off at most one model is resident at a time (T12), so
+/// the old is `current`; with co-resident on it is every non-hold resident
+/// that conflicts with the head, in residents order, which the worker pass
+/// reads before it decides whether the swap may start at all (T13 step 5d).
+/// A load beside (T14) reaches here with a head that conflicts with no
+/// resident, so its list is empty and the swap opens on the load itself.
+fn olds_and_refusals(core: &Core, head: ModelId) -> (Vec<ModelId>, Vec<String>) {
+    let olds: Vec<ModelId> = if core.config.co_resident {
+        // S5: a head is never its own old. The restart of a resident whose engine
+        // died (round 2's item 1) reaches here with the head itself resident, and
+        // an old that is the head would open an ending on an engine the core has
+        // already lost - the swap with no olds the restart is.
+        coresident::olds(core, head)
+            .into_iter()
+            .filter(|old| *old != head)
+            .collect()
+    } else {
+        match core.current {
+            Some(current) if current != head => vec![current],
+            Some(_) | None => Vec::new(),
+        }
+    };
+    let mut refusal_lines: Vec<String> = Vec::new();
+    for old in &olds {
+        if let Some((card, why)) = choice::share_refusal_card(core, head, *old) {
+            let head_name = core
+                .models
+                .get(&head)
+                .map_or_else(|| head.0.to_string(), |entry| entry.name.clone());
+            let old_name = core
+                .models
+                .get(old)
+                .map_or_else(|| old.0.to_string(), |entry| entry.name.clone());
+            refusal_lines.push(format!(
+                "[server] card-share: {head_name} cannot join {old_name} on card {card}: {why}; swapping"
+            ));
+        }
+    }
+    (olds, refusal_lines)
+}
+
 /// Start the swap to `head` (T13 step 8, rule S2): the record, and the one
 /// effect that opens it - the first old's engine ending, or the target's
 /// loading when there is no old.
@@ -767,6 +813,9 @@ fn settle_resident(core: &mut Core, model: ModelId) {
 /// time, the load starts on the last one's answer, and `current` and `residents`
 /// move with them.
 pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Effect>) {
+    // The olds and the card-share fallback lines, read first, before any
+    // state change below.
+    let (olds, refusal_lines) = olds_and_refusals(core, head);
     // R1.8 / S1 with co-resident on: the worker places the head before the swap
     // opens its load, so the load starts on the placement the router picked and
     // the line it says names that placement. `waiting_before` is rule T6's list -
@@ -803,27 +852,12 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
     {
         effects.extend(crate::placements::use_placement(core, head, first));
     }
-    // The olds (S5). With co-resident off at most one model is resident at a time
-    // (T12), so the old is `current`; with co-resident on it is every non-hold
-    // resident that conflicts with the head, in residents order, which the worker
-    // pass reads before it decides whether the swap may start at all (T13 step
-    // 5d). A load beside (T14) reaches here with a head that conflicts with no
+    // With co-resident off at most one model is resident at a time (T12), so
+    // the old is `current`; with co-resident on it is every non-hold resident
+    // that conflicts with the head, in residents order, which the worker pass
+    // reads before it decides whether the swap may start at all (T13 step 5d).
+    // A load beside (T14) reaches here with a head that conflicts with no
     // resident, so its list is empty and the swap opens on the load itself.
-    let olds: Vec<ModelId> = if core.config.co_resident {
-        // S5: a head is never its own old. The restart of a resident whose engine
-        // died (round 2's item 1) reaches here with the head itself resident, and
-        // an old that is the head would open an ending on an engine the core has
-        // already lost - the swap with no olds the restart is.
-        coresident::olds(core, head)
-            .into_iter()
-            .filter(|old| *old != head)
-            .collect()
-    } else {
-        match core.current {
-            Some(current) if current != head => vec![current],
-            Some(_) | None => Vec::new(),
-        }
-    };
     // S1 step 5's first old ends before the target loads; with no old the
     // opening is the load itself (S1 step 7). The opening's kind is this flag
     // and nothing else: the ending opens through the unload's one door
@@ -915,6 +949,13 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
     };
     if let Some(swap) = core.swap.as_mut() {
         swap.op = Some(op);
+    }
+    // Card-share fallback (docs/card-share-design.md): an old ended for the
+    // head on a card the pair would have shared had only the total or the
+    // free-VRAM rule (or a third model) not failed says so, once per old. The
+    // lines were read at the top, before the ending above changed state.
+    for line in refusal_lines {
+        effects.push(Effect::Log { line });
     }
     effects.extend(parked);
     // S1 step 3 runs on every swap, with olds or not: the target's replicas are

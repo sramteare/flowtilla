@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Instant;
 
-use flowtilla_hw::hardware::Snapshot;
+use flowtilla_hw::hardware::{GpuProcess, Snapshot};
 
 use crate::bounds::{BEST_STEP, NVML_PROCESSES_PER_CARD, VRAM_STEP_MIB};
 use crate::core::state::{Core, FreeReading, Model, OutsideReading};
@@ -68,11 +68,107 @@ pub fn on_snapshot(core: &mut Core, snapshot: &Snapshot, _now: Instant) -> Vec<E
                 // The reader's own `None` (an unreadable card) is carried as it
                 // is: R1.3 ranks an unreadable card as the most free.
                 free_mib: reading.free_mib,
+                total_mib: reading.total_mib,
             },
         );
     }
     outside_processes(core, snapshot);
-    Vec::new()
+    over_budget_effects(core, snapshot)
+}
+
+/// One log line per budgeted model crossing its budget on a card, and one per
+/// model dropping back to or under it (docs/card-share-design.md "Over
+/// budget"): the used MiB is the snapshot's process rows for that model's
+/// engine pids, the budget is the model's own. Only while card-share is on.
+fn over_budget_effects(core: &mut Core, snapshot: &Snapshot) -> Vec<Effect> {
+    if !core.config.card_share {
+        return Vec::new();
+    }
+    let mut effects = Vec::new();
+    let models: Vec<(ModelId, String, u64)> = core
+        .models
+        .iter()
+        .filter_map(|(model, entry)| entry.vram_budget_mib.map(|budget| (*model, entry.name.clone(), budget)))
+        .collect();
+    for (model, name, budget) in models {
+        let pids = model_pids(core, model);
+        if pids.is_empty() {
+            // Its engine has ended: drop any stale over-budget entry for it
+            // silently, so `/v1/cards` stops naming it.
+            for card in core.over_budget.keys().copied().collect::<Vec<_>>() {
+                let empty = core.over_budget.get_mut(&card).is_some_and(|over| {
+                    over.remove(&model);
+                    over.is_empty()
+                });
+                if empty {
+                    core.over_budget.remove(&card);
+                }
+            }
+            continue;
+        }
+        for card in &snapshot.cards {
+            let Some(rows) = &card.processes else {
+                continue;
+            };
+            let matching: Vec<&GpuProcess> = rows.iter().filter(|row| pids.contains(&row.pid)).collect();
+            if matching.iter().any(|row| row.used_mib.is_none()) {
+                // An unpriced row is unknown, never zero: skip this card
+                // for this model, state unchanged and no line.
+                continue;
+            }
+            let used: u64 = matching
+                .iter()
+                .filter_map(|row| row.used_mib)
+                .fold(0_u64, u64::saturating_add);
+            let was_over = core
+                .over_budget
+                .get(&card.nvml_index)
+                .is_some_and(|over| over.contains(&model));
+            if used > budget && !was_over {
+                core.over_budget.entry(card.nvml_index).or_default().insert(model);
+                effects.push(Effect::Log {
+                    line: format!(
+                        "[server] card-share: {name} holds {used} MiB on card {}, over its budget {budget} MiB",
+                        card.nvml_index
+                    ),
+                });
+            } else if used <= budget && was_over {
+                let empty = core.over_budget.get_mut(&card.nvml_index).is_some_and(|over| {
+                    over.remove(&model);
+                    over.is_empty()
+                });
+                if empty {
+                    core.over_budget.remove(&card.nvml_index);
+                }
+                effects.push(Effect::Log {
+                    line: format!(
+                        "[server] card-share: {name} back within its budget on card {} ({used} MiB)",
+                        card.nvml_index
+                    ),
+                });
+            }
+        }
+    }
+    effects
+}
+
+/// The pids of one model's engines, as [`own_pids`] reads them but for one
+/// model: the process trees in `Core::pids` for its replicas, plus the pid
+/// each replica's state carries now.
+fn model_pids(core: &Core, model: ModelId) -> BTreeSet<u32> {
+    let mut pids = BTreeSet::new();
+    let Some(entry) = core.models.get(&model) else {
+        return pids;
+    };
+    for replica in &entry.replicas {
+        if let Some(tree) = core.pids.get(replica) {
+            pids.extend(tree.iter().copied());
+        }
+        if let Some(replica) = core.replicas.get(replica) {
+            pids.extend(replica_pid(&replica.state));
+        }
+    }
+    pids
 }
 
 /// The outside-process half of the reading (rule R1.2 `_outside_of`): the processes
@@ -249,7 +345,7 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
         let keys: Vec<(f64, f64)> = group
             .placements
             .iter()
-            .map(|placement| (free_key(core, *placement, &residents, waiting_before), 0.0))
+            .map(|placement| (free_key(core, *placement, model, &residents, waiting_before), 0.0))
             .collect();
         if !keys.iter().any(|(key, _)| *key < BEST_STEP) {
             continue;
@@ -643,27 +739,346 @@ fn clash(first: &Cards, second: &Cards) -> bool {
 /// everything.
 #[must_use]
 pub fn conflicts(core: &Core, a: ModelId, b: ModelId) -> bool {
-    clash(&cards_of(core, a, &[]), &cards_of(core, b, &[]))
+    // Config first, before any `cards_of` call (and any pick it may make):
+    // with the switch off there is no share check to make at all.
+    if !core.config.card_share || !core.config.co_resident {
+        return clash(&cards_of(core, a, &[]), &cards_of(core, b, &[]));
+    }
+    let a_cards = cards_of(core, a, &[]);
+    let b_cards = cards_of(core, b, &[]);
+    clash(&a_cards, &b_cards) && !matches!(share_check(core, a, &a_cards, b, &b_cards), ShareCheck::Shares)
+}
+
+/// Whether two models may share a card (docs/card-share-design.md "The rule"):
+/// card-share and co-resident are on, both are models with a VRAM budget and
+/// known cards, no third model is resident, queued ahead, holding a live
+/// engine or a card hold on any shared card, both budgets plus the reserve
+/// fit each shared card's total, and when exactly one is not [`on_card`] the
+/// card's live free VRAM covers that model's budget.
+#[must_use]
+pub fn shares(core: &Core, a: ModelId, b: ModelId) -> bool {
+    if !core.config.card_share || !core.config.co_resident {
+        return false;
+    }
+    shares_with(core, a, &cards_of(core, a, &[]), b, &cards_of(core, b, &[]))
+}
+
+/// The one reading of the share rule and its reason: [`shares_with`] is its
+/// `Shares` case and [`share_refusal_card`] is its `Refused` payload. The
+/// config check comes first, before any model or card read, so a switch that
+/// is off never picks.
+enum ShareCheck {
+    /// The rule does not apply: card-share or co-resident is off, `a == b`,
+    /// a model is missing or without a budget, the cards are unknown, or
+    /// the pair shares no card.
+    NotApplicable,
+    /// The pair shares.
+    Shares,
+    /// The pair does not share, on this card, for this reason.
+    Refused(Card, String),
+}
+
+fn share_check(core: &Core, a: ModelId, a_cards: &Cards, b: ModelId, b_cards: &Cards) -> ShareCheck {
+    if a == b || !core.config.card_share || !core.config.co_resident {
+        return ShareCheck::NotApplicable;
+    }
+    let (Some(a_entry), Some(b_entry)) = (core.models.get(&a), core.models.get(&b)) else {
+        return ShareCheck::NotApplicable;
+    };
+    let (Some(budget_a), Some(budget_b)) = (a_entry.vram_budget_mib, b_entry.vram_budget_mib) else {
+        return ShareCheck::NotApplicable;
+    };
+    let (Some(a_cards), Some(b_cards)) = (a_cards, b_cards) else {
+        return ShareCheck::NotApplicable;
+    };
+    let shared: BTreeSet<Card> = a_cards.intersection(b_cards).copied().collect();
+    if shared.is_empty() {
+        return ShareCheck::NotApplicable;
+    }
+    for card in &shared {
+        if let Some(other) = third_on_card(core, a, b, *card) {
+            return ShareCheck::Refused(*card, format!("third model {} on the card", third_name(core, other)));
+        }
+    }
+    for card in &shared {
+        let Some(total) = core.free.get(card).and_then(|reading| reading.total_mib) else {
+            return ShareCheck::Refused(*card, format!("card {card} total unknown"));
+        };
+        if budget_a
+            .saturating_add(budget_b)
+            .saturating_add(core.config.card_share_reserve_mib)
+            > total
+        {
+            return ShareCheck::Refused(
+                *card,
+                format!(
+                    "budgets {budget_a}+{budget_b}+{} MiB > card {total} MiB",
+                    core.config.card_share_reserve_mib
+                ),
+            );
+        }
+    }
+    // Rule 5: only when exactly one of the pair is not on the card, that
+    // one's budget must fit the live free VRAM on every shared card.
+    let (a_on, b_on) = (on_card(core, a), on_card(core, b));
+    if a_on != b_on {
+        let budget = if a_on { budget_b } else { budget_a };
+        for card in &shared {
+            let Some(free) = free_vram(core, *card) else {
+                return ShareCheck::Refused(*card, format!("card {card} free unknown"));
+            };
+            if free < budget {
+                return ShareCheck::Refused(*card, format!("free {free} MiB < budget {budget} MiB"));
+            }
+        }
+    }
+    ShareCheck::Shares
+}
+
+/// The name a third model is refused under: a hold's holder, else the
+/// model's name, else its id.
+fn third_name(core: &Core, other: ModelId) -> String {
+    if let Some(hold) = core.holds.values().find(|hold| hold.model == other) {
+        return hold.holder.clone();
+    }
+    core.models
+        .get(&other)
+        .map_or_else(|| other.0.to_string(), |entry| entry.name.clone())
+}
+
+/// Whether the model is on a card: resident (in any state, `Parked` and
+/// `Asleep` included), or any replica of it has an engine in `Loading`,
+/// `Resident`, `Waking`, `Parking` or `Sleeping` state. A loading or
+/// sleeping engine already holds the card, so rule 5 does not gate the
+/// pair on it. A parked or asleep copy that is not resident holds no VRAM
+/// the rule can count on, so it does not count as on the card.
+fn on_card(core: &Core, model: ModelId) -> bool {
+    core.residents.contains(&model)
+        || core.replicas.values().any(|replica| {
+            replica.model == model
+                && matches!(
+                    replica.state,
+                    ReplicaState::Loading { .. }
+                        | ReplicaState::Resident { .. }
+                        | ReplicaState::Waking { .. }
+                        | ReplicaState::Parking { .. }
+                        | ReplicaState::Sleeping { .. }
+                )
+        })
+}
+
+/// [`shares`] over cards already read. `free_of` passes the candidate
+/// placement's cards for the model being placed instead of re-reading them
+/// through [`cards_of`], which would pick again and loop back into `free_of`.
+fn shares_with(core: &Core, a: ModelId, a_cards: &Cards, b: ModelId, b_cards: &Cards) -> bool {
+    matches!(share_check(core, a, a_cards, b, b_cards), ShareCheck::Shares)
+}
+
+/// The other model (not `a` or `b`) on `card`, or `None`: a resident, a
+/// model queued ahead of the pair, a hold reserving the card, or a model
+/// with a live engine (`Stuck`, `Unloading`, `Exiting` or `Killing`) on it.
+/// Unknown cards block: they may be on the card.
+///
+/// No pick is ever made here, or by its helpers: a resident is read from
+/// its standing cards ([`standing_cards`]: its `active` placement's cards
+/// if set, else the union of its replicas' cards, `None` if unknown), a
+/// queued model from [`queued_cards`], and a hold from `core.holds`. Calling
+/// [`cards_of`], `placement_of`, `pick` or `chosen` for a resident could
+/// re-enter `free_of -> shares_with -> third_on_card` and loop.
+///
+/// Queued means ahead only: a non-hold queued model counts only when its
+/// first queued turn comes before the later of the pair's first queued
+/// turns (before the one queued one if only one of the pair is queued;
+/// no queued model counts if neither is). Holds count on their own cards
+/// regardless of queue position: a booked hold already reserves the card.
+fn third_on_card(core: &Core, a: ModelId, b: ModelId, card: Card) -> Option<ModelId> {
+    for other in &core.residents {
+        if *other == a || *other == b {
+            continue;
+        }
+        if let Some(hold) = hold_for(core, *other) {
+            if !hold_is_terminal(&hold.state) && hold.cards.contains(&card) {
+                return Some(*other);
+            }
+            continue;
+        }
+        match standing_cards(core, *other) {
+            Some(cards) => {
+                if cards.contains(&card) {
+                    return Some(*other);
+                }
+            }
+            None => return Some(*other),
+        }
+    }
+    let first_queued = |model: ModelId| {
+        core.queue
+            .iter()
+            .position(|turn| core.turns.get(turn).is_some_and(|turn| turn.model == model))
+    };
+    let cutoff = match (first_queued(a), first_queued(b)) {
+        (Some(first), Some(second)) => Some(first.max(second)),
+        (Some(first), None) | (None, Some(first)) => Some(first),
+        (None, None) => None,
+    };
+    let mut seen: Vec<ModelId> = Vec::new();
+    for (index, turn_id) in core.queue.iter().enumerate() {
+        let Some(turn) = core.turns.get(turn_id) else {
+            continue;
+        };
+        let other = turn.model;
+        if other == a || other == b || seen.contains(&other) || core.residents.contains(&other) {
+            continue;
+        }
+        seen.push(other);
+        if let Some(hold) = hold_for(core, other) {
+            if !hold_is_terminal(&hold.state) && hold.cards.contains(&card) {
+                return Some(other);
+            }
+            continue;
+        }
+        let Some(cutoff) = cutoff else {
+            continue;
+        };
+        if index >= cutoff {
+            continue;
+        }
+        match queued_cards(core, other) {
+            Some(cards) => {
+                if cards.contains(&card) {
+                    return Some(other);
+                }
+            }
+            None => return Some(other),
+        }
+    }
+    for replica in core.replicas.values() {
+        if replica.model == a || replica.model == b {
+            continue;
+        }
+        if !matches!(
+            replica.state,
+            ReplicaState::Stuck { .. }
+                | ReplicaState::Unloading { .. }
+                | ReplicaState::Exiting { .. }
+                | ReplicaState::Killing { .. }
+        ) {
+            continue;
+        }
+        match &replica.cards {
+            Some(cards) => {
+                if cards.contains(&card) {
+                    return Some(replica.model);
+                }
+            }
+            None => return Some(replica.model),
+        }
+    }
+    None
+}
+
+/// The hold whose stand-in model is `model`, or `None`.
+fn hold_for(core: &Core, model: ModelId) -> Option<&Hold> {
+    core.holds.values().find(|hold| hold.model == model)
+}
+
+/// A resident's standing cards, read without picking: its `active`
+/// placement's cards if set, else the union of its replicas' cards, `None`
+/// (blocking) where any part is unknown. Never calls [`cards_of`],
+/// `placement_of`, `pick` or `chosen`.
+fn standing_cards(core: &Core, model: ModelId) -> Cards {
+    let entry = core.models.get(&model)?;
+    if let Some(active) = entry.active {
+        return placement_cards(core, active);
+    }
+    if entry.replicas.is_empty() {
+        return None;
+    }
+    let mut cards = BTreeSet::new();
+    for replica in &entry.replicas {
+        cards.extend(core.replicas.get(replica).and_then(|replica| replica.cards.as_ref())?);
+    }
+    Some(cards)
+}
+
+/// The cards a queued, not-yet-placed model could use, read without picking:
+/// a hold stand-in's cards from `core.holds`, else the union of the cards of
+/// ALL its placements, or, with no placements, the union of its replicas'
+/// cards. `None` where any part is unknown, which [`third_on_card`] reads
+/// as blocking.
+fn queued_cards(core: &Core, model: ModelId) -> Cards {
+    if let Some(hold) = hold_for(core, model) {
+        if !hold_is_terminal(&hold.state) {
+            return Some(hold.cards.clone());
+        }
+        return None;
+    }
+    let entry = core.models.get(&model)?;
+    let mut cards = BTreeSet::new();
+    if !entry.placements.is_empty() {
+        for placement in &entry.placements {
+            cards.extend(placement_cards(core, *placement)?);
+        }
+        return Some(cards);
+    }
+    if entry.replicas.is_empty() {
+        return None;
+    }
+    for replica in &entry.replicas {
+        cards.extend(core.replicas.get(replica).and_then(|replica| replica.cards.as_ref())?);
+    }
+    Some(cards)
+}
+
+/// Why `a` and `b` do not share, for the swap's fallback line
+/// (docs/card-share-design.md): the third-model, total or free-VRAM refusal,
+/// or `None` when the pair shares, card-share is off, or a budget is missing.
+#[must_use]
+pub fn share_refusal(core: &Core, a: ModelId, b: ModelId) -> Option<String> {
+    share_refusal_card(core, a, b).map(|(_, why)| why)
+}
+
+/// [`share_refusal`] with the shared card the refusal is about. The config
+/// check comes first, before any [`cards_of`] call.
+#[must_use]
+pub(crate) fn share_refusal_card(core: &Core, a: ModelId, b: ModelId) -> Option<(Card, String)> {
+    if a == b || !core.config.card_share || !core.config.co_resident {
+        return None;
+    }
+    let a_cards = cards_of(core, a, &[]);
+    let b_cards = cards_of(core, b, &[]);
+    match share_check(core, a, &a_cards, b, &b_cards) {
+        ShareCheck::Refused(card, why) => Some((card, why)),
+        ShareCheck::NotApplicable | ShareCheck::Shares => None,
+    }
 }
 
 /// Whether a placement's cards conflict with no resident and with no model of
-/// `waiting_before` (rule R1.4 `_free_of`).
-fn free_of(core: &Core, cards: &Cards, residents: &[ModelId], waiting_before: &[ModelId]) -> bool {
-    !residents
-        .iter()
-        .any(|resident| clash(cards, &cards_of(core, *resident, waiting_before)))
-        && !waiting_before
-            .iter()
-            .any(|other| clash(cards, &cards_of(core, *other, waiting_before)))
+/// `waiting_before` (rule R1.4 `_free_of`): a model the placement's model
+/// shares with does not count as clashing.
+fn free_of(core: &Core, placing: ModelId, cards: &Cards, residents: &[ModelId], waiting_before: &[ModelId]) -> bool {
+    !residents.iter().any(|resident| {
+        let other = cards_of(core, *resident, waiting_before);
+        clash(cards, &other) && !shares_with(core, placing, cards, *resident, &other)
+    }) && !waiting_before.iter().any(|other| {
+        let other_cards = cards_of(core, *other, waiting_before);
+        clash(cards, &other_cards) && !shares_with(core, placing, cards, *other, &other_cards)
+    })
 }
 
 /// The candidate's free-VRAM step as a key the smaller of which wins, or the worst
 /// there is when it is not one the router may take: its cards are one the router
 /// may not use, or they conflict with a resident or a model queued before (rule
 /// R1.4 `_free_key`).
-fn free_key(core: &Core, placement: PlacementId, residents: &[ModelId], waiting_before: &[ModelId]) -> f64 {
+fn free_key(
+    core: &Core,
+    placement: PlacementId,
+    placing: ModelId,
+    residents: &[ModelId],
+    waiting_before: &[ModelId],
+) -> f64 {
     let cards = placement_cards(core, placement);
-    if held(core, Some(placement)) || !free_of(core, &cards, residents, waiting_before) {
+    if held(core, Some(placement)) || !free_of(core, placing, &cards, residents, waiting_before) {
         return BEST_STEP;
     }
     -step_of(core, placement)

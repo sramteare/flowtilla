@@ -104,6 +104,40 @@ async fn server_with_a_running_turn() -> (
     (server, engine, gate, held)
 }
 
+/// Card-share on: every `/v1/cards` row carries `"over_budget"` after
+/// `last_error` (docs/card-share-design.md); with no model over budget it is
+/// `[]`. Off (the default): the key is absent, the row byte-for-byte as before.
+#[tokio::test]
+async fn cards_carry_over_budget_only_with_card_share() {
+    let server = TestServer::start_with(&["A"], vec![fake_backend("A")], |cfg| {
+        cfg.card_share = true;
+    })
+    .await
+    .expect("server");
+    let (status, state) = server.get_json("/v1/cards").await;
+    assert_eq!(status, 200, "{state}");
+    let row = &state["cards"][0];
+    assert!(
+        row.as_object().is_some_and(|object| object.contains_key("over_budget")),
+        "card-share on must carry over_budget: {state}"
+    );
+    assert_eq!(row["over_budget"], json!([]), "{state}");
+
+    let server = TestServer::start_with(&["A"], vec![fake_backend("A")], |_| {})
+        .await
+        .expect("server");
+    let (status, state) = server.get_json("/v1/cards").await;
+    assert_eq!(status, 200, "{state}");
+    let row = &state["cards"][0];
+    let Value::Object(object) = row else {
+        panic!("card-share off must answer a card row object, not {row}: {state}");
+    };
+    assert!(
+        !object.contains_key("over_budget"),
+        "card-share off must not carry over_budget: {state}"
+    );
+}
+
 /// Python: `serve/tests/test_router.py::CardReserve::test_reserve_unloads_the_model_on_the_card`
 /// - the reserve over the card a model stands on: the drain ends B's engine,
 ///   the hold lands `Resident`, and the POST answers the 200 `ok` the Python

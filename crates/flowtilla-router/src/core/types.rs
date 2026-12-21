@@ -800,6 +800,9 @@ pub struct CardRow {
     pub residents: Vec<String>,
     /// Why the hold on it last failed (R2.1 `card_errors`).
     pub last_error: Option<String>,
+    /// The names of the models over their VRAM budget on it, sorted
+    /// (docs/card-share-design.md); empty while card-share is off.
+    pub over_budget: Vec<String>,
 }
 
 /// A granted request's start as the route stamped it (TG1b-2): carried by

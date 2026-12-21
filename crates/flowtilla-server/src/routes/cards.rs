@@ -52,8 +52,20 @@ async fn cards_state(shared: &Shared) -> Response {
             let rows: Vec<String> = rows
                 .iter()
                 .map(|row| {
+                    let over_budget = if shared.cfg.card_share {
+                        format!(
+                            ", \"over_budget\": [{}]",
+                            row.over_budget
+                                .iter()
+                                .map(|m| super::body::q(m))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    } else {
+                        String::new()
+                    };
                     format!(
-                        "{{\"card\": {}, \"free_mib\": {}, \"reserved_by\": {}, \"residents\": [{}], \"last_error\": {}}}",
+                        "{{\"card\": {}, \"free_mib\": {}, \"reserved_by\": {}, \"residents\": [{}], \"last_error\": {}{}}}",
                         row.card,
                         row.free_mib.map_or("null".to_string(), |m| m.to_string()),
                         row.reserved_by.as_deref().map_or("null".to_string(), super::body::q),
@@ -63,6 +75,7 @@ async fn cards_state(shared: &Shared) -> Response {
                             .collect::<Vec<_>>()
                             .join(", "),
                         row.last_error.as_deref().map_or("null".to_string(), super::body::q),
+                        over_budget,
                     )
                 })
                 .collect();

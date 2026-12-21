@@ -58,6 +58,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
     // `serve/server.py:637-668 @ basalt 0db0a4faa`, in the Python's order.
     reject_empty_api_key_word(&cli.words)?;
     reject_negative_outside_mib(settings)?;
+    reject_card_share_without_co_resident(settings)?;
     reject_bad_replace_grace(settings)?;
     let max_payload = max_payload_bytes(settings)?;
     let raw_key = key_from_cli(cli)?;
@@ -74,8 +75,18 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
         host_names,
         max_payload,
         co_resident: settings.args.co_resident,
+        card_share: settings.args.card_share,
         ..ServerConfig::default()
     })
+}
+
+/// The card-share reserve in MiB: the model's `--vram-reserve-mib` engine
+/// word from the merged settings (the command line's over the config file's,
+/// the last occurrence winning), else 1024.
+fn card_share_reserve_mib(settings: &ModelSettings) -> u64 {
+    let word = flowtilla_config::schema::flag_value(&settings.cli_words, "--vram-reserve-mib")
+        .or_else(|| flowtilla_config::schema::flag_value(&settings.file_words, "--vram-reserve-mib"));
+    word.and_then(|word| word.parse::<u64>().ok()).unwrap_or(1024)
 }
 
 /// The router's `Config` the server starts with: the fields a settings
@@ -110,11 +121,15 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
 /// ([`reject_negative_outside_mib`]), so the `u64` conversion below stands
 /// for the width check alone, never a silent clamp of the Python's negative
 /// form to the off value 0. `--replace-grace` is a server option read off the
-/// merged server words, no Python counterpart (Phase 6 step 7).
+/// merged server words, no Python counterpart (Phase 6 step 7). `card_share`
+/// and `card_share_reserve_mib` are the card-share switch and its reserve
+/// ([`card_share_reserve_mib`]).
 #[must_use]
 pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config {
     flowtilla_router::api::Config {
         co_resident: settings.args.co_resident,
+        card_share: settings.args.card_share,
+        card_share_reserve_mib: card_share_reserve_mib(settings),
         outside_mib: u64::try_from(settings.args.outside_mib).unwrap_or(0),
         idle_sleep: idle_bound(settings.idle_sleep()),
         idle_unload: idle_bound(settings.idle_unload()),
@@ -371,6 +386,15 @@ fn reject_empty_api_key_word(words: &[String]) -> Result<(), String> {
         if w == "--api-key=" || (w == "--api-key" && next.trim().is_empty()) {
             return Err("--api-key is empty (give a key, or leave it out)".to_owned());
         }
+    }
+    Ok(())
+}
+
+/// `--card-share` without `--co-resident` is a refused start: card sharing
+/// needs co-residency (docs/card-share-design.md).
+fn reject_card_share_without_co_resident(settings: &ModelSettings) -> Result<(), String> {
+    if settings.args.card_share && !settings.args.co_resident {
+        return Err("--card-share needs --co-resident (docs/card-share-design.md)".to_owned());
     }
     Ok(())
 }
@@ -1162,6 +1186,53 @@ mod tests {
         let cfg = start(&["--allowed-host", "foo.example"]).expect("the host parses");
         assert_eq!(cfg.allowed_hosts, ["foo.example"]);
         assert!(cfg.host_names.contains("foo.example"));
+    }
+
+    // `card-share` is off by default and passes through to both
+    // `ServerConfig` and the router's `Config` when flagged; the reserve
+    // defaults to 1024 and takes the config file's `--vram-reserve-mib`.
+    #[test]
+    fn card_share_flag_and_reserve_reach_the_configs() {
+        assert!(!start(&[]).expect("no word parses").card_share);
+        let cfg = start(&["--card-share", "--co-resident"]).expect("both flags parse");
+        assert!(cfg.card_share, "--card-share must reach ServerConfig");
+
+        let (_cli, settings) = file_settings(&[], &plain_model(), "lc5-card_share_default.json");
+        let router = router_config(&settings);
+        assert!(!router.card_share, "card-share is off by default");
+        assert_eq!(router.card_share_reserve_mib, 1024, "no reserve word: 1024");
+
+        let (_cli, settings) = file_settings(
+            &["--card-share", "--co-resident"],
+            &plain_model(),
+            "lc5-card_share_cli.json",
+        );
+        let router = router_config(&settings);
+        assert!(router.card_share, "--card-share must reach the router Config");
+        assert_eq!(router.card_share_reserve_mib, 1024, "still no reserve word: 1024");
+
+        let file = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "engine": {"vram-reserve-mib": 3772}
+        });
+        let (_cli, settings) = file_settings(&[], &file, "lc5-card_share_reserve_file.json");
+        assert_eq!(
+            router_config(&settings).card_share_reserve_mib,
+            3772,
+            "\"engine\": {{\"vram-reserve-mib\": 3772}} must reach the router Config"
+        );
+    }
+
+    // `--card-share` without `--co-resident` is a refused start; with both
+    // it is accepted.
+    #[test]
+    fn card_share_without_co_resident_is_refused() {
+        assert_eq!(
+            refused(&["--card-share"]),
+            "--card-share needs --co-resident (docs/card-share-design.md)"
+        );
+        start(&["--card-share", "--co-resident"]).expect("both flags together start");
     }
 
     // `--co-resident` passes through to `ServerConfig`.
