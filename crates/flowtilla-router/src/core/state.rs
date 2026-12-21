@@ -14,8 +14,8 @@ use flowtilla_hw::hardware::Snapshot;
 use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB, REPLACE_DRAIN_WAIT};
 use crate::core::types::{
     Card, Cards, Effect, Generation, HeldSettle, Hold, HoldId, IdSource, LoadKind, ModelId, Need, Op, OpId, Outcome,
-    PlacementId, RamNeeds, ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId,
-    TurnKind,
+    Place, PlacementId, RamNeeds, ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn,
+    TurnId, TurnKind,
 };
 
 /// The configuration values the rules read (R1.1, R3.1, R4.7).
@@ -74,6 +74,10 @@ pub struct Config {
     /// `fewest-tokens` before it is protected for the next choice. Accepted
     /// with either policy (ignored under `ported`); 3 by default.
     pub swap_fairness: u32,
+    /// Whether placed reserves are accepted (P6.10 slice 1, beyond parity):
+    /// a placed reserve names only how many cards it needs and the router
+    /// chooses them. `false` by default.
+    pub placed_holds: bool,
 }
 
 /// Why a model's engine is being ended for a re-place (Phase 6 step 7).
@@ -108,6 +112,7 @@ impl Default for Config {
             card_share_reserve_mib: 0,
             swap_fewest_tokens: false,
             swap_fairness: 3,
+            placed_holds: false,
         }
     }
 }
@@ -378,6 +383,19 @@ pub struct PendingReply {
     pub stamped: Vec<HoldId>,
 }
 
+/// A placed reserve waiting for eligible cards (P6.10 slice 1), in FIFO
+/// order: the front is tried first and no later place overtakes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingPlace {
+    /// The placed reserve as asked.
+    pub place: Place,
+    /// When it was queued, which its answer window is measured from.
+    pub since: Instant,
+    /// When the wait ends: `since + wait`, or `since +
+    /// PLACE_WAIT_DEFAULT` when no `wait` was given.
+    pub wait_until: Instant,
+}
+
 /// A card's free VRAM, kept for `FREE_CACHE_S` (R1.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FreeReading {
@@ -585,6 +603,11 @@ pub struct Core {
     pub ops: BTreeMap<OpId, Op>,
     /// The replies still waiting on a hold (R2.5).
     pub pending: BTreeMap<TurnId, PendingReply>,
+    /// Placed reserves waiting for eligible cards, FIFO (P6.10 slice 1).
+    pub pending_places: VecDeque<PendingPlace>,
+    /// The last reason a place of each holder ended without a hold, read
+    /// later by `GET /v1/cards` (P6.10 slice 1).
+    pub place_errors: BTreeMap<String, String>,
     /// The models currently over their VRAM budget on each card, by card
     /// (docs/card-share-design.md); empty while card-share is off.
     pub over_budget: BTreeMap<Card, BTreeSet<ModelId>>,
@@ -720,6 +743,8 @@ impl Core {
             tombstones: BTreeMap::new(),
             ops: BTreeMap::new(),
             pending: BTreeMap::new(),
+            pending_places: VecDeque::new(),
+            place_errors: BTreeMap::new(),
             over_budget: BTreeMap::new(),
             free: BTreeMap::new(),
             outside: BTreeMap::new(),

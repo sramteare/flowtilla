@@ -204,6 +204,7 @@ fn resident_hold(driver: &mut Driver, held: &[Card], holder: &str) -> HoldId {
             reason: None,
             turn,
             drain: None,
+            until: None,
         },
     );
     driver.core_mut().residents.push(model);

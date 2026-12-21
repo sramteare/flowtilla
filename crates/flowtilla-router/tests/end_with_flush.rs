@@ -1469,6 +1469,7 @@ fn place_keeps_a_resident_with_a_stale_pick_whose_active_card_is_held() {
                 reason: None,
                 turn,
                 drain: None,
+                until: None,
             },
         );
     }

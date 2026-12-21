@@ -677,6 +677,7 @@ fn booked_hold(driver: &mut Driver, card: Card) -> ModelId {
             reason: None,
             turn,
             drain: None,
+            until: None,
         },
     );
     model

@@ -332,6 +332,7 @@ fn booked_hold(driver: &mut Driver, card: u32, holder: &str) {
             state: HoldState::Booked,
             turn,
             drain: None,
+            until: None,
         },
     );
 }

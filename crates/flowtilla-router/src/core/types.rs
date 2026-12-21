@@ -468,6 +468,10 @@ pub struct Hold {
     /// [`HoldState::Draining`]: it is never cleared, so it goes stale once the
     /// hold moves on.
     pub drain: Option<HoldDrain>,
+    /// The max bound of a placed hold (P6.10 slice 1): when it passed, the
+    /// hold is released on the tick with the reason
+    /// `"the hold ran past its max-s"`. `None` for named reserves.
+    pub until: Option<Instant>,
 }
 
 /// A hold's drain as it began (TM10b-2a): read by the `/metrics` swap block.
@@ -1681,6 +1685,28 @@ pub struct Reserve {
     pub turn: TurnId,
 }
 
+/// A placed reserve (P6.10 slice 1, beyond parity: Python has no counterpart):
+/// it names only how many cards it needs and the router chooses them among
+/// free or idle-resident cards, waiting when none qualify.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// How many cards the placed reserve needs.
+    pub count: u32,
+    /// Who reserves the cards.
+    pub holder: String,
+    /// The holder's process, when the body named one.
+    pub pid: Option<u32>,
+    /// How long the placed reserve may wait for eligible cards, when given;
+    /// `None` waits up to [`crate::bounds::PLACE_WAIT_DEFAULT`].
+    pub wait: Option<Duration>,
+    /// How long the booked hold may stand, when given: `now + max` becomes
+    /// the hold's `until` and the tick releases it there.
+    pub max: Option<Duration>,
+    /// The id the handler took from the core's counter for this place, which
+    /// `Core::pending` is keyed by and the reply names.
+    pub turn: TurnId,
+}
+
 /// A release command (R2.6).
 #[derive(Debug, Clone)]
 pub struct Release {
@@ -1717,6 +1743,8 @@ pub enum Event {
     Unload(Unload),
     /// A card reservation (R2.2).
     Reserve(Reserve),
+    /// A placed card reservation (P6.10 slice 1): the router chooses the cards.
+    Place(Place),
     /// Cards given back (R2.6).
     Release(Release),
     /// An external sleep or wake (E1).

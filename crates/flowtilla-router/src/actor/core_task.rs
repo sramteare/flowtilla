@@ -1245,7 +1245,15 @@ impl Actor {
     /// matches any reading of its pid, as [`crate::holds::reap::identity_matches`]
     /// reads it.
     fn read_holders(&mut self) {
-        let recorded: Vec<PidIdentity> = self.core.holds.values().filter_map(|hold| hold.pid).collect();
+        let mut recorded: Vec<PidIdentity> = self.core.holds.values().filter_map(|hold| hold.pid).collect();
+        // Waiting placed reserves watch their pid too (P6.10 slice 1):
+        // unverified, as the booking records them.
+        recorded.extend(self.core.pending_places.iter().filter_map(|pending| {
+            pending.place.pid.map(|pid| PidIdentity {
+                pid,
+                start_time_ticks: 0,
+            })
+        }));
         if recorded.is_empty() {
             return;
         }

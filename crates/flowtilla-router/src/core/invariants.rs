@@ -747,7 +747,8 @@ fn check_swap_and_pending(core: &Core) -> Result<(), Violation> {
         }
     }
     for (turn, pending) in &core.pending {
-        if !pending.holds.iter().any(|id| core.holds.contains_key(id)) {
+        // A waiting placed reserve has booked nothing yet (P6.10 slice 1).
+        if !pending.holds.is_empty() && !pending.holds.iter().any(|id| core.holds.contains_key(id)) {
             return Err(Violation::PendingHoldGone { turn: *turn });
         }
     }

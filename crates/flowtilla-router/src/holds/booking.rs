@@ -583,6 +583,7 @@ fn book(
             reason: None,
             turn,
             drain: None,
+            until: None,
         },
     );
     let stamped = pid.map_or_else(Vec::new, |identity| stamp_covers(core, covering, name, identity));
