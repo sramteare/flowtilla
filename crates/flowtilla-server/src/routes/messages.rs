@@ -54,7 +54,7 @@ use flowtilla_api::anthropic::events::{self, End as MessageEnd, EventWriter, Fra
 use flowtilla_api::anthropic::request::{count_tokens_request, messages_request, unknown_model_body};
 use flowtilla_api::errors::py_string;
 use flowtilla_api::openai::request::truthy;
-use flowtilla_engine::generate::{Delta, Prompt};
+use flowtilla_engine::generate::{ContentPart, Delta, GenRequest, Prompt};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::{ModelId, TurnId};
 use serde_json::{json, Map, Value};
@@ -62,6 +62,7 @@ use serde_json::{json, Map, Value};
 use super::body::{err_body, json_response};
 use super::error_map::{self, Frame as FrameKind, Phase, Route, Shape};
 use super::gates::api_gates;
+use super::media;
 use super::pyjson::{decode_error, strip_utf8_bom, value_error};
 use super::turn::{
     chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, Ask, Cause, Error, Format, Meta,
@@ -139,6 +140,32 @@ pub(crate) async fn count_tokens(State(shared): State<Shared>, req: Request) -> 
     // generation route answers, before the count is ever taken.
     if messages.is_empty() {
         return bad_request("No messages provided.");
+    }
+    // A request holding an image or a video: the same media checks a
+    // generation request gets (`serve/service_prompt.py::ServicePrompt._prompt_ids`
+    // over `serve/handler_raw.py::_count_tokens`), before the count is ever
+    // taken. This route picks no replica, so the encoder's video state is
+    // not known; `video_encoder` is `None` and that check skips.
+    if messages.iter().any(|message| {
+        message
+            .content
+            .iter()
+            .any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Video { .. }))
+    }) {
+        let request = GenRequest::new(Prompt::Messages(messages.clone()), 0);
+        if let Err(message) = media::check_media(
+            &request,
+            shared.cfg.engine_facts.vision(model),
+            shared.cfg.engine_facts.reads_video(model),
+            None,
+        ) {
+            return bad_request(&message);
+        }
+        // Python counts the encoded media here (`serve/handler_raw.py::_count_tokens`,
+        // `serve/service_prompt.py::ServicePrompt.count_media_tokens`); this
+        // server cannot encode media on this route, so this refusal replaces
+        // a short count that would drop the media's tokens.
+        return bad_request("counting tokens for a request with images or videos is not supported by this server yet");
     }
     let Some(port) = shared.cfg.model_text.get(&model).cloned() else {
         return json_response(
