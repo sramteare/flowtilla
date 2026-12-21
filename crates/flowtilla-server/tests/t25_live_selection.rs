@@ -27,7 +27,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use flowtilla_engine::basalt::pack::{pack_info, Pack};
+use flowtilla_engine::basalt::pack::{pack_info, Pack, PackInfo};
+use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::shaping::AnswerRoom;
 use flowtilla_server::basalt_kit::{select_and_build, KitSettings};
 use serde_json::{json, Map, Value};
@@ -75,98 +76,104 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Record one pack's selection. No pack path is written into the record.
-fn record_pack(path: &Path) -> Result<Value, String> {
-    let pack = Pack::open(path).map_err(|err| format!("the pack {} opens: {err}", path.display()))?;
-    let info = pack_info(&pack, None).map_err(|err| format!("the pack {} reads: {err}", path.display()))?;
-    let selection = select_and_build(&info, settings_high(), Some("dynamic"))
-        .map_err(|err| format!("the pack {} selects: {err}", path.display()))?;
-    let mut entry = Map::new();
-    entry.insert("dialect_name".to_string(), json!(selection.dialect_name));
-    entry.insert("reads_video".to_string(), json!(selection.reads_video));
-    if let Some(render) = &selection.render {
-        let source = render.renderer.source();
-        entry.insert("has_render".to_string(), json!(true));
-        entry.insert("caps".to_string(), Value::Object(render.caps.clone()));
-        entry.insert("source_len".to_string(), json!(source.len()));
-        entry.insert("source_sha256".to_string(), json!(sha256_hex(source.as_bytes())));
-        entry.insert("joins_text".to_string(), json!(render.renderer.joins_text()));
-        let media = render.renderer.media();
-        entry.insert(
-            "media".to_string(),
-            json!({
-                "image_pad": media.image_pad,
-                "image_start": media.image_start,
-                "video_pad": media.video_pad,
-                "video_marker": media.video_marker,
-                "video_max_tokens": media.video_max_tokens,
-                "image_wrap": match media.image_wrap {
-                    Some((start, end)) => json!([start, end]),
-                    None => Value::Null,
-                },
-                "video_text": (media.video_text)(&[0.5, 2.0], 3),
-            }),
-        );
-        entry.insert(
-            "forced_opening_f".to_string(),
-            json!((render.forced_opening)(Some("f"))),
-        );
-        entry.insert("forced_opening_none".to_string(), json!((render.forced_opening)(None)));
-        let mut efforts = Map::new();
-        for level in ["high", "low", "minimal", "medium", "max"] {
-            efforts.insert(level.to_string(), recorded((render.effort_level)(level)));
-        }
-        entry.insert("effort_level".to_string(), Value::Object(efforts));
-        entry.insert("minimal_off".to_string(), json!(render.minimal_off));
-        entry.insert("no_think_lead".to_string(), json!(render.no_think_lead));
-        entry.insert("literal_tags_count".to_string(), json!(render.literal_tags.len()));
-        entry.insert(
-            "literal_tags".to_string(),
-            json!(render
-                .literal_tags
-                .iter()
-                .map(|(text, mark)| json!([text, mark.to_string()]))
-                .collect::<Vec<Value>>()),
-        );
-        entry.insert("fit_max_tokens".to_string(), json!(render.fit_max_tokens));
-    } else {
-        entry.insert("has_render".to_string(), json!(false));
-        for field in [
-            "caps",
-            "source_len",
-            "source_sha256",
-            "joins_text",
-            "media",
-            "forced_opening_f",
-            "forced_opening_none",
-            "effort_level",
-            "minimal_off",
-            "no_think_lead",
-            "literal_tags_count",
-            "literal_tags",
-            "fit_max_tokens",
-        ] {
-            entry.insert(field.to_string(), Value::Null);
-        }
+fn record_render_basics(entry: &mut Map<String, Value>, render: &RenderModel) {
+    let source = render.renderer.source();
+    entry.insert("has_render".to_string(), json!(true));
+    entry.insert("caps".to_string(), Value::Object(render.caps.clone()));
+    entry.insert("source_len".to_string(), json!(source.len()));
+    entry.insert("source_sha256".to_string(), json!(sha256_hex(source.as_bytes())));
+    entry.insert("joins_text".to_string(), json!(render.renderer.joins_text()));
+}
+
+fn record_render_media(entry: &mut Map<String, Value>, render: &RenderModel) {
+    let media = render.renderer.media();
+    entry.insert(
+        "media".to_string(),
+        json!({
+            "image_pad": media.image_pad,
+            "image_start": media.image_start,
+            "video_pad": media.video_pad,
+            "video_marker": media.video_marker,
+            "video_max_tokens": media.video_max_tokens,
+            "image_wrap": match media.image_wrap {
+                Some((start, end)) => json!([start, end]),
+                None => Value::Null,
+            },
+            "video_text": (media.video_text)(&[0.5, 2.0], 3),
+        }),
+    );
+}
+
+fn record_render_effort(entry: &mut Map<String, Value>, render: &RenderModel) {
+    entry.insert(
+        "forced_opening_f".to_string(),
+        json!((render.forced_opening)(Some("f"))),
+    );
+    entry.insert("forced_opening_none".to_string(), json!((render.forced_opening)(None)));
+    let mut efforts = Map::new();
+    for level in ["high", "low", "minimal", "medium", "max"] {
+        efforts.insert(level.to_string(), recorded((render.effort_level)(level)));
     }
+    entry.insert("effort_level".to_string(), Value::Object(efforts));
+    entry.insert("minimal_off".to_string(), json!(render.minimal_off));
+    entry.insert("no_think_lead".to_string(), json!(render.no_think_lead));
+}
+
+fn record_render_literal_tags(entry: &mut Map<String, Value>, render: &RenderModel) {
+    entry.insert("literal_tags_count".to_string(), json!(render.literal_tags.len()));
+    entry.insert(
+        "literal_tags".to_string(),
+        json!(render
+            .literal_tags
+            .iter()
+            .map(|(text, mark)| json!([text, mark.to_string()]))
+            .collect::<Vec<Value>>()),
+    );
+}
+
+fn record_no_render(entry: &mut Map<String, Value>) {
+    entry.insert("has_render".to_string(), json!(false));
+    for field in [
+        "caps",
+        "source_len",
+        "source_sha256",
+        "joins_text",
+        "media",
+        "forced_opening_f",
+        "forced_opening_none",
+        "effort_level",
+        "minimal_off",
+        "no_think_lead",
+        "literal_tags_count",
+        "literal_tags",
+        "fit_max_tokens",
+    ] {
+        entry.insert(field.to_string(), Value::Null);
+    }
+}
+
+fn record_vision_check(info: &PackInfo) -> Map<String, Value> {
     let mut vision = Map::new();
     vision.insert(
         "dynamic".to_string(),
-        recorded_ok(select_and_build(&info, settings_high(), Some("dynamic")).map(|_| ())),
+        recorded_ok(select_and_build(info, settings_high(), Some("dynamic")).map(|_| ())),
     );
     vision.insert(
         "off".to_string(),
-        recorded_ok(select_and_build(&info, settings_high(), Some("off")).map(|_| ())),
+        recorded_ok(select_and_build(info, settings_high(), Some("off")).map(|_| ())),
     );
     vision.insert(
         "none".to_string(),
-        recorded_ok(select_and_build(&info, settings_high(), None).map(|_| ())),
+        recorded_ok(select_and_build(info, settings_high(), None).map(|_| ())),
     );
-    entry.insert("vision_check".to_string(), Value::Object(vision));
+    vision
+}
+
+fn record_vision_check_without_encoder(path: &Path, pack: &Pack) -> Result<Map<String, Value>, String> {
     // `PackInfo` is not `Clone`, so rebuild it the way above and change
     // only `meta`: drop the Glimmer encoder key where `gguf_kv` holds it.
     let mut info_without_encoder =
-        pack_info(&pack, None).map_err(|err| format!("the pack {} reads: {err}", path.display()))?;
+        pack_info(pack, None).map_err(|err| format!("the pack {} reads: {err}", path.display()))?;
     if let Some(kv) = info_without_encoder
         .meta
         .get_mut("gguf_kv")
@@ -187,9 +194,31 @@ fn record_pack(path: &Path) -> Result<Value, String> {
         "none".to_string(),
         recorded_ok(select_and_build(&info_without_encoder, settings_high(), None).map(|_| ())),
     );
+    Ok(without_encoder)
+}
+
+/// Record one pack's selection. No pack path is written into the record.
+fn record_pack(path: &Path) -> Result<Value, String> {
+    let pack = Pack::open(path).map_err(|err| format!("the pack {} opens: {err}", path.display()))?;
+    let info = pack_info(&pack, None).map_err(|err| format!("the pack {} reads: {err}", path.display()))?;
+    let selection = select_and_build(&info, settings_high(), Some("dynamic"))
+        .map_err(|err| format!("the pack {} selects: {err}", path.display()))?;
+    let mut entry = Map::new();
+    entry.insert("dialect_name".to_string(), json!(selection.dialect_name));
+    entry.insert("reads_video".to_string(), json!(selection.reads_video));
+    if let Some(render) = &selection.render {
+        record_render_basics(&mut entry, render);
+        record_render_media(&mut entry, render);
+        record_render_effort(&mut entry, render);
+        record_render_literal_tags(&mut entry, render);
+        entry.insert("fit_max_tokens".to_string(), json!(render.fit_max_tokens));
+    } else {
+        record_no_render(&mut entry);
+    }
+    entry.insert("vision_check".to_string(), Value::Object(record_vision_check(&info)));
     entry.insert(
         "vision_check_without_encoder".to_string(),
-        Value::Object(without_encoder),
+        Value::Object(record_vision_check_without_encoder(path, &pack)?),
     );
     Ok(Value::Object(entry))
 }
