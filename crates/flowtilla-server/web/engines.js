@@ -115,11 +115,8 @@
   function unlocked() { fetchAll(); }
 
   function engineCell(e) {
-    if (!e) return '<td class="dim">-</td>';
-    // the block names no backend: engine_bin, wire_profile and not_understood are written only for Basalt engines
-    const word = typeof e.backend === "string" && e.backend ? e.backend
-      : (typeof e.engine_bin === "string" || (e.wire_profile && typeof e.wire_profile === "object") || (e.not_understood && typeof e.not_understood === "object")) ? "basalt" : "";
-    return word ? `<td>${esc(word)}</td>` : '<td class="dim">-</td>';
+    if (!e || typeof e.backend !== "string" || !e.backend) return '<td class="dim">-</td>';
+    return `<td>${esc(e.backend)}</td>`;
   }
 
   function versionCell(e) {
