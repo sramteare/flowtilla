@@ -994,6 +994,44 @@ pub(super) struct Ask {
     pub(super) monitor: Option<MonitorFinish>,
 }
 
+/// The Ask of a route that tracks thinking and records in the monitor: chat and messages.
+pub(super) struct TrackedAsk {
+    pub(super) model: ModelId,
+    pub(super) prefix: String,
+    pub(super) gen_request: GenRequest,
+    pub(super) session: Option<[u8; 16]>,
+    pub(super) session_text: Option<String>,
+    pub(super) monitor_req: Arc<Value>,
+    pub(super) monitor: Option<MonitorFinish>,
+}
+
+impl TrackedAsk {
+    /// The Ask of a route that tracks thinking and records in the monitor: chat and messages.
+    pub(super) fn into_ask(self, headers: &[(String, String)]) -> Ask {
+        let TrackedAsk {
+            model,
+            prefix,
+            gen_request,
+            session,
+            session_text,
+            monitor_req,
+            monitor,
+        } = self;
+        Ask {
+            model,
+            prefix,
+            thinking: Some(gen_request.reasoning.thinking),
+            track_thinking: true,
+            gen_request,
+            session,
+            client_id: super::live::client_request_id(headers),
+            session_text,
+            monitor_req: Some(monitor_req),
+            monitor,
+        }
+    }
+}
+
 /// The connection's half of the per-request image access (`MV1b` slice 1): the
 /// peer address axum's `ConnectInfo` carries and the request's headers, read
 /// off the parts before the body moves. Python's counterpart is the handler's

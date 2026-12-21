@@ -50,7 +50,7 @@ use super::error_map;
 use super::gates::api_gates;
 use super::turn::{
     collect_response, generate, header_pairs, json_chat_body, monitor_begin, monitor_error_response, py_str,
-    sse_response, Ask, Cause, Format, Meta,
+    sse_response, Ask, Cause, Format, Meta, TrackedAsk,
 };
 use super::{await_generation_name, shown_model, Shared};
 
@@ -201,18 +201,16 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
     // so this only reads it; an absent flag is no usage-only chunk.
     let include_usage = stream_options_include_usage(&fields).unwrap_or(false);
     Ok((
-        Ask {
+        TrackedAsk {
             model,
             prefix,
-            thinking: Some(gen_request.reasoning.thinking),
-            track_thinking: true,
             gen_request,
             session,
-            client_id: super::live::client_request_id(&headers),
             session_text,
-            monitor_req: Some(monitor_req),
+            monitor_req,
             monitor,
-        },
+        }
+        .into_ask(&headers),
         include_usage,
         streamed,
     ))

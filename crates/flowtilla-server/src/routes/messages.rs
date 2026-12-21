@@ -66,7 +66,7 @@ use super::media;
 use super::pyjson::{decode_error, strip_utf8_bom, value_error};
 use super::turn::{
     chat_body_bytes, collect_response, generate, header_pairs, monitor_begin, monitor_error_response, py_str,
-    sse_response, Ask, Cause, Error, Format, Meta, StartError, HTTP_BODY_S, KEEPALIVE_S,
+    sse_response, Ask, Cause, Error, Format, Meta, StartError, TrackedAsk, HTTP_BODY_S, KEEPALIVE_S,
 };
 use super::{await_generation_name, shown_model, Shared};
 
@@ -268,18 +268,16 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
         }
     }
     Ok((
-        Ask {
+        TrackedAsk {
             model,
             prefix,
-            thinking: Some(gen_request.reasoning.thinking),
-            track_thinking: true,
             gen_request,
             session,
-            client_id: super::live::client_request_id(&headers),
             session_text,
-            monitor_req: Some(monitor_req),
+            monitor_req,
             monitor,
-        },
+        }
+        .into_ask(&headers),
         streamed,
     ))
 }
