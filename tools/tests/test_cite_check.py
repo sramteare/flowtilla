@@ -46,6 +46,7 @@ def run_git(repo, *args):
 def run_checker(repo, *args, env_extra=None):
     child_env = dict(os.environ)
     child_env.pop("CITE_BASE", None)
+    child_env.pop("CITE_SERVE_LIST", None)
     if env_extra:
         child_env.update(env_extra)
     return subprocess.run(
@@ -96,6 +97,32 @@ class CiteCheckTest(unittest.TestCase):
 
     def assert_passes(self, rc):
         self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+
+    def serve_list_env(self, paths, name="serve-list.txt"):
+        """Small committed-list stand-in via $CITE_SERVE_LIST."""
+        self.write(name, "\n".join(paths) + "\n")
+        return {"CITE_SERVE_LIST": str(self.repo / name)}
+
+    def assert_bare_flagged(self, rc, serve_path="serve/x.py"):
+        self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+        self.assertIn(f"{LIB}:2:", rc.stdout)
+        self.assertIn(f"cite {serve_path}::Symbol, not line numbers", rc.stdout)
+
+    def _land_bare_citation_on_main(self, line="// see x.py:12\n"):
+        run_git(self.repo, "checkout", "-q", "main")
+        self.write(LIB, line + "// baseline\n")
+        self.commit_all("old bare citation on main")
+        run_git(self.repo, "checkout", "-q", "-b", "bare-work", "main")
+        self.base_rev = run_git(self.repo, "rev-parse", "HEAD").strip()
+
+    def make_basalt_ref(self, rels):
+        basalt = Path(tempfile.mkdtemp(prefix="cite-basalt-", dir=TMP_BASE))
+        self.addCleanup(lambda: shutil.rmtree(basalt, ignore_errors=True))
+        for rel in rels:
+            path = basalt / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# basalt stub\n")
+        return basalt
 
     # line-number shapes: each is flagged --------------------------------
     def test_line_number_shapes_are_flagged(self):
@@ -354,6 +381,101 @@ class CiteCheckTest(unittest.TestCase):
         self.assertIn("cite serve/router.py::Symbol", rc.stdout)
         rc = run_checker(self.repo, "--range", f"{bad_rev}..{clean_rev}")
         self.assert_passes(rc)
+
+    # bare <name>.py citations ------------------------------------------------
+    def test_bare_colon_citation_is_flagged(self):
+        env = self.serve_list_env(["serve/x.py"])
+        self.write(LIB, "// baseline\n// see x.py:12\n")
+        self.assert_bare_flagged(self.check(env_extra=env))
+
+    def test_bare_backtick_range_is_flagged(self):
+        env = self.serve_list_env(["serve/x.py"])
+        self.write(LIB, "// baseline\n// `x.py` 12-30\n")
+        self.assert_bare_flagged(self.check(env_extra=env))
+
+    def test_bare_symbol_form_passes(self):
+        env = self.serve_list_env(["serve/x.py"])
+        self.write(LIB, "// baseline\n// x.py::Name\n")
+        self.assert_passes(self.check(env_extra=env))
+
+    def test_serve_symbol_exempts_bare_on_same_line(self):
+        env = self.serve_list_env(["serve/x.py"])
+        self.write(LIB, "// baseline\n// serve/x.py::Name, x.py 12\n")
+        self.assert_passes(self.check(env_extra=env))
+
+    def test_bare_name_not_in_list_passes(self):
+        env = self.serve_list_env(["serve/x.py"])
+        self.write(LIB, "// baseline\n// other.py:5\n")
+        self.assert_passes(self.check(env_extra=env))
+
+    def test_path_prefixed_or_suffixed_names_are_not_bare(self):
+        env = self.serve_list_env(["serve/x.py"])
+        for line in ("// tools/x.py:5\n", "// my_x.py:5\n"):
+            with self.subTest(line=line.strip()):
+                self.write(LIB, "// baseline\n" + line)
+                self.assert_passes(self.check(env_extra=env))
+
+    def test_moved_bare_citation_passes(self):
+        self._land_bare_citation_on_main()
+        env = self.serve_list_env(["serve/x.py"])
+        self.write(LIB, "// baseline\n// see x.py:12\n")
+        rc = self.check(env_extra=env)
+        self.assert_passes(rc)
+        self.assertIn("1 moved", rc.stdout)
+
+    def test_copied_bare_citation_passes(self):
+        self._land_bare_citation_on_main()
+        env = self.serve_list_env(["serve/x.py"])
+        self.write(OTHER, "// see x.py:12\n")
+        rc = self.check(env_extra=env)
+        self.assert_passes(rc)
+        self.assertIn("1 copied", rc.stdout)
+
+    def test_ambiguous_bare_name_lists_both_paths(self):
+        env = self.serve_list_env(["serve/x.py", "serve/engine/x.py"])
+        self.write(LIB, "// baseline\n// see x.py:12\n")
+        rc = self.check(env_extra=env)
+        self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+        self.assertIn(f"{LIB}:2:", rc.stdout)
+        self.assertIn(
+            "cite serve/x.py::Symbol or serve/engine/x.py::Symbol, "
+            "not line numbers",
+            rc.stdout,
+        )
+
+    def test_check_serve_list_detects_stale_and_fresh(self):
+        basalt = self.make_basalt_ref(["serve/x.py"])
+        env = self.serve_list_env(["serve/x.py"])
+        env["BASALT_REF"] = str(basalt)
+        rc = run_checker(self.repo, "--check-serve-list", env_extra=env)
+        self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+        self.assertIn("stale", rc.stdout + rc.stderr)
+        rc = run_checker(self.repo, "--write-serve-list", env_extra=env)
+        self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+        rc = run_checker(self.repo, "--check-serve-list", env_extra=env)
+        self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+        self.assertIn("serve list OK", rc.stdout)
+
+    def test_write_serve_list_skips_pycache_and_tests(self):
+        basalt = self.make_basalt_ref(
+            [
+                "serve/x.py",
+                "serve/engine/y.py",
+                "serve/__pycache__/cached.py",
+                "serve/engine/__pycache__/cached.py",
+                "serve/tests/test_x.py",
+                "serve/tests/nested/test_y.py",
+            ]
+        )
+        env = self.serve_list_env(["serve/x.py"])
+        env["BASALT_REF"] = str(basalt)
+        rc = run_checker(self.repo, "--write-serve-list", env_extra=env)
+        self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+        content = Path(env["CITE_SERVE_LIST"]).read_text(encoding="utf-8")
+        self.assertIn("serve/x.py", content)
+        self.assertIn("serve/engine/y.py", content)
+        self.assertNotIn("__pycache__", content)
+        self.assertNotIn("serve/tests/", content)
 
     # check.sh step -----------------------------------------------------------
     def test_check_sh_cite_step(self):
