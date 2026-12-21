@@ -778,7 +778,8 @@ fn lines(effects: &[Effect]) -> Vec<String> {
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
-            | Effect::TotalsReset { .. } => None,
+            | Effect::TotalsReset { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }

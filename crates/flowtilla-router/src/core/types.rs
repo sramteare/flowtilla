@@ -1531,6 +1531,25 @@ pub struct HeldSettle {
     pub summary: RequestSummary,
 }
 
+/// A structured swap note (W3, docs/web-ui-design.md §2.3): a re-place or
+/// card-share decision the Timeline draws as one row. The actor prints it as an
+/// `event = "note"` line on the `flowtilla::swap` target, beside the `[server]`
+/// text line the same decision still logs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwapNote {
+    /// What happened: `shrink`, `grow`, `grow_evict`, `drain_cancelled` or
+    /// `cannot_join`.
+    pub kind: &'static str,
+    /// The model the note is about.
+    pub model: String,
+    /// The cards it names, `", "`-joined; empty when none.
+    pub cards: String,
+    /// The model it was done for; empty when none.
+    pub for_model: String,
+    /// The text line without its `[server] ` prefix.
+    pub message: String,
+}
+
 /// One thing the actor must do for the core (design.md §4.1).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
@@ -1628,6 +1647,8 @@ pub enum Effect {
         /// The line.
         line: String,
     },
+    /// A structured swap note for the events file (W3).
+    SwapNote(SwapNote),
 }
 
 /// A handler command, with the turn id its reply names (T2, T10).

@@ -92,7 +92,8 @@ fn ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -110,7 +111,8 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 

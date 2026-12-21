@@ -62,7 +62,8 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 
@@ -79,7 +80,8 @@ fn unload_result(effects: &[Effect]) -> Option<OpResult> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 

@@ -931,7 +931,8 @@ fn pending_op(driver: &Driver, mark: usize) -> Option<(OpId, OpKind, ReplicaId)>
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 
@@ -1207,7 +1208,8 @@ fn a_cleanup_answering_busy_kills_nothing() {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect();
     assert!(
@@ -1284,7 +1286,8 @@ fn slot_rows(driver: &mut Driver) -> Vec<flowtilla_router::core::types::SlotTarg
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .unwrap_or_default()
 }

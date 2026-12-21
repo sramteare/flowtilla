@@ -1043,6 +1043,16 @@ impl Actor {
             Effect::PidProbe { identity, deadline } => self.spawn_pid_probe(identity, deadline, now),
             Effect::ApplyVramReserve { replica, reserve_mib } => self.apply_vram_reserve(replica, reserve_mib),
             Effect::Log { line } => tracing::warn!("router: {line}"),
+            Effect::SwapNote(note) => tracing::info!(
+                target: "flowtilla::swap",
+                event = "note",
+                kind = note.kind,
+                model = %note.model,
+                cards = %note.cards,
+                for_model = %note.for_model,
+                "{}",
+                note.message,
+            ),
             Effect::RequestAccounted {
                 model,
                 number,

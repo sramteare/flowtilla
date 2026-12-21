@@ -182,7 +182,8 @@ fn started_op(driver: &Driver) -> Option<(flowtilla_router::core::types::OpId, O
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .find(|(op, _)| core.ops.contains_key(op))
 }

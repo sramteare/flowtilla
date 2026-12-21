@@ -225,7 +225,8 @@ fn seen(effects: &[Effect]) -> Vec<Seen> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
-            | Effect::ApplyVramReserve { .. } => None,
+            | Effect::ApplyVramReserve { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }

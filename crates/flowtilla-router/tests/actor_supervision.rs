@@ -566,7 +566,8 @@ fn a_stale_opdone_is_ignored_with_a_log_and_moves_no_book() {
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
-            | Effect::TotalsReset { .. }) => {
+            | Effect::TotalsReset { .. }
+            | Effect::SwapNote(_)) => {
                 panic!("a stale completion answered with {other:?}, not with a log")
             }
         }
