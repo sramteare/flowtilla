@@ -643,6 +643,41 @@ fn int_digits_to_num(text: String) -> Num {
     }
 }
 
+fn mib_bytes_decimal(text: &str) -> String {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, text),
+    };
+    let factor = 1_048_576_u64;
+    let mut carry = 0_u64;
+    let mut reversed = Vec::with_capacity(digits.len() + 7);
+    for digit in digits.bytes().rev() {
+        let product = u64::from(digit - b'0') * factor + carry;
+        reversed.push(b'0' + (product % 10) as u8);
+        carry = product / 10;
+    }
+    while carry != 0 {
+        reversed.push(b'0' + (carry % 10) as u8);
+        carry /= 10;
+    }
+    let result: String = reversed.into_iter().rev().map(char::from).collect();
+    let trimmed = result.trim_start_matches('0');
+    let trimmed = if trimmed.is_empty() { "0" } else { trimmed };
+    if negative && trimmed != "0" {
+        format!("-{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn py_int_mib(v: &Value) -> Result<Num, String> {
+    match py_int(v)? {
+        Num::Int(i) => Ok(int_digits_to_num((i128::from(i) << 20).to_string())),
+        Num::BigInt(text) => Ok(Num::BigInt(mib_bytes_decimal(&text))),
+        Num::Bool(_) | Num::Float(_) => unreachable!("py_int returns an integer"),
+    }
+}
+
 /// Python's `int(str)`: surrounding whitespace, an optional sign, digits with
 /// single underscores between them; the normalized decimal text (leading
 /// zeros dropped, no sign on zero), so a value beyond i64 is
@@ -1110,8 +1145,201 @@ fn render_snapshot_draft_facts(p: &PromStatsInput, b: &mut Builder, ml: &[(&str,
     }
 }
 
+fn add_conversation_int(
+    conv: &Value,
+    b: &mut Builder,
+    ml: &[(&str, String)],
+    key: &str,
+    family: (&'static str, &'static str, &'static str),
+) -> Result<(), String> {
+    if let Some(v) = present(field(conv, key)) {
+        b.add(family.0, family.1, family.2, ml, py_int(v)?);
+    }
+    Ok(())
+}
+
+fn add_conversation_mib(
+    conv: &Value,
+    b: &mut Builder,
+    ml: &[(&str, String)],
+    key: &str,
+    family: (&'static str, &'static str, &'static str),
+) -> Result<(), String> {
+    if let Some(v) = present(field(conv, key)) {
+        b.add(family.0, family.1, family.2, ml, py_int_mib(v)?);
+    }
+    Ok(())
+}
+
+fn render_conversation_parking_details(conv: &Value, b: &mut Builder, ml: &[(&str, String)]) -> Result<(), String> {
+    let family: (&'static str, &'static str, &'static str) = (
+        "basalt_conversation_parking_decisions_total",
+        "counter",
+        "Conversation-cache parks by the decision that ended them, in the engine's CONV words: which admission gate refused, or the path that never asked admission.",
+    );
+    for decision in [
+        "refused_no_telemetry",
+        "refused_guard",
+        "refused_short",
+        "not_stored",
+        "yield_short",
+    ] {
+        if present(field(conv, decision)).is_some() {
+            let mut decision_ml = ml.to_vec();
+            decision_ml.push(("decision", decision.to_string()));
+            add_conversation_int(conv, b, &decision_ml, decision, family)?;
+        }
+    }
+    add_conversation_mib(
+        conv,
+        b,
+        ml,
+        "locked_mib",
+        (
+            "basalt_conversation_cache_locked_bytes",
+            "gauge",
+            "Bytes of parked K/V the conversation cache holds page-locked right now.",
+        ),
+    )?;
+    add_conversation_mib(
+        conv,
+        b,
+        ml,
+        "lock_skipped_mib",
+        (
+            "basalt_conversation_cache_lock_skipped_bytes_total",
+            "counter",
+            "Bytes of parked K/V the lock cap or the OS left unlocked since the engine started.",
+        ),
+    )?;
+    Ok(())
+}
+
+fn render_conversation_disk_files(conv: &Value, b: &mut Builder, ml: &[(&str, String)]) -> Result<(), String> {
+    if present(field(conv, "disk_files")).is_some() {
+        add_conversation_int(
+            conv,
+            b,
+            ml,
+            "disk_files",
+            (
+                "basalt_conversation_disk_conversations",
+                "gauge",
+                "Conversations of this model the disk tier keeps.",
+            ),
+        )?;
+        // Python reads conv["disk_bytes"] unguarded once disk_files is present (a KeyError when the engine omits it); Flowtilla skips the one family instead of failing the whole render - a deliberate deviation (the engine always sends both).
+        add_conversation_int(
+            conv,
+            b,
+            ml,
+            "disk_bytes",
+            (
+                "basalt_conversation_disk_bytes",
+                "gauge",
+                "Bytes of this model's conversation files on disk.",
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+fn render_conversation_disk_details(conv: &Value, b: &mut Builder, ml: &[(&str, String)]) -> Result<(), String> {
+    let families: [(&'static str, &'static str, &'static str, &'static str); 12] = [
+        (
+            "disk_counted",
+            "basalt_conversation_disk_counted_bytes",
+            "gauge",
+            "Bytes the disk tier's budget holds, every setting's files included.",
+        ),
+        (
+            "disk_budget",
+            "basalt_conversation_disk_budget_bytes",
+            "gauge",
+            "The disk tier's byte budget (--conversation-cache-disk-mib).",
+        ),
+        (
+            "disk_written",
+            "basalt_conversation_disk_writes_total",
+            "counter",
+            "Conversations the disk tier wrote since the engine started.",
+        ),
+        (
+            "disk_written_bytes",
+            "basalt_conversation_disk_written_bytes_total",
+            "counter",
+            "Bytes the disk tier's writes put in its folder since the engine started.",
+        ),
+        (
+            "disk_whole_bytes",
+            "basalt_conversation_disk_whole_bytes_total",
+            "counter",
+            "Bytes those conversations hold, the shared files they reuse counted in full.",
+        ),
+        (
+            "disk_read_bytes",
+            "basalt_conversation_disk_read_bytes_total",
+            "counter",
+            "Bytes read back from the disk tier since the engine started.",
+        ),
+        (
+            "disk_restored",
+            "basalt_conversation_disk_restores_total",
+            "counter",
+            "Conversations the disk tier read back since the engine started.",
+        ),
+        (
+            "disk_evicted",
+            "basalt_conversation_disk_evictions_total",
+            "counter",
+            "Conversations the disk tier evicted for its budget since the engine started.",
+        ),
+        (
+            "disk_dropped",
+            "basalt_conversation_disk_dropped_total",
+            "counter",
+            "Conversation files the disk tier dropped since the engine started.",
+        ),
+        (
+            "disk_streamed",
+            "basalt_conversation_disk_streamed_writes_total",
+            "counter",
+            "Of the disk tier's writes, those written a piece at a time from the session, with no image of the conversation in RAM.",
+        ),
+        (
+            "disk_streamed_bytes",
+            "basalt_conversation_disk_streamed_written_bytes_total",
+            "counter",
+            "Bytes those streamed writes put in the disk tier's folder.",
+        ),
+        (
+            "disk_kv_in_files",
+            "basalt_conversation_disk_kv_in_files_reads_total",
+            "counter",
+            "Of the disk tier's reads, those whose K/V stayed in its files until the model took it.",
+        ),
+    ];
+    for (key, name, kind, help) in families {
+        add_conversation_int(conv, b, ml, key, (name, kind, help))?;
+    }
+    let family: (&'static str, &'static str, &'static str) = (
+        "basalt_conversation_disk_refusals_total",
+        "counter",
+        "Times a disk-tier gate refused a write before it began, by gate: the budget, the volume's free space, or the write queue.",
+    );
+    for gate in ["budget", "volume", "queue"] {
+        let key = format!("disk_refused_{gate}");
+        if present(field(conv, &key)).is_some() {
+            let mut gate_ml = ml.to_vec();
+            gate_ml.push(("gate", gate.to_string()));
+            add_conversation_int(conv, b, &gate_ml, &key, family)?;
+        }
+    }
+    Ok(())
+}
+
 /// The conversation-cache families, the snapshot-side restore counters and
-/// the decode-gap families. Basalt: serve/prometheus.py 260-305.
+/// the decode-gap families. Basalt: `serve/prometheus.py::render_prometheus`.
 fn render_conversation_and_gaps(
     m: &Value,
     p: &PromStatsInput,
@@ -1156,8 +1384,12 @@ fn render_conversation_and_gaps(
         );
     }
 
+    render_conversation_parking_details(conv, b, ml)?;
+    render_conversation_disk_files(conv, b, ml)?;
+    render_conversation_disk_details(conv, b, ml)?;
+
     // `ct = p.get("conversation_totals")`; a dict renders the three restore
-    // counters (serve/prometheus.py 275-284).
+    // counters (serve/prometheus.py::render_prometheus).
     if let Some(ct) = &p.conversation_totals {
         render_conversation_totals(ct, b, ml);
     }
