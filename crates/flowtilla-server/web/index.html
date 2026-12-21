@@ -32,6 +32,7 @@
 <script defer src="web/overview.js"></script>
 <script defer src="web/app.js"></script>
 <script defer src="web/monitor.js"></script>
+<script defer src="web/timeline.js"></script>
 <script defer src="web/shell.js"></script>
 </head>
 <body>
@@ -123,6 +124,15 @@
   </div>
 </main>
 
+<main id="view-timeline" tabindex="-1" aria-label="Timeline" data-i18n-aria-label="tl.title" hidden>
+  <section class="tl">
+    <div class="tl-filters" id="tl-filters"></div>
+    <div class="tl-lanes" id="tl-lanes"></div>
+    <p class="tl-note" id="tl-note"></p>
+    <div class="tl-list" id="tl-list"></div>
+  </section>
+</main>
+
 <!-- always on screen: the newest log line (opens Logs) and the session totals -->
 <footer class="tail" id="foot-console">
   <button type="button" class="ticker" id="ticker" title="Open the logs (L)" data-i18n-title="static.main.openLogsTitle"><span id="ticker-t"></span></button>
@@ -132,6 +142,10 @@
 <footer class="tail" id="foot-requests" hidden>
   <span class="grow" id="foot" data-i18n="static.monitor.connecting">Connecting</span>
   <span class="tot mon-keys"><b>j</b> <b>k</b> <span data-i18n="static.monitor.move">move</span> · <b>1</b>–<b>4</b> <span data-i18n="static.monitor.tabs">tabs</span> · <b>c</b> <span data-i18n="static.monitor.copyHint">copy</span></span>
+</footer>
+
+<footer class="tail" id="foot-timeline" hidden>
+  <span class="grow" data-i18n="tl.footer">Swap events from the router's events files</span>
 </footer>
 
 </body>

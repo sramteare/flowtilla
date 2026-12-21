@@ -1,4 +1,4 @@
-//! `TM5b`: the shell page (`GET /` and `GET /api-monitor`) and the files it
+//! `TM5b`: the shell page (`GET /`, `GET /api-monitor` and `GET /timeline`) and the files it
 //! loads (`GET /web/<file>`, `GET /fonts/<file>`), not mounted yet.
 //!
 //! Python v0.10.0: `serve/handler.py::make_handler`, `Handler.do_GET` - the
@@ -53,7 +53,7 @@ struct Served {
 /// content type. The page itself is reached through `/` and `/api-monitor`
 /// (one shell serves both views); the table keeps every served file in one
 /// place.
-static TABLE: [(&str, Served); 27] = [
+static TABLE: [(&str, Served); 28] = [
     (
         "index.html",
         Served {
@@ -202,6 +202,13 @@ static TABLE: [(&str, Served); 27] = [
         },
     ),
     (
+        "timeline.js",
+        Served {
+            bytes: include_bytes!("../../web/timeline.js"),
+            content_type: "text/javascript; charset=utf-8",
+        },
+    ),
+    (
         "share.js",
         Served {
             bytes: include_bytes!("../../web/share.js"),
@@ -341,6 +348,18 @@ async fn page(State(csp): State<String>, uri: OriginalUri) -> Response {
     html_response(served, &csp)
 }
 
+/// `GET /timeline` serves the same shell page as `/` and `/api-monitor`.
+/// Every trailing `/` is stripped as `Handler.request_path` does.
+async fn timeline_page(State(csp): State<String>, uri: OriginalUri) -> Response {
+    if uri.path().trim_end_matches('/') != "/timeline" {
+        return not_found();
+    }
+    let Some(served) = lookup("index.html") else {
+        return not_found();
+    };
+    html_response(served, &csp)
+}
+
 /// `GET /web/<file>` in `serve/handler.py::make_handler` (`Handler.do_GET`):
 /// the name carries no `/` or `\`, its extension is one of the five types
 /// and the table holds the file, else the 404; else 200 with the type,
@@ -401,6 +420,8 @@ pub fn router_with(trusted_origins: &[String]) -> Router {
         .route("/api-monitor", get(page))
         .route("/api-monitor/", get(page))
         .route("/api-monitor/{*rest}", get(page))
+        .route("/timeline", get(timeline_page))
+        .route("/timeline/", get(timeline_page))
         .route("/web/{*rest}", get(web_file))
         .route("/fonts/{*rest}", get(font_file))
         .with_state(crate::security::frame_ancestors(trusted_origins))

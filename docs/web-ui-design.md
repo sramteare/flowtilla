@@ -192,11 +192,11 @@ card 1 |==qwen4==|-|=====nemochonk=====|-|=glimmer=..                           
 
 | element | source |
 | --- | --- |
-| past events | **new route** `GET /api/events?since=&until=&model=&kind=&limit=`: reads the `swaps.YYYY-MM-DD.jsonl` files under `FLOWTILLA_EVENTS_DIR` (SWAPLOG r2; set on the live router, decided Q8), newest first, behind the auth key; the files hold swap events only, never request content; `404` with a clear message when the directory is unset |
+| past events | `GET /api/events?limit=N` (shipped with the Overview, #365): the newest swap-file lines, oldest first, 13 whitelisted keys, keyed, `enabled: false` when `FLOWTILLA_EVENTS_DIR` is unset; the page pairs start and end lines itself (llm-stats' `_swap_file_ops`). The Timeline asks for 500 and filters by model and kind in the page |
 | the event in progress | state stream `swap` |
 | card lanes | the same events, joined start to end per card |
 | kinds today | the swap log writes `load`, `unload`, `park`, `evict`, `sleep`, `wake` (`swap_kind_word` in the router's `core_task.rs`) |
-| kinds missing | shrink, grow, card-share fallbacks ("cannot join") and the DeepSeek boost are not swap log lines yet. P7.4 adds them to the `flowtilla::swap` target first (work item W3), then draws them |
+| kinds missing | shrink, grow, the card-share "cannot join" fallback and grow-evict are core `Effect::Log` text today, not swap lines. W3 adds a structured `Effect::SwapNote`, printed as `event: "note"` lines on `flowtilla::swap` (`kind` such as `shrink`, `grow`, `cannot_join`, `grow_evict`; `model`, `cards`, `for_model`, `message`), after the P6.10 and ds-grow-idle PRs merge. The Timeline already draws any `note` line as one row |
 | re-places | until the W3 lines exist, a re-place is derived from load and unload pairs exactly as the Overview's swap line does (llm-stats' `swap_replace_of`, 2.1), and drawn as one row: `[D] 0,1->1 for [G]` |
 
 ### 2.4 Engines `/engines` (P7.5)

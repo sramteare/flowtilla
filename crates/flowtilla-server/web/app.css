@@ -1083,3 +1083,30 @@ html[dir="rtl"] #chat .st { unicode-bidi: plaintext; text-align: right; }
   .ovt th:nth-child(4), .ovt td:nth-child(4), .ovt th:nth-child(8), .ovt td:nth-child(8), .ovt th:nth-child(9), .ovt td:nth-child(9) { display: none; }
   .ov-lines .swap { flex-basis: 100%; margin-left: 0; }
 }
+
+/* ---------- the Timeline view (timeline.js): filters, a lane per card over the last hour, the swap events newest first ---------- */
+#view-timeline { overflow-y: auto; }
+.tl { display: flex; flex-direction: column; gap: 16px; padding: 20px 0 24px; }
+.tl-filters { display: flex; flex-wrap: wrap; gap: 10px; }
+.tl-filters select { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg); font: 400 var(--fs-ui)/1 var(--font-sans); }
+.tl-lanes { display: flex; flex-direction: column; gap: 6px; }
+.tl-lanes .lane { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: 10px; font: 400 var(--fs-meta)/1 var(--font-mono); color: var(--fg-3); }
+.tl-lanes .track { position: relative; height: 14px; border-radius: 3px; background: var(--ink-800); overflow: hidden; }
+.tl-lanes .track i { position: absolute; top: 0; bottom: 0; height: auto; padding: 0; min-width: 2px; border-radius: 2px; background: var(--tag-0); }
+.tl-lanes .track i.tg1 { background: var(--tag-1); } .tl-lanes .track i.tg2 { background: var(--tag-2); } .tl-lanes .track i.tg3 { background: var(--tag-3); }
+.tl-lanes .axis .track { height: auto; background: none; }
+.tl-lanes .axis .w { font: 400 var(--fs-meta)/1 var(--font-mono); color: var(--fg-3); }
+.tl-note { margin: 0; font: 400 var(--fs-body)/1.5 var(--font-sans); color: var(--fg-3); }
+.tl-note:empty { display: none; }
+.tl-list { display: flex; flex-direction: column; font: 400 var(--fs-body)/1.5 var(--font-mono); font-variant-numeric: tabular-nums; }
+.tlr { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 0; border-bottom: 1px solid var(--line-soft); color: var(--fg-2); }
+.tlr .t { color: var(--fg-3); min-width: 64px; }
+.tlr .kd { color: var(--fg); }
+.tlr .du { color: var(--fg-3); }
+.tlr .rs, .tlr.fail .kd { color: var(--err); }
+.tlr.note .kd { color: var(--accent); }
+.tlr .msg { flex-basis: 100%; padding-left: 76px; font: 400 var(--fs-meta)/1.4 var(--font-mono); color: var(--fg-3); }
+@media (max-width: 760px) {
+  .tl-lanes .lane { grid-template-columns: 44px minmax(0, 1fr); }
+  .tlr .msg { padding-left: 0; }
+}
