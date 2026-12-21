@@ -1,7 +1,9 @@
 # Web UI design note (P7.1)
 
 Status: the user answered the open questions on 2026-12-21 (section 7, Decided); the answers are folded into the
-sketches below. The work items the live check found are in section 8.
+sketches below. The work items the live check found are in section 8. Amended the same day, at the user's request, so the
+Overview follows the terminal dashboard in daily use (llm-stats' router view) under router-wide grand totals; section
+9 compares the three.
 It serves every Phase 7 row of `docs/plan.md`: each section names the row it feeds.
 
 The starting point is the front end P4.8 ported from Basalt v0.10.0 and rebranded (#347), with the request monitor ring
@@ -51,30 +53,102 @@ page routes in `routes/web.rs`).
 
 ### 2.1 Overview `/`
 
+The Overview is the terminal dashboard the operator already uses every day, `llm-serve --stats` (llm-stats' router
+view, "layout E"), with the router-wide totals on top. The order: grand totals, the per-model table, a GPU line and a
+swap line, slots grouped per model, then the kept panel.
+
 ```
-+----------------------------------------------------------------------------+
-| Flowtilla  | Overview Cards Timeline Engines Requests |  Chat  (theme) ...  |  shell
-+----------------------------------------------------------------------------+
-| (o) Ready   swap nemochonk -> muse-glimmer-1.5  unloading 2.2 s  1 waiting  |  status strip
-| card 0  deepseek-v4.1-flash  4.5 GiB free | card 1  nemochonk  35.8 GiB free |  card strip
-+-------------------------------+-------------------------------+------------+
-| DECODE   376.9 tok/s          | PREFILL  859 tok/s            | EXPERTS    |  hero (kept)
-| 4 slots, 2 busy  [chart]      | 101,172 tok, 99% cached       | (MoE only) |
-+-------------------------------+-------------------------------+------------+
-| Requests 12 | Stats | Slots 2 of 4 | Hardware 2 GPUs | Logs 10 warn       |  panel (kept)
-| 11:54:28 r_0439 nemochonk s4 chat 2.8 s 82.8k 87% ...                      |
-+----------------------------------------------------------------------------+
-| 11:54:22 engine basalt batch: slot 3 takes 71734 tokens | 10 req 635k ...  |  footer (kept)
++------------------------------------------------------------------------------------+
+| Flowtilla  | Overview Cards Timeline Engines Requests |   Chat  (theme)  ...         |  shell
++------------------------------------------------------------------------------------+
+| busy 3/10   queue 6   ready 4/4                                                      |  header facts
++---------------------------+---------------------------+----------------------------+
+| DECODE  287.4 tok/s       | PREFILL  7.6k tok/s       | EXPERTS [D] (busiest MoE)  |  grand totals
+| all models, all cards     | 1 prompt reading          | 6,600 of 15,360 in VRAM    |
+| [chart, 60 s]             | [chart, 60 s]             | [map]                      |
++---------------------------+---------------------------+----------------------------+
+|     MODEL                STATE      MODE GPU   BUSY  PREFILL    GEN  CACHE  REQS      |  model table
+| [D] deepseek-v4.1-flash  * idle     single 0    0/4   1.2k/s   82/s   90%    10      |
+| [N] nemochonk            * decode   single 1    3/6   7.6k/s  205/s   95%   539      |
+| [M] muse-glimmer-1.5     o unloaded -             -        -      -     -    23      |
+| [Q] qwen4-35b-a3b        o unloaded -             -        -      -     -     0      |
+|     total                           3/10          7.6k/s  287/s                      |
+| GPU0  0%  90/95G [D]    GPU1 100%  61/95G [N]    swap 12:10 [N] load ->1 10.6s        |  GPU line, swap line
++------------------------------------------------------------------------------------+
+| [N] s1  * gen  28k/524k [#-------]  28k in    -  ttft 1.71s  332 out  69.3 tok/s     |  slots per model
+| [N] s2  * gen  25k/524k [#-------]  25k in    -  ttft 4.49s   87 out  49.6 tok/s     |
+| [N] s0 s4 s5 idle   [D] s0-s3 idle                                                   |
++------------------------------------------------------------------------------------+
+| Requests 12 | Stats | Hardware 2 GPUs | Logs 10 warn                                 |  panel (kept)
++------------------------------------------------------------------------------------+
+| 11:54:22 engine basalt batch: slot 3 takes 71734 tokens | 10 req 635k ...           |  footer (kept)
 ```
 
-| element | source |
+**Model tags.** Every configured model gets one letter, assigned as llm-stats' `router_tags` does: in `/v1/models`
+order, the first letter of the name, else its next unused letter, else a digit. Each tag gets one of llm-stats' four
+Okabe-Ito colours (`TAG_COLORS`), in that order. The tag stands for the model on every page: the table, the GPU line, the
+swap line, slot lines, Cards, Timeline and Requests. Chips are filled with the tag colour, and the letter's colour is
+picked for 4.5:1 in both themes. The letter carries the meaning; the colour only helps.
+
+**Grand totals.** These are the at-a-glance figures, summed over every loaded model on every card. They are not one
+engine's figures, which is what Basalt's single-engine hero shows today. The table's live figures add up to them.
+
+| figure | definition | source |
+| --- | --- | --- |
+| DECODE tok/s | sum of each loaded model's live decode rate | state stream `live.models[].tok_s` |
+| PREFILL tok/s | sum of each model's live prefill rate, over the models reading a prompt | state stream `live.models[].prefill_tok_s_mean` |
+| busy x/y | busy slots over all slots, every model | state stream `slots[]` (`is_processing`, `resident`) |
+| queue N | every model's queued requests plus the router's own waiting turns | state stream `models[].queued` + `live.queue` (llm-stats adds the same two) |
+| ready n/n | models that passed start-up checks over configured models, plus "(k failed)" | state stream `startup` (`checked`, `total`, `failed`) |
+| 60 s charts | the per-second sums of the same figures | kept client-side, as the hero keeps `history` today |
+
+On :8000 today the state stream's top-level `live.tok_s` is the shown model's alone (147.5 while `live.models[]` listed
+two models), so the page sums `live.models[]` itself. The router needs no new field for the page. A summed
+`live.total` block (W5) is still proposed, so llm-stats, the page and `/metrics` share one definition and cannot
+disagree.
+
+**Experts map.** It cannot be summed: it shows the experts of one MoE model. It shows the busiest MoE model (the most
+busy slots; on a tie, the one with the newest request). A click on a model's tag in the table pins another one, and
+the column header names the model shown (`EXPERTS [D]`). With no MoE model loaded, the column is hidden and the other
+two widen. Source: `/metrics?model=<id>` `experts_map`, fetched for the chosen model when it is not the stream's shown
+model. A per-model `experts_map` in the state stream would save that fetch (W6).
+
+**Model table.** One row per configured model, unloaded ones included, in llm-stats' order: loaded models first, by the
+card they sit on, then the rest in `/v1/models` order.
+
+| column | source |
 | --- | --- |
-| status word, swap line | `/api/state/stream`: `startup`, `swap` (`from`, `to`, `phase`, `elapsed_s`, `waiting`), `models[].status` |
-| card strip | `/v1/cards` (`card`, `residents`, `free_mib`, `over_budget`, `last_error`), refetched when a state event's `loaded_models` or `swap` changes |
-| hero, panel tabs, footer | `/api/state/stream` (`slots`, `live`, `best`, `experts_map`, `requests`, `totals`, `hardware`, `history`) and `/api/logs/stream`, as today |
+| tag, name | `/v1/models` order (state stream `models[]`) |
+| state (`decode`, `prefill`, `idle`, `loading`, `unloading`, `unloaded`, `asleep`, `failed`) | state stream `models[].status`, `slots[].state`, `swap` |
+| mode GPU (`single 0`, `split 0,1`, `peer 0,1`) | first `slots[]` row with `resident` = the model: `gpu_mode` and `cards` |
+| busy x/y | `slots[]` rows of that resident |
+| PREFILL, GEN | live rate while the model is busy (`live.models[]`), else llm-stats' average since router start, dimmed: from `/metrics?model=<id>` `totals`, PREFILL = (`prompt` - `reused`) / `prompt_ms`, GEN = `written` / `decode_ms` |
+| CACHE % | `/metrics?model=<id>` `totals`: `reused` / `prompt` |
+| REQS | `/metrics?model=<id>` `totals.requests` |
+| total row | the busy sum and the live PREFILL and GEN sums: the grand totals |
 
-Changes from today: the status strip and card strip are new; the Experts column is hidden when `experts_map` is empty (a
-dense model) and the other two widen.
+The page reads each model's block once a second, when `loaded_models` or `swap` changes, and on page load.
+llm-stats reads it once per frame.
+
+**GPU line.** One segment per card: util %, VRAM used/total, the resident tags. Sources: `/v1/cards` (residents) and the
+state stream `hardware` (util, memory). This is the card strip of the earlier draft in llm-stats' shape. A click on a
+segment opens that card on Cards (2.2), which has the full detail and the controls.
+
+**Swap line.** While a swap runs, it shows `now [M]->[N] loading 12.1 s, 9 waiting`, from the state stream `swap`
+(`from`, `to`, `phase`, `elapsed_s`, `waiting`). Otherwise it shows the newest op in the swap event files: `12:10 [N]
+load ->1 10.6s`, or `FAILED`. A load that re-places an earlier unload of the same model shows as
+`[D] 0,1->1 for [G]`, found as llm-stats' `swap_replace_of` finds it. The rule: within the 6 newest ops, an ok unload
+of the same model on other cards, ended at most 120 s before this ok load, with no load of the model and no unload on
+these cards in between. Source: the events route of 2.3 (`GET /api/events?limit=8`). With no events directory the line
+shows only a running swap.
+
+**Slots per model.** These replace the panel's Slots tab. Slots are grouped per loaded model, tag first, one line per
+in-use slot: context used/max as a bar, prompt tokens in, cache %, ttft, tokens out, tok/s. Each model's idle slots
+fold into one line (`[D] s0-s3 idle`). Source: state stream `slots[]` (`resident`, `state`, `ctx_used`, `n_ctx`,
+`prompt_tokens`, `reused`, `ttft_s`, `generated`, `tok_s`). At phone width each slot line wraps to two rows.
+
+**Kept.** The panel (Requests, Stats, Hardware, Logs) and the footer are kept from the v0.10.0 Console. Sources: the
+state stream `requests`, `totals`, `hardware`, `history`, and `/api/logs/stream`.
 
 ### 2.2 Cards `/cards` (P7.3, the controls of P7.6)
 
@@ -90,7 +164,8 @@ Not loaded:  muse-glimmer-1.5 [Load]   qwen4-35b-a3b [Load]           VRAM reser
 ```
 
 A split model is drawn once, spanning the cards it uses, with `split` as its placement; a shared card lists every
-resident; `peer` shows as a link between two cards.
+resident; `peer` shows as a link between two cards. Residents carry their model tags (2.1). Cards is the full view of
+the Overview's GPU line: the same cards and residents, with VRAM detail, budgets and the controls.
 
 | element | source |
 | --- | --- |
@@ -121,6 +196,7 @@ card 1 |==qwen4==|-|=====nemochonk=====|-|=glimmer=..                           
 | card lanes | the same events, joined start to end per card |
 | kinds today | the swap log writes `load`, `unload`, `park`, `evict`, `sleep`, `wake` (`swap_kind_word` in the router's `core_task.rs`) |
 | kinds missing | shrink, grow, card-share fallbacks ("cannot join") and the DeepSeek boost are not swap log lines yet. P7.4 adds them to the `flowtilla::swap` target first (work item W3), then draws them |
+| re-places | until the W3 lines exist, a re-place is derived from load and unload pairs exactly as the Overview's swap line does (llm-stats' `swap_replace_of`, 2.1), and drawn as one row: `[D] 0,1->1 for [G]` |
 
 ### 2.4 Engines `/engines` (P7.5)
 
@@ -157,8 +233,9 @@ state stream belongs to the shell and is handed to the view on screen. P7.3-P7.5
 bookmarked and opened in a tab.
 
 **Top bar.** The wordmark (no icon; the favicon is a plain "F", decided Q3), the nav (Overview, Cards, Timeline,
-Engines, Requests), Chat, then the theme switch and the server menu (language, Share, Bench, sleep/wake). The "N models loaded" button moves into the status strip; its
-unload items move to Cards, where they get confirmations (section 5).
+Engines, Requests), Chat, then the theme switch and the server menu (language, Share, Bench, sleep/wake). The "N
+models loaded" button gives way to the Overview's header facts and model table; its unload items move to Cards, where
+they get confirmations (section 5).
 
 **Keys.** `g o`, `g c`, `g t`, `g e`, `g r` go to a page; `?` lists keys; `L` opens Logs (kept); every control is
 reachable by Tab with a visible focus ring.
@@ -178,7 +255,7 @@ the first screen of Overview with no scrolling.
 | --- | --- |
 | shell (`shell.js`), view registry, one state stream | kept; gains three views |
 | top bar (`topbar.js`) | kept and reworked: new nav, theme switch; models menu moves to the status strip and Cards |
-| Console hero, panel tabs, footer (`app.js`, `console-*.js`, `logs.js`) | kept; status and card strips added; Experts hidden for dense models |
+| Console hero, panel tabs, footer (`app.js`, `console-*.js`, `logs.js`) | the hero becomes the grand totals (summed over all models); the llm-stats model table, GPU line, swap line and per-model slot lines are added under it; the Slots tab gives way to the slot lines; Experts shows the busiest MoE model and hides when none is loaded |
 | Requests (`monitor.js`) | kept as is, restyled |
 | chat drawer (`chat.js`) | kept, restyled; the `api/docs/search` and `api/salty/config` calls go (no such routes; the 404 is a console error P7.8 would fail on; W1); the persona stays "Assistant" (decided Q4) |
 | Share, Bench (`share.js`, `bench.js`) | kept, restyled to the new identity |
@@ -220,6 +297,7 @@ A local script under `tools/ui-check/`, no CI, run before each P7 PR and on requ
 | check | how |
 | --- | --- |
 | every page loads | a real headless Chromium opens each path at desktop width; the page's main element and its key ids are present |
+| totals add up | with two busy models on the fake, the Overview's DECODE, PREFILL and busy figures equal the sums of the table's rows, and the model table matches `llm-stats --once` on the same fake state |
 | live updates over SSE | against a fake router state (two cards, a split model, a shared card, a swap in progress): change the fake's state and wait for the page to show it, with a time limit |
 | no console errors | any `console.error` or failed request fails the page (the current `api/docs/search` 404 would fail) |
 | keyboard | Tab reaches every control in order, focus is visible, the `g` keys switch pages, Escape closes dialogs |
@@ -253,3 +331,22 @@ same PR.
 | W2 | `/v1/cards` budget and hold fields per resident (`budget_mib`, `used_mib`, `hold`; exact shape in the P7.3 brief) | P7.3 | the route's tests and the Cards page show them |
 | W3 | swap log lines for shrink, grow, card-share fallback ("cannot join") and the DeepSeek boost, on the `flowtilla::swap` target | P7.4 | the lines land in the events file and the Timeline draws them |
 | W4 | the Requests view is empty on :8000: expected until #354 is live in checkpoint 14; re-check after that checkpoint | P7.7 | requests made after checkpoint 14 show in `/api-monitor` |
+| W5 | optional: a summed `live.total` block (decode and prefill tok/s, busy, slots, queued) in the state stream and `/metrics`, so the page and llm-stats share one definition of the grand totals | P7.7 | the block equals the sum of `live.models[]` in a route test |
+| W6 | optional: `experts_map` per MoE model in the state stream, so the Overview needs no extra `/metrics?model=` fetch for a pinned model | P7.7 | the stream carries one map per loaded MoE model |
+
+## 9. llm-stats, the planned UI and the v0.10.0 page
+
+| area | llm-stats router view | planned Overview | Basalt v0.10.0 Console | wins |
+| --- | --- | --- | --- | --- |
+| headline figures | busy x/y and queue in the header; no summed rates | grand totals summed over all models (decode, prefill, busy, queue), with 60 s charts | one engine's decode and prefill, with charts | planned UI: the totals llm-stats lacks, in the v0.10.0 hero's shape |
+| per-model view | one row per configured model, tags, state, mode, rates, cache, reqs | the same table and tags, plus a total row | none (one model at a time) | llm-stats, kept as is |
+| cards | one GPU line: util, VRAM, residents | the same line; Cards has the detail | Hardware tab, per card, no residents | llm-stats on the Overview; Cards for depth |
+| swaps | running swap, else the newest op, with re-place detection | the same, plus the Timeline | the top bar's status word only | llm-stats' derivation, kept |
+| slots | grouped per model, idle folded | the same | Slots tab of one engine | llm-stats |
+| experts | none | busiest MoE model's map, pinnable | the shown model's map | v0.10.0's map, chosen per model |
+| history and logs | none (one frame) | kept panel: Requests, Stats, Hardware charts, Logs | the same panel | v0.10.0 |
+| controls | none | Cards, behind the key (section 5) | load/unload in the models menu, no confirmation | planned UI |
+| reach | a terminal on the desk | any browser, phone width included | any browser | planned UI |
+
+The rule: llm-stats decides what the Overview shows and in which order; v0.10.0 keeps its charts, map, panel and
+footer; the page adds the totals, the Timeline and the controls.
