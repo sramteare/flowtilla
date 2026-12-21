@@ -22,6 +22,7 @@ use crate::bounds::{BEST_STEP, NVML_PROCESSES_PER_CARD, VRAM_STEP_MIB};
 use crate::core::state::{Core, FreeReading, Model, OutsideReading};
 use crate::core::transitions::{hold_is_terminal, replica_pid};
 use crate::core::types::{Card, Cards, Effect, Hold, ModelId, PlacementId, ReplicaState};
+use crate::swap_policy::{self, Candidate, ResidentFacts, SwapPolicy};
 
 /// Why the router chose a placement (rule R1.5): what the line it says names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -355,27 +356,47 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
         }
     }
     // R1.5 step 2: the least loaded of every placement of every group.
-    let mut best: Option<(u64, usize, f64)> = None;
+    let facts: Vec<ResidentFacts> = core
+        .residents
+        .iter()
+        .copied()
+        .map(|resident| ResidentFacts {
+            model: resident,
+            running: core.running_by.get(&resident).copied().unwrap_or(0),
+            queued: queued_turns(core, resident),
+            conflicts_head: false,
+            hold: false,
+        })
+        .collect();
+    let mut candidates: Vec<Candidate> = Vec::new();
     for (index, group) in groups.iter().enumerate() {
         for placement in &group.placements {
             if held(core, Some(*placement)) {
                 continue;
             }
-            let candidate = (load_of(core, *placement), index, -step_of(core, *placement));
-            if best.is_none_or(|now| rank_order(&candidate, &now) == Ordering::Less) {
-                best = Some((candidate.0, candidate.1, candidate.2));
-            }
+            let cards = placement_cards(core, *placement);
+            let victims: Vec<ModelId> = core
+                .residents
+                .iter()
+                .copied()
+                .filter(|resident| clash(&cards, &cards_of(core, *resident, &[])))
+                .collect();
+            candidates.push(Candidate {
+                placement: *placement,
+                group: index,
+                step: step_of(core, *placement),
+                victims,
+            });
         }
     }
-    if let Some((load, at, step)) = best {
-        let top = (as_key(load), step);
+    if let Some(pick) = swap_policy::busy_pick(SwapPolicy::default(), &candidates, &facts) {
+        let at = pick.group;
         let keys: Vec<(f64, f64)> = groups[at]
             .placements
             .iter()
             .map(|placement| {
-                let key = (as_key(load_of(core, *placement)), -step_of(core, *placement));
-                if !held(core, Some(*placement)) && key == top {
-                    key
+                if pick.tied.contains(placement) {
+                    (as_key(load_of(core, *placement)), -step_of(core, *placement))
                 } else {
                     (f64::INFINITY, 0.0)
                 }
@@ -1144,12 +1165,6 @@ fn turned(core: &Core, model: ModelId, group: &Group, keys: &[(f64, f64)]) -> Op
 /// R1.5 step 2, R1.6).
 fn key_order(a: &(f64, f64), b: &(f64, f64)) -> Ordering {
     a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
-}
-
-/// How two ranked candidates order: load, then the group's order, then the free
-/// VRAM (rule R1.5 step 2).
-fn rank_order(a: &(u64, usize, f64), b: &(u64, usize, f64)) -> Ordering {
-    a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2))
 }
 
 /// True where one of the model's replicas is loading (rule R1.7 step 1's

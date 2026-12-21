@@ -180,6 +180,11 @@ lints = ["clippy::float_cmp"]
 reason = "the Python compares the ranking keys for equality, so the ties are exactly the candidates ranked with the winner (rule R1.6)"
 
 [[allow]]
+path = "crates/flowtilla-router/src/swap_policy.rs"
+lints = ["clippy::cast_precision_loss", "clippy::float_cmp"]
+reason = "the ranking keys (turn counts) are far below 2^53, so the cast loses nothing, and the Python compares the ranking keys for equality, so the ties are exactly the candidates ranked with the winner (rule R1.5 step 2)"
+
+[[allow]]
 path = "crates/flowtilla-router/src/core/dispatch.rs"
 lints = ["clippy::too_many_lines"]
 reason = "the one match of `handle` is the file's point (design.md §4.1): an event adds an arm, and the arms stay one-liners delegating to the owner"
