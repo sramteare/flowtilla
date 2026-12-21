@@ -402,11 +402,8 @@ mod tests {
                 "POST mount {path} is in neither CONTROL_ROUTES nor DATA_POST_ROUTES"
             );
         }
-        // /v1/cache/clear is not mounted yet; every other control path must be.
+        // Every control path must be mounted.
         for (candidate, _) in CONTROL_ROUTES {
-            if *candidate == "/v1/cache/clear" {
-                continue;
-            }
             assert!(
                 scan.paths.iter().any(|path| folded_path(path) == *candidate),
                 "CONTROL_ROUTES entry {candidate} is not mounted"
