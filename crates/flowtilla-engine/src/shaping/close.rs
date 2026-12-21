@@ -102,6 +102,13 @@ pub struct DialectTexts {
     /// `thinks_in_blocks` (L35): the thinking is a block of the reply, so a
     /// forced close ends the block and the forced call follows it.
     pub thinks_in_blocks: bool,
+    /// Rust-only (`rust_differs`), not a Python dialect attribute: a forced
+    /// opening written while the parser is in content first closes that message
+    /// with `reasoning_close`, as the `thinks_in_blocks` branch of
+    /// `serve/service_think.py::ServiceThink._continuation` does. It is set for
+    /// Muse Glimmer, whose reply is a series of messages, so the opening cannot
+    /// go inside a reply message.
+    pub call_closes_message: bool,
 }
 
 impl DialectTexts {
@@ -114,6 +121,7 @@ impl DialectTexts {
             answer_lead: spec.answer_lead.to_string(),
             call_newlines: spec.call_newlines,
             thinks_in_blocks: spec.thinks_in_blocks,
+            call_closes_message: false,
         }
     }
 }
@@ -296,7 +304,9 @@ fn quoted(tok: &dyn ShapeEncode, marker: &str, room: i64) -> CloseOutcome {
 
 /// S2210-2222: the call opens after the blank line the template puts before
 /// it (or after closing an open block on a block-structured dialect); no room
-/// for the call leaves the finish at "length".
+/// for the call leaves the finish at "length". `call_closes_message` joins
+/// `thinks_in_blocks` only in this branch; the ended-thinking and wrap branches
+/// keep reading `thinks_in_blocks` alone.
 fn call_open(
     dialect: &DialectTexts,
     forced: &str,
@@ -305,7 +315,7 @@ fn call_open(
     tail: &str,
     parser_in_content: bool,
 ) -> CloseOutcome {
-    let (close_n, extra) = if dialect.thinks_in_blocks && parser_in_content {
+    let (close_n, extra) = if (dialect.thinks_in_blocks || dialect.call_closes_message) && parser_in_content {
         let close_ids = tok.encode(&dialect.reasoning_close, true);
         let close_n = close_ids.len();
         let mut extra = close_ids;

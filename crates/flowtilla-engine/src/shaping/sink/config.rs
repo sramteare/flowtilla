@@ -227,6 +227,7 @@ mod tests {
                     answer_lead: String::new(),
                     call_newlines: 2,
                     thinks_in_blocks: false,
+                    call_closes_message: false,
                 },
                 stop_ids: Vec::new(),
                 reasoning_ban: String::new(),

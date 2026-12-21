@@ -159,6 +159,13 @@ where
     );
 }
 
+fn assert_call_closes_message<P: ShapeParser + Send + 'static>(label: &str, kit: &ShapeModel<Bpe, P>, want: bool) {
+    assert_eq!(
+        kit.dialect.texts.call_closes_message, want,
+        "{label}: call_closes_message"
+    );
+}
+
 #[test]
 fn kit_forced_opening_matches_the_family() {
     let sections = base_sections();
@@ -190,6 +197,39 @@ fn kit_forced_opening_matches_the_family() {
     let kit = flowtilla_families::qwen4::engines::basalt::shape_model(&sections, settings())
         .unwrap_or_else(|err| panic!("qwen4 shape_model over lc5b_tok refused: {err}"));
     assert_kit_matches_family::<flowtilla_families::qwen4::engines::basalt::Qwen4>("qwen4", &kit);
+}
+
+#[test]
+fn only_glimmer_closes_a_message_before_a_forced_call() {
+    let sections = base_sections();
+
+    let kit = flowtilla_families::deepseek41::engines::basalt::shape_model(&sections, settings())
+        .unwrap_or_else(|err| panic!("deepseek41 shape_model over lc5b_tok refused: {err}"));
+    assert_call_closes_message("deepseek41", &kit, false);
+
+    let kit = flowtilla_families::ernie55::engines::basalt::shape_model(&sections, settings())
+        .unwrap_or_else(|err| panic!("ernie55 shape_model over lc5b_tok refused: {err}"));
+    assert_call_closes_message("ernie55", &kit, false);
+
+    let kit = flowtilla_families::gemma4::engines::basalt::shape_model(&sections, settings())
+        .unwrap_or_else(|err| panic!("gemma4 shape_model over lc5b_tok refused: {err}"));
+    assert_call_closes_message("gemma4", &kit, false);
+
+    let kit = flowtilla_families::mistral5::engines::basalt::shape_model(&sections, settings())
+        .unwrap_or_else(|err| panic!("mistral5 shape_model over lc5b_tok refused: {err}"));
+    assert_call_closes_message("mistral5", &kit, false);
+
+    let kit = flowtilla_families::museglimmer::engines::basalt::shape_model(&sections, settings())
+        .unwrap_or_else(|err| panic!("museglimmer shape_model over lc5b_tok refused: {err}"));
+    assert_call_closes_message("museglimmer", &kit, true);
+
+    let kit = flowtilla_families::qwen::engines::basalt::shape_model(&sections, settings())
+        .unwrap_or_else(|err| panic!("qwen shape_model over lc5b_tok refused: {err}"));
+    assert_call_closes_message("qwen", &kit, false);
+
+    let kit = flowtilla_families::qwen4::engines::basalt::shape_model(&sections, settings())
+        .unwrap_or_else(|err| panic!("qwen4 shape_model over lc5b_tok refused: {err}"));
+    assert_call_closes_message("qwen4", &kit, false);
 }
 
 #[test]

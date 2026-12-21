@@ -796,6 +796,27 @@ rust = [
   "crates/flowtilla-models/src/parse.rs",
 ]
 
+[goldens.museglimmer_forced_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/museglimmer/forced_after_thinking.json",
+]
+args = []
+family = "render"
+python = [
+  "serve/service.py::Service.run",
+  "serve/service_think.py::ServiceThink._continuation",
+  "serve/models/museglimmer.py::GlimmerParser",
+  "serve/models/museglimmer.py::MuseGlimmer.forced_opening",
+  "serve/tool_calls.py::forced_call",
+]
+rust = [
+  "crates/flowtilla-engine/src/shaping/close.rs",
+  "crates/flowtilla-engine/src/shaping/shaper_token.rs",
+  "crates/flowtilla-families/src/museglimmer/engines/basalt.rs",
+  "crates/flowtilla-families/src/museglimmer/dialect.rs",
+]
+
 [goldens.mv1a_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-api/tests/data/mv1a/images_corpus.jsonl"]

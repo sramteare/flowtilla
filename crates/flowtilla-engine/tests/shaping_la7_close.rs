@@ -15,7 +15,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use flowtilla_engine::shaping::{plan_close, CloseOutcome, DialectTexts, PassEnd};
+use flowtilla_engine::shaping::{plan_close, CloseOutcome, DialectTexts, PassEnd, ShapeEncode};
 use flowtilla_models::byte_tok::ByteTokenizer;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -135,6 +135,7 @@ fn header_dialects(header: &Map<String, Value>) -> HashMap<String, DialectTexts>
                 1,
                 &format!("{name} block thinking"),
             ),
+            call_closes_message: false,
         };
         assert!(
             out.insert(name.clone(), texts).is_none(),
@@ -319,4 +320,48 @@ fn close_constructors_match_header() {
         };
         assert_eq!(built, *recorded, "the Rust {name} texts are the header's");
     }
+}
+
+#[test]
+fn call_closes_message_closes_a_reply_message_before_the_opening() {
+    let tok = ByteTokenizer::new();
+    let dialect = DialectTexts {
+        reasoning_close: "<|eom|><|start|>assistant".to_string(),
+        reasoning_wrap_up: String::new(),
+        answer_lead: String::new(),
+        call_newlines: 0,
+        thinks_in_blocks: false,
+        call_closes_message: true,
+    };
+    let force = " to=get_weather<|message|>";
+    let encode = |text: &str| <ByteTokenizer as ShapeEncode>::encode(&tok, text, true);
+    let close_ids = encode(&dialect.reasoning_close);
+    let force_ids = encode(force);
+    let write = |dialect: &DialectTexts, parser_in_content: bool| match plan_close(
+        &PassEnd::CallOpen {
+            tail: String::new(),
+            parser_in_content,
+        },
+        dialect,
+        Some(force),
+        &tok,
+        128,
+        0,
+        false,
+    ) {
+        CloseOutcome::Write { extra, close_n, .. } => (extra, close_n),
+        other @ (CloseOutcome::Stop | CloseOutcome::Length) => panic!("the call open must write: {other:?}"),
+    };
+
+    let (extra, close_n) = write(&dialect, true);
+    let want_close_n = close_ids.len();
+    let mut want = close_ids;
+    want.extend(force_ids.clone());
+    assert_eq!(extra, want);
+    assert_eq!(close_n, want_close_n);
+
+    assert_eq!(write(&dialect, false), (force_ids.clone(), 0));
+    let mut without_flag = dialect.clone();
+    without_flag.call_closes_message = false;
+    assert_eq!(write(&without_flag, true), (force_ids, 0));
 }
