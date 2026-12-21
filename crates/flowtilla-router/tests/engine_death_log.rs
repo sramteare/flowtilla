@@ -592,18 +592,6 @@ struct HangThenOk {
     shared: Arc<HangShared>,
 }
 
-impl HangThenOk {
-    fn kill_now(&self) {
-        self.shared.exit_flag.store(true, Ordering::SeqCst);
-        self.shared.exit_notify.notify_waiters();
-    }
-
-    fn release_start(&self) {
-        self.shared.release_flag.store(true, Ordering::SeqCst);
-        self.shared.release_notify.notify_waiters();
-    }
-}
-
 impl Backend for HangThenOk {
     fn start(
         &self,
@@ -844,17 +832,130 @@ async fn a_deadline_sweep_kill_logs_no_death_line() {
 }
 
 /// (i) An engine that dies while `Loading` (never ready) logs no immediate
-/// line, and the next load logs no restart line: the death was the load's
-/// own failure.
+/// line and no restart line: the death was the load's own failure, and the
+/// only line it says is the failed load's `[server] error: ... did not
+/// load: ...` line, carrying the death note once.
 #[tokio::test(start_paused = true)]
-async fn a_death_while_loading_logs_no_death_line() {
+async fn a_death_while_loading_logs_only_the_did_not_load_line() {
     let (_guard, mut rx) = capture();
     let mut core = Core::new(Config::default());
     let (model, replica) = cold_model(&mut core);
-    let engine = hang_engine();
+    let engine = Arc::new(
+        FakeBackend::builder("A")
+            .death_note(NOTE)
+            .fail_start_after_spawn("the weights are corrupt")
+            .build(),
+    );
+    let handle = Router::spawn(core, one_backend(replica, Arc::clone(&engine)), None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+    let reply = settle(waiter).await.expect("the failed load is answered");
+    assert!(
+        !matches!(reply, Reply::Turn { .. }),
+        "the failed load does not answer with a turn: {reply:?}"
+    );
+    tokio::time::advance(Duration::from_millis(50)).await;
+    drive().await;
+
+    let lines: Vec<String> = messages(&rx.text())
+        .into_iter()
+        .filter(|line| line.contains("[server] error:"))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![format!(
+            "router: [server] error: A did not load: the weights are corrupt: {NOTE}"
+        )],
+        "exactly one did-not-load line, with the death note"
+    );
+    let text = rx.text();
+    assert!(!text.contains("its engine ended"), "no immediate line: {text}");
+    assert!(!text.contains("restarting it"), "no restart line: {text}");
+    handle.stop().await.expect("the actor stops");
+}
+
+/// An engine whose start times out, with no death note: the load fails
+/// without the engine dying.
+struct TimedOutEngine {
+    inner: Arc<FakeBackend>,
+}
+
+impl Backend for TimedOutEngine {
+    fn start(
+        &self,
+        _spec: &LaunchSpec,
+        _generation: EngineGeneration,
+        _on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        async {
+            Err(EngineError::TimedOut {
+                op: "start",
+                after_s: 30,
+            })
+        }
+    }
+
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.unload()
+    }
+
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.park(fits)
+    }
+
+    fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake(free_mib)
+    }
+
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.evict()
+    }
+
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.sleep(fits)
+    }
+
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake_from_sleep()
+    }
+
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        self.inner.exited()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn death_note(&self) -> Option<String> {
+        None
+    }
+
+    fn weights_bytes(&self) -> Option<u64> {
+        self.inner.weights_bytes()
+    }
+
+    fn launch_fingerprint(&self) -> String {
+        self.inner.launch_fingerprint()
+    }
+}
+
+/// A load that fails without the engine dying logs exactly one
+/// `[server] error: ... did not load: ...` line with its own error and no
+/// death note.
+#[tokio::test(start_paused = true)]
+async fn a_load_that_fails_without_a_death_logs_only_its_own_error() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = Arc::new(TimedOutEngine {
+        inner: Arc::new(FakeBackend::builder("A").build()),
+    });
     let handle = Router::spawn(
         core,
-        BTreeMap::from([(replica, Arc::clone(&engine) as Arc<dyn ReplicaBackend>)]),
+        BTreeMap::from([(replica, engine as Arc<dyn ReplicaBackend>)]),
         None,
         Hooks::logging(),
     );
@@ -862,30 +963,70 @@ async fn a_death_while_loading_logs_no_death_line() {
     let turn = handle.ids().next_turn();
     let waiter = handle.load(turn, model).expect("the load is accepted");
     drive().await;
-
-    // The process ends on its own, before readiness: still `Loading`.
-    engine.kill_now();
+    let reply = settle(waiter).await.expect("the failed load is answered");
+    assert!(
+        !matches!(reply, Reply::Turn { .. }),
+        "the failed load does not answer with a turn: {reply:?}"
+    );
     tokio::time::advance(Duration::from_millis(50)).await;
     drive().await;
-    let text = rx.text();
-    assert!(
-        !text.contains("its engine ended"),
-        "no immediate line for a Loading death: {text}"
-    );
 
-    // The start now reports the death, and the load retries on the fake:
-    // the retry is the next load, and it logs no restart line.
-    engine.release_start();
+    let lines: Vec<String> = messages(&rx.text())
+        .into_iter()
+        .filter(|line| line.contains("[server] error:"))
+        .collect();
+    assert_eq!(
+        lines,
+        vec!["router: [server] error: A did not load: the engine did not finish start within 30 s".to_string()],
+        "exactly one did-not-load line, with its own error and no death note"
+    );
+    assert!(!rx.text().contains(NOTE), "no death note in the line");
+    handle.stop().await.expect("the actor stops");
+}
+
+/// Two requests waiting on the same failed load still log only one
+/// `[server] error: ... did not load: ...` line.
+#[tokio::test(start_paused = true)]
+async fn two_requests_waiting_on_one_failed_load_log_one_did_not_load_line() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = Arc::new(
+        FakeBackend::builder("A")
+            .death_note(NOTE)
+            .fail_start_after_spawn("the weights are corrupt")
+            .build(),
+    );
+    let handle = Router::spawn(core, one_backend(replica, Arc::clone(&engine)), None, Hooks::logging());
+
+    let first = handle
+        .join(handle.ids().next_turn(), model, true, false, None, String::new())
+        .expect("the first request is accepted");
+    let second = handle
+        .join(handle.ids().next_turn(), model, true, false, None, String::new())
+        .expect("the second request is accepted");
     drive().await;
-    let reply = settle(waiter).await.expect("the load is answered");
-    assert!(
-        matches!(reply, Reply::Turn { .. }),
-        "the retry answers with a turn: {reply:?}"
-    );
+    for waiter in [first, second] {
+        let reply = settle(waiter).await.expect("the waiting request is answered");
+        assert!(
+            matches!(reply, Reply::Failed { .. }),
+            "the waiting request fails with the load: {reply:?}"
+        );
+    }
+    tokio::time::advance(Duration::from_millis(50)).await;
+    drive().await;
 
-    let text = rx.text();
-    assert!(!text.contains("its engine ended"), "no immediate line: {text}");
-    assert!(!text.contains("restarting it"), "no restart line: {text}");
+    let lines: Vec<String> = messages(&rx.text())
+        .into_iter()
+        .filter(|line| line.contains("[server] error:"))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![format!(
+            "router: [server] error: A did not load: the weights are corrupt: {NOTE}"
+        )],
+        "one did-not-load line for two waiting requests"
+    );
     handle.stop().await.expect("the actor stops");
 }
 

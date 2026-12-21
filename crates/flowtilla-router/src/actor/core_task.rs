@@ -1840,6 +1840,42 @@ struct OpEnv {
     hardware: Option<Arc<dyn Hardware>>,
 }
 
+/// A failed `Load` carries the backend's death note when it died: Python's
+/// `EngineStartError` / `EngineDied` text ends with
+/// `serve/engine/process.py::ProcessEngine.death_note`, so the note is
+/// appended as `{message}: {note}` where the outcome does not already carry
+/// it, and the outcome's kind is kept so the API maps it as before. A
+/// backend with no note - a timeout, a refusal, an engine still alive -
+/// leaves the outcome as it is.
+fn with_death_note(result: Result<OpResult, Outcome>, backend: &Arc<dyn ReplicaBackend>) -> Result<OpResult, Outcome> {
+    let Err(mut outcome) = result else {
+        return result;
+    };
+    let Some(note) = backend.backend_death_note() else {
+        return Err(outcome);
+    };
+    if outcome.to_string().contains(&note) {
+        return Err(outcome);
+    }
+    let unwrapped = outcome.to_string();
+    match &mut outcome {
+        Outcome::GpuBusy { message, .. }
+        | Outcome::ModelUnavailable { message }
+        | Outcome::ModelBusy { message }
+        | Outcome::EngineDied { message }
+        | Outcome::EngineStuck { message } => {
+            *message = format!("{message}: {note}");
+        }
+        Outcome::RamShort { wrapped, .. } => {
+            *wrapped = Some(match wrapped.take() {
+                Some(text) => format!("{text}: {note}"),
+                None => format!("{unwrapped}: {note}"),
+            });
+        }
+    }
+    Err(outcome)
+}
+
 /// Build one op's future: the backend call, its success already mapped to the
 /// core's `OpResult` for its kind, its error mapped by
 /// [`map_engine_error`], and its output `Result` flattened to one value the
@@ -1871,13 +1907,14 @@ fn build_op(env: OpEnv) -> BoxedFuture<Result<OpResult, Outcome>> {
                 });
             });
             Box::pin(async move {
+                let death_backend = Arc::clone(&backend);
                 match backend.start_op(spec, generation, on_spawn).await {
                     // R4.3: a weights load that ended measures its RAM; `None`
                     // where no machine seam can read it.
                     Ok(_ready) => Ok(OpResult::Loaded {
                         measured_mib: measure_loaded(hardware.as_ref(), &pid_slot),
                     }),
-                    Err(error) => map_engine_error(error),
+                    Err(error) => with_death_note(map_engine_error(error), &death_backend),
                 }
             })
         }
