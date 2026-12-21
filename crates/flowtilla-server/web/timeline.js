@@ -257,7 +257,12 @@
       if (op.kind === "load" && op.result === "ok" && !op.running) {
         const duration = num(op.duration_s) ? op.duration_s : 0;
         op.cards.forEach(card => {
-          if (Number.isInteger(card)) open.set(card, { model: op.model, from: op.at + duration });
+          if (!Number.isInteger(card)) return;
+          const previous = open.get(card);
+          if (previous && previous.model !== op.model) {
+            segments.push({ card, model: previous.model, from: previous.from, to: op.at });
+          }
+          open.set(card, { model: op.model, from: op.at + duration });
         });
       } else if (["unload", "evict", "park"].includes(op.kind)) {
         op.cards.forEach(card => {
