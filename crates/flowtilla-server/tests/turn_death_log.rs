@@ -90,15 +90,25 @@ fn captured_messages(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<String> {
         .collect()
 }
 
+/// How a `generate` ends: a cut reply with no `Done`, a death whose note
+/// the backend's `death_note` also answers (so the client error already
+/// contains the note), the same death after one token, or a live engine's
+/// failure after one token.
+#[derive(Clone, Copy)]
+enum GoneMode {
+    Lost,
+    DiedWithNote,
+    DiedMidReply,
+    NonDeathMidReply,
+}
+
 /// The engine of the case: the lifecycle rides the fake behind it, and
-/// `generate` writes one token and then goes away with no `Done`. With
-/// `error_with_note`, `generate` instead errors with a death whose note
-/// the backend's `death_note` also answers, so the client error already
-/// contains the note.
+/// `generate` writes one token and then goes away with no `Done`, unless
+/// its [`GoneMode`] says otherwise.
 struct Gone {
     inner: Arc<FakeBackend>,
     log_path: Option<PathBuf>,
-    error_with_note: bool,
+    mode: GoneMode,
 }
 
 impl Backend for Gone {
@@ -148,18 +158,39 @@ impl Backend for Gone {
         _lease: EngineLease,
         _request: GenRequest,
     ) -> impl Future<Output = EngineResult<GenStream>> + Send {
-        let error_with_note = self.error_with_note;
+        let mode = self.mode;
         std::future::ready({
             let (stream, producer) = channel();
             tokio::spawn(async move {
-                if error_with_note {
-                    producer.error(EngineError::Died { note: NOTE.to_string() });
-                } else {
-                    let _ = producer.delta(&Delta {
-                        content: "o".to_string(),
-                        ..Delta::default()
-                    });
-                    producer.end();
+                match mode {
+                    GoneMode::DiedWithNote => {
+                        producer.error(EngineError::Died { note: NOTE.to_string() });
+                    }
+                    GoneMode::Lost => {
+                        let _ = producer.delta(&Delta {
+                            content: "o".to_string(),
+                            ..Delta::default()
+                        });
+                        producer.end();
+                    }
+                    GoneMode::DiedMidReply => {
+                        let _ = producer.delta(&Delta {
+                            content: "o".to_string(),
+                            ..Delta::default()
+                        });
+                        producer.error(EngineError::Died { note: NOTE.to_string() });
+                    }
+                    GoneMode::NonDeathMidReply => {
+                        let _ = producer.delta(&Delta {
+                            content: "o".to_string(),
+                            ..Delta::default()
+                        });
+                        producer.error(EngineError::Failed {
+                            status: Some(500),
+                            kind: "server_error".to_string(),
+                            message: "the engine failed the request".to_string(),
+                        });
+                    }
                 }
             });
             Ok(stream)
@@ -195,7 +226,7 @@ async fn a_mid_request_death_with_the_note_in_the_error_still_logs_the_suffix() 
     let engine = Arc::new(Gone {
         inner: Arc::new(FakeBackend::builder(MODEL).death_note(NOTE).build()),
         log_path: None,
-        error_with_note: true,
+        mode: GoneMode::DiedWithNote,
     });
     let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
         .await
@@ -238,7 +269,7 @@ async fn a_mid_request_death_logs_the_error_and_the_note() {
     let engine = Arc::new(Gone {
         inner: Arc::new(FakeBackend::builder(MODEL).death_note(NOTE).build()),
         log_path: Some(log_path.clone()),
-        error_with_note: false,
+        mode: GoneMode::Lost,
     });
     let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
         .await
@@ -289,7 +320,7 @@ async fn a_mid_request_death_with_the_note_in_the_error_and_a_log_path() {
     let engine = Arc::new(Gone {
         inner: Arc::new(FakeBackend::builder(MODEL).death_note(NOTE).build()),
         log_path: Some(log_path.clone()),
-        error_with_note: true,
+        mode: GoneMode::DiedWithNote,
     });
     let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
         .await
@@ -329,7 +360,7 @@ async fn a_mid_request_death_with_no_death_note_still_logs_the_suffix() {
     let engine = Arc::new(Gone {
         inner: Arc::new(FakeBackend::builder(MODEL).build()),
         log_path: None,
-        error_with_note: false,
+        mode: GoneMode::Lost,
     });
     let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
         .await
@@ -366,7 +397,7 @@ async fn a_mid_request_death_without_a_log_path_omits_it() {
     let engine = Arc::new(Gone {
         inner: Arc::new(FakeBackend::builder(MODEL).death_note(NOTE).build()),
         log_path: None,
-        error_with_note: false,
+        mode: GoneMode::Lost,
     });
     let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
         .await
@@ -392,5 +423,144 @@ async fn a_mid_request_death_without_a_log_path_omits_it() {
         death_lines[0],
         format!("[server] warning: {LOST}; the next request restarts it: {NOTE} (the next request restarts it)"),
         "no log path is named when none is known"
+    );
+}
+
+/// A streamed request whose engine dies after one token logs the
+/// death line exactly once, before its error frame.
+#[tokio::test]
+async fn a_streamed_mid_reply_death_logs_the_death_line_once() {
+    let (_guard, buffer) = capture();
+    let log_path = PathBuf::from("/logs/basalt.log");
+    let engine = Arc::new(Gone {
+        inner: Arc::new(FakeBackend::builder(MODEL).death_note(NOTE).build()),
+        log_path: Some(log_path.clone()),
+        mode: GoneMode::DiedMidReply,
+    });
+    let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
+        .await
+        .expect("the server starts");
+    server.raise().await.expect("the engines start");
+
+    let request = server.build_post(
+        "/v1/chat/completions",
+        json!({"model": MODEL, "messages": [{"role": "user", "content": "Hi"}], "stream": true})
+            .to_string()
+            .into_bytes(),
+        &[],
+    );
+    let answer: Response = server.response(request).await;
+    assert_eq!(answer.status().as_u16(), 200, "a stream opens before the death");
+    let bytes = to_bytes(answer.into_body(), 1 << 20).await.expect("the stream reads");
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("the next request restarts it"),
+        "the stream carries the death frame: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+
+    let death_lines: Vec<String> = captured_messages(&buffer)
+        .into_iter()
+        .filter(|line| line.contains(NOTE))
+        .collect();
+    assert_eq!(
+        death_lines.len(),
+        1,
+        "one death line for the one death: {death_lines:?}"
+    );
+    assert_eq!(
+        death_lines[0],
+        format!(
+            "[server] warning: {NOTE}; the next request restarts it (the next request restarts it, log {})",
+            log_path.display()
+        ),
+        "the streamed death line is exact: prefix, error, suffix and log path"
+    );
+}
+
+/// A streamed request that ends with no event at all is a lost reply,
+/// a death as the collected `Read::Lost` is, and logs the same line.
+#[tokio::test]
+async fn a_streamed_lost_reply_logs_the_death_line_once() {
+    let (_guard, buffer) = capture();
+    let log_path = PathBuf::from("/logs/basalt.log");
+    let engine = Arc::new(Gone {
+        inner: Arc::new(FakeBackend::builder(MODEL).death_note(NOTE).build()),
+        log_path: Some(log_path.clone()),
+        mode: GoneMode::Lost,
+    });
+    let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
+        .await
+        .expect("the server starts");
+    server.raise().await.expect("the engines start");
+
+    let request = server.build_post(
+        "/v1/chat/completions",
+        json!({"model": MODEL, "messages": [{"role": "user", "content": "Hi"}], "stream": true})
+            .to_string()
+            .into_bytes(),
+        &[],
+    );
+    let answer: Response = server.response(request).await;
+    assert_eq!(answer.status().as_u16(), 200, "a stream opens before the reply is lost");
+    let _ = to_bytes(answer.into_body(), 1 << 20).await.expect("the stream reads");
+
+    let death_lines: Vec<String> = captured_messages(&buffer)
+        .into_iter()
+        .filter(|line| line.contains(NOTE))
+        .collect();
+    assert_eq!(
+        death_lines.len(),
+        1,
+        "one death line for the one lost reply: {death_lines:?}"
+    );
+    assert_eq!(
+        death_lines[0],
+        format!(
+            "[server] warning: {LOST}; the next request restarts it: {NOTE} (the next request restarts it, log {})",
+            log_path.display()
+        ),
+        "the streamed lost-reply line matches the collected one"
+    );
+}
+
+/// A streamed request cut by a live engine's failure, not a death,
+/// logs no death line.
+#[tokio::test]
+async fn a_streamed_non_death_error_logs_no_death_line() {
+    let (_guard, buffer) = capture();
+    let engine = Arc::new(Gone {
+        inner: Arc::new(FakeBackend::builder(MODEL).death_note(NOTE).build()),
+        log_path: None,
+        mode: GoneMode::NonDeathMidReply,
+    });
+    let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
+        .await
+        .expect("the server starts");
+    server.raise().await.expect("the engines start");
+
+    let request = server.build_post(
+        "/v1/chat/completions",
+        json!({"model": MODEL, "messages": [{"role": "user", "content": "Hi"}], "stream": true})
+            .to_string()
+            .into_bytes(),
+        &[],
+    );
+    let answer: Response = server.response(request).await;
+    assert_eq!(answer.status().as_u16(), 200, "a stream opens before the failure");
+    let bytes = to_bytes(answer.into_body(), 1 << 20).await.expect("the stream reads");
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("the engine failed the request"),
+        "the stream carries the failure frame: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+
+    let warnings: Vec<String> = captured_messages(&buffer)
+        .into_iter()
+        .filter(|line| line.starts_with("[server] warning:"))
+        .collect();
+    assert_eq!(
+        warnings,
+        Vec::<String>::new(),
+        "a non-death error logs no death line: {warnings:?}"
     );
 }

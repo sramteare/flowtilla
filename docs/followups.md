@@ -5,6 +5,11 @@ LOW review findings that did not block a commit. Newest first.
 ## Engine-death lines (2026-12-21)
 
 - Intentional divergence from Python: the actor logs an engine death at once, when the process exit arrives unasked (`crates/flowtilla-router/src/actor/core_task.rs::Actor::log_unplanned_exit`: `[server] warning: {model}: its engine ended: {note} (the next request restarts it, log {path})`). Python notices a death only at the next request or load, through `serve/service_load.py::ServiceLoad._say_died` and the restart branch of `serve/service_load.py::ServiceLoad.load`; the Rust restart line at the load and the mid-request line in `crates/flowtilla-server/src/routes/turn.rs::log_engine_death` are those Python lines, and the immediate line is beyond Python. A planned end (unload, stop, re-place, park, sleep) logs no death line.
+- LOW: the VRAM give-up skip in `schedule/fail.rs::fail_head` matches the text `(min_free_vram_mib)`; a typed flag would be safer.
+- LOW: `asked_pids` (actor): an entry whose `ProcessExited` never arrives stays; a reused pid could mute a later death.
+- LOW: `asked_end` (actor): an entry stays when the replica is `Cold` with its tree cleared at exit time; the set grows.
+- LOW: the restart line's fallback text when no death note: Python's `ServiceLoad.load` prints `the engine stopped (exit code {code})`; check ours matches.
+- LOW: `a_planned_unload_logs_no_death_line` would also pass if the exit report never arrived.
 
 ## Router keeps a live resident on a held card (2026-12-21)
 

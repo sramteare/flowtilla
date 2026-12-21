@@ -32,7 +32,10 @@ use flowtilla_engine::outcome::{EngineError, EngineResult};
 use flowtilla_router::actor::{Hooks, KillHook, ReplicaBackend, Router};
 use flowtilla_router::bounds::OP_DEADLINE;
 use flowtilla_router::core::state::{Config, Core};
-use flowtilla_router::core::types::{ModelId, OpResult, ReplicaId, Reply};
+use flowtilla_router::core::types::{
+    Effect, Event, Load, ModelId, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply,
+};
+use flowtilla_router::driver::Driver;
 
 mod common;
 
@@ -1074,4 +1077,157 @@ async fn an_unload_answered_not_loaded_leaves_a_later_death_loggable() {
         "the later real death is logged, not silenced"
     );
     handle.stop().await.expect("the actor stops");
+}
+
+// F9 (`/v1/load`) at Core level: `Event::Load` opens the load with no swap
+// under way, so a failed start lands in `schedule::on_op_done`'s F9 arm.
+
+/// A driver with one model that is resident and current but whose engine
+/// is cold - the state the placements F9 test drives: `/v1/load` then
+/// starts through `load_engine`, with no swap under way, so a failed start
+/// lands in F9's arm and not in `fail_head`'s.
+fn cold_driver(name: &str) -> (Driver, ModelId, ReplicaId) {
+    let mut driver = Driver::new(Config::default());
+    let model = driver.core_mut().next_model();
+    let replica = cold_replica(driver.core_mut(), model, None);
+    registered_model(driver.core_mut(), name, model, vec![replica], Vec::new());
+    driver.core_mut().residents.push(model);
+    driver.core_mut().current = Some(model);
+    (driver, model, replica)
+}
+
+/// The last `Load` op an effect list started.
+fn last_load_op(effects: &[Effect]) -> OpId {
+    effects
+        .iter()
+        .rev()
+        .find_map(|effect| match effect {
+            Effect::StartOp {
+                op, kind: OpKind::Load, ..
+            } => Some(*op),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
+            | Effect::Log { .. } => None,
+        })
+        .expect("a load op was started")
+}
+
+/// Bring `model` up to a `Loading` engine through `/v1/load` (F9), reporting
+/// its spawn, and return the load op.
+fn boot_starting(driver: &mut Driver, model: ModelId, pid: u32) -> OpId {
+    let replica = driver
+        .core()
+        .models
+        .get(&model)
+        .and_then(|entry| entry.replicas.first().copied())
+        .expect("the model has an engine");
+    let effects = driver.step(Event::Load(Load {
+        turn: driver.core().next_turn(),
+        model,
+    }));
+    let op = last_load_op(&effects);
+    let ReplicaState::Loading { generation, .. } = &driver.core().replicas[&replica].state else {
+        panic!("the engine is not loading");
+    };
+    let generation = *generation;
+    driver.step(Event::Spawned {
+        replica,
+        generation,
+        pids: vec![pid],
+    });
+    op
+}
+
+/// The `Effect::Log` lines an effect list carries that say `did not load`.
+fn did_not_load_lines(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Log { line } if line.contains("did not load") => Some(line.clone()),
+            Effect::Log { .. }
+            | Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. } => None,
+        })
+        .collect()
+}
+
+/// A failed `/v1/load` whose engine dies at start logs exactly one
+/// `did not load` line, with the death note.
+#[test]
+fn a_f9_load_whose_engine_dies_at_start_logs_did_not_load_once() {
+    let (mut driver, model, _replica) = cold_driver("A");
+    let death = || Outcome::EngineDied {
+        message: format!("the weights are corrupt: {NOTE}"),
+    };
+    let op = boot_starting(&mut driver, model, 99);
+    // The first death is retried inside `RESTART_TRIES`; the second ends it.
+    let retry = driver.complete_op(op, Err(death()));
+    let failed = driver.complete_op(last_load_op(&retry), Err(death()));
+    assert_eq!(
+        did_not_load_lines(&failed),
+        vec![format!(
+            "[server] error: A did not load: the weights are corrupt: {NOTE}"
+        )],
+        "exactly one did-not-load line, with the death note: {failed:?}"
+    );
+    driver.assert_invariants();
+}
+
+/// A `/v1/load` refused for RAM logs no `did not load` line from F9.
+#[test]
+fn a_f9_load_refused_for_ram_logs_no_did_not_load_line() {
+    let (mut driver, model, _replica) = cold_driver("A");
+    let op = boot_starting(&mut driver, model, 99);
+    let failed = driver.complete_op(
+        op,
+        Err(Outcome::RamShort {
+            model: "A".to_string(),
+            need_mib: 60_000,
+            available_mib: 1_000,
+            floor_mib: 3_072,
+            wrapped: None,
+        }),
+    );
+    assert_eq!(
+        did_not_load_lines(&failed),
+        Vec::<String>::new(),
+        "a RAM refusal is not a start failure: {failed:?}"
+    );
+    driver.assert_invariants();
+}
+
+/// A `/v1/load` refused for VRAM logs no `did not load` line from F9.
+#[test]
+fn a_f9_load_refused_for_vram_logs_no_did_not_load_line() {
+    let (mut driver, model, _replica) = cold_driver("A");
+    let op = boot_starting(&mut driver, model, 99);
+    let failed = driver.complete_op(
+        op,
+        Err(Outcome::GpuBusy {
+            message:
+                "the GPU is in use by another program: 2000 MiB of VRAM free, the model needs 8000 (min_free_vram_mib)"
+                    .to_string(),
+            engine_refused: false,
+        }),
+    );
+    assert_eq!(
+        did_not_load_lines(&failed),
+        Vec::<String>::new(),
+        "a VRAM refusal is not a start failure: {failed:?}"
+    );
+    driver.assert_invariants();
 }

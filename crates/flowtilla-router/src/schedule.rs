@@ -1178,6 +1178,16 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
             if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
                 let name = name_of(core, model);
                 let failure = load_failure(&name, error);
+                // `ensure_loaded`'s line (`serve/service_load.py::ServiceLoad._ensure_loaded`):
+                // only a start failure - the engine's start error or a death
+                // during start, both `Outcome::EngineDied` from
+                // `actor::backend::map_engine_error` - says `did not load`.
+                // A `GpuBusy`, `RamShort` or `ModelBusy` refusal is not one.
+                if matches!(error, Outcome::EngineDied { .. }) {
+                    effects.push(Effect::Log {
+                        line: format!("[server] error: {name} did not load: {error}"),
+                    });
+                }
                 effects.extend(crate::placements::on_failed_load(core, model, now));
                 if record.deadline > now {
                     core.errors.insert(model, error.to_string());
