@@ -1005,6 +1005,10 @@ fn wire_live_routes(
         // The hub's handle (TM10): the `/metrics` read's source of the hardware
         // attribute. The OFF boot leaves it at the `None` default.
         telemetry: Some(telemetry.handle.clone()),
+        // The same drain receiver the log streams wait on: the UI state
+        // publisher closes its streams when it flips, so an open stats page
+        // does not hold the drain for the whole grace bound.
+        drain: Some(drain_rx.clone()),
     };
     for (_, name) in &cfg.models {
         let skip: logs::Skip = Arc::new(|line: &str| logs::load_progress(line).is_some());
