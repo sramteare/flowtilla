@@ -30,7 +30,7 @@
 //! the tree and is never served (469, 486).
 
 use axum::body::Bytes;
-use axum::extract::OriginalUri;
+use axum::extract::{OriginalUri, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -162,14 +162,24 @@ fn extension(name: &str) -> &str {
     }
 }
 
+/// An HTML page's 200 with its `Content-Security-Policy` header, the value
+/// `security::frame_ancestors` gives for the configured trusted origins.
+fn html_response(served: &Served, csp: &str) -> Response {
+    let mut response = file_response(served, served.content_type, None);
+    if let Ok(value) = HeaderValue::from_str(csp) {
+        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, value);
+    }
+    response
+}
+
 /// `GET /` (551-553): the stats page, no key and no `Cache-Control`. Python's
 /// `request_path` folds `/` to `""`; the route answers only that folded path
 /// (an `/index.html` path stays the 404, as it is not a `/web/` type).
-async fn index() -> Response {
+async fn index(State(csp): State<String>) -> Response {
     let Some(served) = lookup("index.html") else {
         return not_found();
     };
-    file_response(served, served.content_type, None)
+    html_response(served, &csp)
 }
 
 /// `GET /api-monitor` (497-503): the page, no key and no `Cache-Control`.
@@ -177,14 +187,14 @@ async fn index() -> Response {
 /// `/api-monitor/{*rest}`, so the folded path - every trailing `/` stripped,
 /// as `request_path` does (110-113) - is read from the original URI: a path
 /// that folds to something else is the 404, as in Python.
-async fn page(uri: OriginalUri) -> Response {
+async fn page(State(csp): State<String>, uri: OriginalUri) -> Response {
     if uri.path().trim_end_matches('/') != "/api-monitor" {
         return not_found();
     }
     let Some(served) = lookup("monitor.html") else {
         return not_found();
     };
-    file_response(served, served.content_type, None)
+    html_response(served, &csp)
 }
 
 /// `GET /web/<file>` (480-496): the name carries no `/` or `\`, its
@@ -234,8 +244,12 @@ async fn font_file(uri: OriginalUri) -> Response {
 /// them asks a key (497's comment), and the app's edge gate (the Host check)
 /// fronts them once mounted. No fallback lives here: `Router::merge` refuses
 /// two routers with a fallback, and the app's own answers everything else.
+/// The two HTML pages carry `Content-Security-Policy` with the value
+/// `security::frame_ancestors` gives for `trusted_origins`; the `/web/*` and
+/// `/fonts/*` files carry no such header. The computed value is the router's
+/// own state, so the merged router still has no app state.
 #[must_use = "these routes do nothing unless they are merged into the app"]
-pub fn router() -> Router {
+pub fn router_with(trusted_origins: &[String]) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/api-monitor", get(page))
@@ -243,4 +257,11 @@ pub fn router() -> Router {
         .route("/api-monitor/{*rest}", get(page))
         .route("/web/{*rest}", get(web_file))
         .route("/fonts/{*rest}", get(font_file))
+        .with_state(crate::security::frame_ancestors(trusted_origins))
+}
+
+/// The routes with no trusted origins: `router_with(&[])`.
+#[must_use = "these routes do nothing unless they are merged into the app"]
+pub fn router() -> Router {
+    router_with(&[])
 }

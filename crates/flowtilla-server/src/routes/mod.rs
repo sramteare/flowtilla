@@ -197,6 +197,15 @@ pub struct LiveRoutes {
     /// `FLOWTILLA_TELEMETRY` switch) and in tests: the `/metrics` input then
     /// carries the corpus's no-telemetry-attribute value.
     pub telemetry: Option<crate::telemetry::TelemetryHandle>,
+    /// The HTTP drain signal: flips to `true` once the router stop has ended
+    /// and the server is shutting down. When `Some`, the UI state publisher
+    /// closes its streams on it, as `UIState.close` ends every stream on
+    /// server shutdown (`serve/util/ui_state.py::UIState.close` via
+    /// `serve/handler.py::Server.shutdown`); the log streams wait on the
+    /// same signal. `None` in the `Default` and in tests that mount the
+    /// routes directly: no watcher is spawned and streams end only by
+    /// disconnect or by an explicit `UiState::close`.
+    pub drain: Option<watch::Receiver<bool>>,
 }
 
 impl Default for ServerConfig {
@@ -289,6 +298,9 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     // RC1b: the recorder is taken before `cfg` moves into `Shared`; `None` (the
     // default) mounts no recorder layer at all.
     let recorder = cfg.recorder.clone();
+    // The drain signal the UI state publisher closes on, taken before `cfg`
+    // moves into `Shared` (the same receiver the log streams wait on).
+    let live_drain = cfg.live.drain.clone();
     let startup = handle.startup();
     let shared = Shared {
         handle,
@@ -329,13 +341,16 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/tokenize", post(util::tokenize))
         .route("/detokenize", post(util::detokenize))
         .route("/apply-template", post(util::apply_template))
-        // TM5b: the monitor page and the files it loads. `web::router()`
-        // carries no state; `with_state(())` types it as the app's
-        // `Router<Shared>` so the merge lands before the edge layer, which
-        // then fronts these routes, as Python's `parse_request` fronts the
-        // page and the file branches (`serve/handler.py` 464-503).
-        .merge(web::router().with_state(()));
-    let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone());
+        // TM5b: the monitor page and the files it loads. `web::router_with`
+        // carries no app state (its CSP value is the router's own state);
+        // `with_state(())` types it as the app's `Router<Shared>` so the merge
+        // lands before the edge layer, which then fronts these routes, as
+        // Python's `parse_request` fronts the page and the file branches
+        // (`serve/handler.py::Handler._html`). The HTML pages' CSP comes from the
+        // configured trusted origins, as `serve/security.py::frame_ancestors`
+        // takes `shared.trusted_origins`.
+        .merge(web::router_with(&shared.cfg.trusted_origins).with_state(()));
+    let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone(), live_drain);
     let mut app = app.merge(ui_state::router(ui_state_routes).with_state(()));
     // TM10b-2b-1: merged before the fallback and under the edge layer, as the
     // web router is, so Python's `parse_request` still fronts them
