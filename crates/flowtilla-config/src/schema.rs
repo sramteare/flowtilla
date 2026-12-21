@@ -34,6 +34,7 @@ pub const MODEL_OPTIONS: &[&str] = &[
     "idle-unload",
     "min-free-vram-mib",
     "vram-budget-mib",
+    "grow-evict",
     "fit-max-tokens",
     "wire-tap",
     "allow-unverified-engine",
@@ -93,6 +94,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "debug"
         | "fit-max-tokens"
         | "force-call-on-reopen"
+        | "grow-evict-idle"
         | "image-remote-only"
         | "lazy"
         | "mock-engine"
@@ -100,7 +102,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "replace-drain"
         | "request-lines"
         | "totals-reset" => OptKind::Switch,
-        "grammar" | "monitor" | "no-grammar" | "no-kv-pool" => OptKind::BoolOpt,
+        "grammar" | "grow-evict" | "monitor" | "no-grammar" | "no-grow-evict" | "no-kv-pool" => OptKind::BoolOpt,
         "allowed-host" | "cors-origin" | "image-dir" | "image-url-host" | "script" => OptKind::Append,
         "alias"
         | "answer-room"
@@ -119,6 +121,8 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "gpu"
         | "gpu-mode"
         | "gpu-share"
+        | "grow-evict-cooldown-s"
+        | "grow-evict-idle-s"
         | "host"
         | "idle-sleep"
         | "idle-unload"

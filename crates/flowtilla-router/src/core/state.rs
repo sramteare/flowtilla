@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use flowtilla_config::placements::GpuMode;
 use flowtilla_hw::hardware::Snapshot;
 
-use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB, REPLACE_DRAIN_WAIT};
+use crate::bounds::{GROW_EVICT_COOLDOWN, GROW_EVICT_IDLE, OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB, REPLACE_DRAIN_WAIT};
 use crate::core::types::{
     Card, Cards, Effect, Generation, HeldSettle, Hold, HoldId, IdSource, LoadKind, ModelId, Need, Op, OpId, Outcome,
     PlacementId, RamNeeds, ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId,
@@ -61,6 +61,14 @@ pub struct Config {
     /// (`--replace-drain-wait-s`; P6.7 extension, no Python counterpart).
     /// Defaults to [`REPLACE_DRAIN_WAIT`](crate::bounds::REPLACE_DRAIN_WAIT).
     pub replace_drain_wait: Duration,
+    /// Whether a drain may unload idle residents to free its preferred placement
+    /// (P6.7 extension, no Python counterpart). Off by default; needs
+    /// `replace_drain`, `replace_grace` and `co_resident`.
+    pub grow_evict_idle: bool,
+    /// How long a resident must have stood idle before a grow-evict may unload it.
+    pub grow_evict_idle_for: Duration,
+    /// How long after a shrink no grow-evict may unload anything.
+    pub grow_evict_cooldown: Duration,
     /// Two models with vram budgets may share a card (docs/card-share-design.md); needs `co_resident`.
     pub card_share: bool,
     /// The MiB held back from a card's total when two budgeted models share it
@@ -104,6 +112,9 @@ impl Default for Config {
             replace_grace: None,
             replace_drain: false,
             replace_drain_wait: REPLACE_DRAIN_WAIT,
+            grow_evict_idle: false,
+            grow_evict_idle_for: GROW_EVICT_IDLE,
+            grow_evict_cooldown: GROW_EVICT_COOLDOWN,
             card_share: false,
             card_share_reserve_mib: 0,
             swap_fewest_tokens: false,
@@ -224,6 +235,11 @@ pub struct Model {
     /// The most VRAM this model may hold on each of its cards, in MiB
     /// (docs/card-share-design.md); `None` never shares a card.
     pub vram_budget_mib: Option<u64>,
+    /// Whether this model takes part in a grow-evict (P6.7 extension, no
+    /// Python counterpart): `false` keeps it from growing by evicting idle
+    /// residents and from being evicted by another's grow. `true` by default;
+    /// read only when `Config::grow_evict_idle` is on.
+    pub grow_evict: bool,
 }
 
 /// One model's totals reset in flight (TM10b-2a M2, [`Core::totals_resets`]).
@@ -271,6 +287,7 @@ impl Model {
             requests_done: 0,
             loads_done: 0,
             vram_budget_mib: None,
+            grow_evict: true,
         }
     }
 }
@@ -537,6 +554,12 @@ pub struct Core {
     /// A model leaves when it goes idle (no running and no queued turns)
     /// or stops being resident.
     pub drain_gave_up: BTreeSet<ModelId>,
+    /// The grower and the idle resident a grow-evict is unloading for it; stands
+    /// only while [`unloading`](Self::unloading) is that resident (P6.7 extension).
+    pub grow_evicting: Option<(ModelId, ModelId)>,
+    /// The last event a Shrink re-place or a swap that ends residents stood, or a grow-evict's idle unload failed,
+    /// read by the grow-evict cooldown; written only with `grow_evict_idle` on.
+    pub last_shrink_at: Option<Instant>,
     /// When a counted turn of the model last left, read by the re-place's idle
     /// clock (Phase 6 step 7).
     pub last_turn_end: BTreeMap<ModelId, Instant>,
@@ -700,6 +723,8 @@ impl Core {
             replacing: BTreeMap::new(),
             drain_since: BTreeMap::new(),
             drain_gave_up: BTreeSet::new(),
+            grow_evicting: None,
+            last_shrink_at: None,
             last_turn_end: BTreeMap::new(),
             choice: BTreeMap::new(),
             round: BTreeMap::new(),

@@ -1804,6 +1804,9 @@ pub(crate) fn book_settings(
         if let Some(mib) = model_settings.and_then(ModelSettings::vram_budget_mib) {
             setup.vram_budget(model, mib);
         }
+        if model_settings.is_some_and(|s| !s.grow_evict()) {
+            setup.grow_evict_off(model);
+        }
         // The model-wide spec carries the vision the launch ends with: the
         // merged words' mode, an explicit `"off"` where the lazy drop took it
         // (`PL1b` - the engine reads the spec's mode first, `basalt/argv.rs`'s

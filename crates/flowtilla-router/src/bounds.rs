@@ -176,6 +176,13 @@ pub const QUEUE_DEADLINE: Duration = Duration::from_secs(30 * 60);
 /// model's new turns before it gives up; kept well under `QUEUE_DEADLINE`.
 pub const REPLACE_DRAIN_WAIT: Duration = Duration::from_secs(300);
 
+/// How long a resident must have stood idle before a drain may unload it to
+/// grow another model (P6.7 grow-evict, no Python counterpart).
+pub const GROW_EVICT_IDLE: Duration = Duration::from_secs(120);
+/// How long after a shrink no grow-evict may unload anything (P6.7 grow-evict
+/// hysteresis, no Python counterpart).
+pub const GROW_EVICT_COOLDOWN: Duration = Duration::from_secs(600);
+
 /// How long a registered engine op may run before it is failed and swept.
 ///
 /// Python: adapted: the Python bounds no engine op the router starts; the Rust
