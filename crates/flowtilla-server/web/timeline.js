@@ -130,6 +130,7 @@
     if (!box) return;
     const { rows } = dataRows();
     const models = ["", ...modelIds()];
+    if (fModel && lastM && !models.includes(fModel)) fModel = "";
     const kinds = Array.from(new Set(rows.map(row => row.kind).filter(kind => typeof kind === "string"))).sort();
     const kindValues = ["", ...kinds];
     const signature = JSON.stringify([models, kindValues]);
