@@ -162,6 +162,19 @@ pub fn may_end_model(core: &Core, model: ModelId) -> bool {
         .is_none_or(|entry| entry.replicas.iter().all(|replica| may_end(core, *replica)))
 }
 
+use crate::core::state::Replica;
+
+/// True where the engine cannot be ended on a card the hold needs (R2.2 step
+/// 9, `_cannot_end` `serve/router.py` L1182-1190): the state that says the
+/// engine survived every means of ending it.
+///
+/// One source for both readers of the question: the reserve's `stuck` scan and
+/// the drain's guard (R2.4 step 2), so a model that cannot be ended is refused
+/// the same way wherever it is met.
+pub(crate) fn replica_cannot_end(replica: &Replica) -> bool {
+    matches!(replica.state, ReplicaState::Stuck { .. })
+}
+
 /// The process a replica's state names, or `None` where it names none.
 #[must_use]
 pub fn replica_pid(state: &ReplicaState) -> Option<u32> {

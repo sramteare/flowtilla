@@ -338,7 +338,7 @@ pub fn pick_for_hold(core: &Core, count: u32) -> Option<BTreeSet<Card>> {
     fn stuck_resident_touches(core: &Core, set: &BTreeSet<Card>) -> bool {
         core.replicas.iter().any(|(replica_id, replica)| {
             core.residents.contains(&replica.model)
-                && crate::holds::replica_cannot_end(replica)
+                && crate::core::transitions::replica_cannot_end(replica)
                 && set.iter().any(|card| replica_touches(core, *replica_id, *card))
         })
     }

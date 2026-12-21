@@ -15,8 +15,6 @@ mod release;
 mod reply;
 mod state;
 
-pub(crate) use booking::replica_cannot_end;
-
 /// The unreadable-pid marker: the actor's pid probe reports an alive-but-
 /// unreadable process under it so the drain gate lets the hold through while
 /// the reap still matches it by pid (`holds::reap`, R2.2 step 6, R2.7).
