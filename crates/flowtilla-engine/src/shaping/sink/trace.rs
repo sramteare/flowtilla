@@ -29,6 +29,7 @@ pub(crate) struct TraceFacts {
     pub(crate) parser_state: String,
     pub(crate) parser_buf_chars: usize,
     pub(crate) detok_pending: bool,
+    pub(crate) finish: String,
 }
 
 #[derive(Debug)]
@@ -49,6 +50,7 @@ impl EmptyReplyTrace {
         tracing::info!(
             target: "flowtilla::empty_reply",
             n = facts.n,
+            finish = %facts.finish,
             thinking_n = facts.thinking_n,
             reasoning_chars = facts.delivered.reasoning_chars,
             content_chars = facts.delivered.content_chars,
@@ -76,7 +78,11 @@ pub(crate) fn empty_reply_trace<T: ShapeTok + ShapeEncode>(
     recent: &[u32],
     facts: TraceFacts,
 ) -> Option<EmptyReplyTrace> {
-    if facts.n <= 0 || facts.delivered.content_chars != 0 || facts.delivered.tool_events != 0 {
+    if facts.finish.as_str() != "stop"
+        || facts.n <= 0
+        || facts.delivered.content_chars != 0
+        || facts.delivered.tool_events != 0
+    {
         return None;
     }
     let mut controls = Vec::new();
@@ -104,7 +110,7 @@ mod tests {
 
         fn decode(&self, ids: &[u32]) -> String {
             match ids {
-                [1] => "[/THINK]".to_string(),
+                [1 | 50] => "[/THINK]".to_string(),
                 [2] => "</s>".to_string(),
                 [id] if (10..=255).contains(id) => char::from_u32(*id).map_or_else(String::new, |c| c.to_string()),
                 _ => String::new(),
@@ -136,28 +142,44 @@ mod tests {
             parser_state: "Reasoning".to_string(),
             parser_buf_chars: 0,
             detok_pending: false,
+            finish: "stop".to_string(),
         }
     }
 
     #[test]
     fn trace_contains_only_control_ids_and_texts() {
-        let Some(trace) = empty_reply_trace(&FakeTok, &[10, 11, 1, 12, 2], facts()) else {
+        let Some(trace) = empty_reply_trace(&FakeTok, &[104, 105, 1, 106, 2], facts()) else {
             panic!("an empty non-empty reply has a trace");
         };
         assert_eq!(
             trace.controls,
             vec![(2, "[/THINK]".to_string()), (0, "</s>".to_string()),]
         );
-        let debug = format!("{trace:?}");
-        for id in [10, 11, 12] {
-            let ordinary = FakeTok.decode(&[id]);
-            assert!(!debug.contains(&id.to_string()), "ordinary id {id} leaked");
-            assert!(!debug.contains(&ordinary), "ordinary text for {id} leaked");
+        let capture = EmptyReplyCapture::default();
+        tracing::subscriber::with_default(capture.clone(), || trace.log());
+        assert_eq!(capture.count(), 1);
+        let line = capture.line();
+        for id in [104, 105, 106] {
+            assert!(!line.contains(&id.to_string()), "ordinary id {id} leaked: {line}");
+        }
+        for ordinary in ["h", "i", "j"] {
             assert!(
-                !debug.contains(&format!("{ordinary:?}")),
-                "ordinary text for {id} leaked in escaped form"
+                !line.contains(&format!("\"{ordinary}\"")),
+                "ordinary text {ordinary} leaked: {line}"
+            );
+            assert!(
+                !line.contains(&format!("\\\"{ordinary}\\\"")),
+                "ordinary text {ordinary} leaked escaped: {line}"
             );
         }
+    }
+
+    #[test]
+    fn ordinary_text_matching_a_control_is_not_a_control() {
+        let Some(trace) = empty_reply_trace(&FakeTok, &[50], facts()) else {
+            panic!("an empty non-empty reply has a trace");
+        };
+        assert_eq!(trace.controls, Vec::new());
     }
 
     struct Parser;
@@ -257,9 +279,41 @@ mod tests {
         }
     }
 
-    struct EmptyReplyCounter(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    #[derive(Clone, Default)]
+    struct EmptyReplyCapture(
+        std::sync::Arc<std::sync::OnceLock<String>>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    );
 
-    impl tracing::Subscriber for EmptyReplyCounter {
+    impl EmptyReplyCapture {
+        fn line(&self) -> String {
+            self.0.get().cloned().unwrap_or_default()
+        }
+
+        fn count(&self) -> usize {
+            self.1.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    #[derive(Default)]
+    struct CaptureFields(String);
+
+    impl tracing::field::Visit for CaptureFields {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write as _;
+
+            if !self.0.is_empty() {
+                self.0.push(' ');
+            }
+            let _ = write!(self.0, "{}={:?}", field.name(), value);
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.record_debug(field, &value);
+        }
+    }
+
+    impl tracing::Subscriber for EmptyReplyCapture {
         fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
             metadata.target() == "flowtilla::empty_reply"
         }
@@ -274,7 +328,10 @@ mod tests {
 
         fn event(&self, event: &tracing::Event<'_>) {
             if event.metadata().target() == "flowtilla::empty_reply" {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut fields = CaptureFields::default();
+                event.record(&mut fields);
+                let _ = self.0.set(fields.0);
             }
         }
 
@@ -283,20 +340,74 @@ mod tests {
         fn exit(&self, _span: &tracing::span::Id) {}
     }
 
+    fn assert_field(line: &str, name: &str, value: &str) {
+        let plain = format!("{name}={value}");
+        let quoted = format!("{name}=\"{value}\"");
+        assert!(
+            line.split_whitespace().any(|field| field == plain || field == quoted),
+            "missing {name}={value} in {line}"
+        );
+    }
+
     #[test]
     fn shaped_sink_empty_reply_produces_trace() {
-        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        tracing::subscriber::with_default(EmptyReplyCounter(std::sync::Arc::clone(&count)), || {
+        let capture = EmptyReplyCapture::default();
+        let mut completion_tokens = None;
+        tracing::subscriber::with_default(capture.clone(), || {
             let mut sink = test_sink();
-            for id in [10, 11, 1, 12, 2] {
-                crate::basalt::backend::session_task::TokenSink::push(&mut sink, id, None);
-            }
+            crate::basalt::backend::session_task::TokenSink::push(&mut sink, 2, None);
+            let next = crate::basalt::backend::session_task::TokenSink::next_pass(
+                &mut sink,
+                crate::generate::FinishReason::Stop,
+            );
+            assert!(next.is_some());
+            crate::basalt::backend::session_task::TokenSink::push(&mut sink, 2, None);
+            let next = crate::basalt::backend::session_task::TokenSink::next_pass(
+                &mut sink,
+                crate::generate::FinishReason::Stop,
+            );
+            assert!(next.is_none());
             let end =
                 crate::basalt::backend::session_task::TokenSink::finish(&mut sink, crate::generate::FinishReason::Stop);
             assert_eq!(end.delta.content.chars().count(), 0);
             assert_eq!(end.delta.tool_calls.len(), 0);
+            assert_eq!(end.finish, crate::generate::FinishReason::Stop);
+            completion_tokens = end.completion_tokens;
         });
-        assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(capture.count(), 1);
+        let line = capture.line();
+        let Some(n) = completion_tokens else {
+            panic!("the sink did not report completion tokens");
+        };
+        assert_field(&line, "finish", "stop");
+        assert_field(&line, "n", &n.to_string());
+        assert_field(&line, "content_chars", "0");
+        assert!(
+            line.split_whitespace().any(|field| field.starts_with("controls=")),
+            "{line}"
+        );
+        assert!(line.contains("(1,"), "{line}");
+        assert!(line.contains("(0,"), "{line}");
+        assert!(line.contains("</s>"), "{line}");
+    }
+
+    #[test]
+    fn shaped_sink_non_stop_empty_reply_suppresses_trace() {
+        let capture = EmptyReplyCapture::default();
+        tracing::subscriber::with_default(capture.clone(), || {
+            let mut sink = test_sink();
+            crate::basalt::backend::session_task::TokenSink::push(&mut sink, 10, None);
+            let end = crate::basalt::backend::session_task::TokenSink::finish(
+                &mut sink,
+                crate::generate::FinishReason::Length,
+            );
+            assert_eq!(end.delta.content.chars().count(), 0);
+            assert_eq!(end.delta.tool_calls.len(), 0);
+            assert_eq!(end.finish, crate::generate::FinishReason::Length);
+        });
+        assert_eq!(capture.count(), 0);
+        let line = capture.line();
+        assert_eq!(line, "");
     }
 
     #[test]
@@ -311,6 +422,10 @@ mod tests {
 
         let mut without_completion = facts();
         without_completion.n = 0;
-        assert!(empty_reply_trace(&FakeTok, &[10], without_completion).is_none());
+        assert!(empty_reply_trace(&FakeTok, &[104], without_completion).is_none());
+
+        let mut not_stopped = facts();
+        not_stopped.finish = "length".to_string();
+        assert!(empty_reply_trace(&FakeTok, &[104], not_stopped).is_none());
     }
 }

@@ -454,17 +454,22 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 // (S2191-2192 / S2221-2222); one the session DID run ends on its last pass.
                 let continue_gap = matches!(next, Next::Continue { .. }) && s.prompt_ids.is_none();
                 let trace_tok = s.shaper.tok;
-                let mut trace_facts = TraceFacts {
-                    n: s.shaper.n,
-                    thinking_n: s.shaper.thinking_n,
-                    delivered: s.delivered,
-                    passes: s.passes,
-                    closed_early: s.shaper.reply.once.closed_early,
-                    parser_state: format!("{:?}", s.shaper.parser.state()),
-                    parser_buf_chars: s.shaper.parser.buf().chars().count(),
-                    detok_pending: s.shaper.detok.pending(),
-                };
-                let recent = s.recent.iter().copied().collect::<Vec<_>>();
+                let trace_state = (s.shaper.n > 0 && s.delivered.content_chars == 0 && s.delivered.tool_events == 0)
+                    .then(|| {
+                        let facts = TraceFacts {
+                            n: s.shaper.n,
+                            thinking_n: s.shaper.thinking_n,
+                            delivered: s.delivered,
+                            passes: s.passes,
+                            closed_early: s.shaper.reply.once.closed_early,
+                            parser_state: format!("{:?}", s.shaper.parser.state()),
+                            parser_buf_chars: s.shaper.parser.buf().chars().count(),
+                            detok_pending: s.shaper.detok.pending(),
+                            finish: String::new(),
+                        };
+                        let recent = s.recent.iter().copied().collect::<Vec<_>>();
+                        (facts, recent)
+                    });
                 let (fin_events, done) = s.shaper.finish();
                 let mut delta = Delta::default();
                 if !s.opening_out {
@@ -475,10 +480,6 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 s.calls.apply(extras, &mut delta);
                 s.calls.apply(fin_events, &mut delta);
                 s.delivered.add(&delta);
-                trace_facts.delivered = s.delivered;
-                if let Some(trace) = empty_reply_trace(trace_tok, &recent, trace_facts) {
-                    trace.log();
-                }
                 let reason = if continue_gap {
                     // A pass the sink cannot run: Python's no-room close keeps the finish at
                     // length (S2191-2192 / S2221-2222).
@@ -492,6 +493,13 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                         _ => FinishReason::Length,
                     }
                 };
+                if let Some((mut trace_facts, recent)) = trace_state {
+                    trace_facts.delivered = s.delivered;
+                    trace_facts.finish = reason.as_str().to_string();
+                    if let Some(trace) = empty_reply_trace(trace_tok, &recent, trace_facts) {
+                        trace.log();
+                    }
+                }
                 // IR-1 / IR-2: the `DoneInfo`'s `thinking_n` and `stop_sequence`
                 // (S2381-2383) ride on the `SinkEnd` on every path, the
                 // Continue->Length one included (the `done` is read whole).
