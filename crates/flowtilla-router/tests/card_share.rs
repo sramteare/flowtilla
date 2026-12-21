@@ -22,8 +22,8 @@ use flowtilla_router::bounds::{QUEUE_DEADLINE, WORKER_BACKOFF_S};
 use flowtilla_router::choice;
 use flowtilla_router::core::state::{Config, Placement};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, Hold, HoldState, ModelId, OpKind, OpResult, ReplicaId, ReplicaState, Turn, TurnId, TurnKind,
-    TurnState,
+    Card, Effect, Event, Hold, HoldState, ModelId, OpKind, OpResult, ReplicaId, ReplicaState, SwapNote, Turn, TurnId,
+    TurnKind, TurnState,
 };
 use flowtilla_router::driver::Driver;
 
@@ -182,7 +182,8 @@ fn started_op(driver: &Driver) -> Option<(flowtilla_router::core::types::OpId, O
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .find(|(op, _)| core.ops.contains_key(op))
 }
@@ -240,6 +241,20 @@ fn fallback_lines(effects: &[Effect]) -> Vec<String> {
         .lines()
         .filter(|line| line.contains("card-share:") && line.contains("cannot join"))
         .map(str::to_string)
+        .collect()
+}
+
+/// The swap notes (W3) among the driver's effects, in order.
+fn notes(effects: &[Effect]) -> Vec<SwapNote> {
+    effects
+        .iter()
+        .filter_map(|effect| {
+            if let Effect::SwapNote(note) = effect {
+                Some(note.clone())
+            } else {
+                None
+            }
+        })
         .collect()
 }
 
@@ -624,6 +639,17 @@ fn grown_resident_swaps_with_the_free_fallback_line_and_shares_again_when_free()
         fallback_lines(driver.effects_since(mark)),
         vec!["[server] card-share: B cannot join A on card 0: free 1000 MiB < budget 40000 MiB; swapping".to_string()],
         "the fallback line names the free reading, read before A was ended"
+    );
+    assert_eq!(
+        notes(driver.effects_since(mark)),
+        vec![SwapNote {
+            kind: "cannot_join",
+            model: "B".to_string(),
+            cards: "0".to_string(),
+            for_model: "A".to_string(),
+            message: "card-share: B cannot join A on card 0: free 1000 MiB < budget 40000 MiB; swapping".to_string(),
+        }],
+        "the fallback says one cannot-join note beside its line"
     );
     answer_open(&mut driver);
     assert_eq!(driver.core().residents, vec![b], "B replaced A");

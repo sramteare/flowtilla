@@ -84,7 +84,8 @@ fn chat(driver: &mut Driver, model: ModelId) -> Vec<Effect> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .expect("the join opened a load");
     let effects = driver.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
@@ -113,7 +114,8 @@ fn logged(effects: &[Effect], needle: &str) -> Vec<String> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }

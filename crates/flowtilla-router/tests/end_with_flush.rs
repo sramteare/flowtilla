@@ -569,7 +569,8 @@ fn on_stop_emits_no_kill_in_any_state() {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect();
     assert!(
@@ -1061,7 +1062,8 @@ fn use_placement_on_a_resident_opens_an_unload_instead_of_a_kill() {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect();
     assert_eq!(
@@ -1382,7 +1384,8 @@ fn a_resident_head_moved_in_a_swap_loads_on_the_new_placement_after_its_end_answ
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     });
     let Some(load_op) = load_op else {
         panic!("after the end answers, the head loads on the new placement: {answered:?}");
@@ -1650,7 +1653,8 @@ fn a_held_card_resident_is_drained_by_the_hold_and_then_picks_another_card() {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     });
     if let Some(load_op) = load_op {
         driver.complete_op(load_op, Ok(OpResult::Loaded { measured_mib: None }));

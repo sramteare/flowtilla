@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use crate::choice::{self, Reason};
 use crate::core::state::{Core, ReplaceKind};
 use crate::core::transitions::{hold_is_terminal, may_end_model};
-use crate::core::types::{Effect, HoldState, ModelId, PlacementId, ReplicaId, ReplicaState, Turn, TurnKind};
+use crate::core::types::{Effect, HoldState, ModelId, PlacementId, ReplicaId, ReplicaState, SwapNote, Turn, TurnKind};
 
 /// Run after every event that decides (before the worker pass).
 ///
@@ -81,11 +81,17 @@ pub fn after_event(core: &mut Core, now: Instant) -> Vec<Effect> {
                     core.last_shrink_at = Some(now);
                     let grower = name_of(core, grower);
                     let evictee = name_of(core, evictee);
-                    effects.push(Effect::Log {
-                        line: format!(
-                            "[server] {grower}: drain cancelled: the idle unload of {evictee} did not end it"
-                        ),
-                    });
+                    let line =
+                        format!("[server] {grower}: drain cancelled: the idle unload of {evictee} did not end it");
+                    effects.push(Effect::Log { line: line.clone() });
+                    push_note(
+                        &mut effects,
+                        "drain_cancelled",
+                        grower.clone(),
+                        String::new(),
+                        String::new(),
+                        &line,
+                    );
                 } else if !core
                     .replacing
                     .get(&grower)
@@ -192,9 +198,16 @@ fn shrink_mark(core: &mut Core, effects: &mut Vec<Effect>) {
             .map_or_else(Vec::new, |entry| entry.placements.clone());
         let count = placements.len();
         let j = placements.iter().position(|id| *id == q).map_or(1, |pos| pos + 1);
-        effects.push(Effect::Log {
-            line: format!("[server] {name}: will reload on placement {j} of {count} once it is ended (shrink)"),
-        });
+        let line = format!("[server] {name}: will reload on placement {j} of {count} once it is ended (shrink)");
+        effects.push(Effect::Log { line: line.clone() });
+        push_note(
+            effects,
+            "shrink",
+            name.clone(),
+            placement_cards(core, q),
+            String::new(),
+            &line,
+        );
     }
 }
 
@@ -757,9 +770,16 @@ fn cancel_drain(core: &mut Core, model: ModelId, why: &str, effects: &mut Vec<Ef
     core.replacing.remove(&model);
     core.drain_since.remove(&model);
     let name = name_of(core, model);
-    effects.push(Effect::Log {
-        line: format!("[server] {name}: drain cancelled: {why}"),
-    });
+    let line = format!("[server] {name}: drain cancelled: {why}");
+    effects.push(Effect::Log { line: line.clone() });
+    push_note(
+        effects,
+        "drain_cancelled",
+        name.clone(),
+        String::new(),
+        String::new(),
+        &line,
+    );
 }
 
 /// Cancel a drain at its wait bound: drop the entry, remember the model in
@@ -774,16 +794,12 @@ fn cancel_drain_timed_out(
     running: u64,
     effects: &mut Vec<Effect>,
 ) {
-    core.replacing.remove(&model);
-    core.drain_since.remove(&model);
     core.drain_gave_up.insert(model);
-    let name = name_of(core, model);
-    effects.push(Effect::Log {
-        line: format!(
-            "[server] {name}: drain cancelled: {running} turn(s) still running after {} s",
-            now.duration_since(since).as_secs()
-        ),
-    });
+    let why = format!(
+        "{running} turn(s) still running after {} s",
+        now.duration_since(since).as_secs()
+    );
+    cancel_drain(core, model, &why, effects);
 }
 
 /// True where a drain may not continue: as [`grow_blocked`], but the drain's
@@ -849,9 +865,16 @@ fn evict_one(
     let evictee_name = name_of(core, evictee);
     let idle_since = idle_since(core, evictee);
     let secs = idle_since.map_or(0, |since| now.duration_since(since).as_secs());
-    effects.push(Effect::Log {
-        line: format!("[server] {grower_name}: grow-evict: unloading idle {evictee_name} (idle {secs} s) to re-place from placement {from} to {to} of {count}"),
-    });
+    let line = format!("[server] {grower_name}: grow-evict: unloading idle {evictee_name} (idle {secs} s) to re-place from placement {from} to {to} of {count}");
+    effects.push(Effect::Log { line: line.clone() });
+    push_note(
+        effects,
+        "grow_evict",
+        evictee_name.clone(),
+        placement_cards(core, target),
+        grower_name.clone(),
+        &line,
+    );
     true
 }
 
@@ -893,9 +916,16 @@ fn begin_grow(
         return false;
     }
     let (name, from, to, count) = placement_positions(core, model, standing, target);
-    effects.push(Effect::Log {
-        line: format!("[server] {name}: re-placing from placement {from} to {to} of {count} (grow)"),
-    });
+    let line = format!("[server] {name}: re-placing from placement {from} to {to} of {count} (grow)");
+    effects.push(Effect::Log { line: line.clone() });
+    push_note(
+        effects,
+        "grow",
+        name.clone(),
+        placement_cards(core, target),
+        String::new(),
+        &line,
+    );
     true
 }
 
@@ -994,6 +1024,35 @@ fn name_of(core: &Core, model: ModelId) -> String {
     core.models
         .get(&model)
         .map_or_else(|| model.0.to_string(), |entry| entry.name.clone())
+}
+
+/// The `", "`-joined cards of `placement`, empty when unknown (W3 notes).
+fn placement_cards(core: &Core, placement: PlacementId) -> String {
+    core.placements
+        .get(&placement)
+        .and_then(|one| one.cards.as_ref())
+        .map_or_else(String::new, |cards| {
+            cards.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+        })
+}
+
+/// Push the [`SwapNote`] for a `[server]` line just logged (W3): the line
+/// without its prefix is the note's message.
+fn push_note(
+    effects: &mut Vec<Effect>,
+    kind: &'static str,
+    model: String,
+    cards: String,
+    for_model: String,
+    line: &str,
+) {
+    effects.push(Effect::SwapNote(SwapNote {
+        kind,
+        model,
+        cards,
+        for_model,
+        message: line.strip_prefix("[server] ").unwrap_or(line).to_string(),
+    }));
 }
 
 /// Arm the core's next deadline at `at` or earlier (M9: a deadline that has

@@ -74,7 +74,8 @@ fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -94,7 +95,8 @@ fn released(effects: &[Effect]) -> Vec<(Vec<Card>, Option<String>)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }

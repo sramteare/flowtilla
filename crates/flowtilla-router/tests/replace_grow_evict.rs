@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use flowtilla_router::core::state::{Config, Model, Placement, ReplaceKind, Replica};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, ModelId, Need, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState, TurnId,
-    TurnState, Unload,
+    Card, Effect, Event, ModelId, Need, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState,
+    SwapNote, TurnId, TurnState, Unload,
 };
 use flowtilla_router::driver::Driver;
 
@@ -195,6 +195,20 @@ fn logged_count(driver: &Driver, needle: &str) -> usize {
         .count()
 }
 
+/// The swap notes (W3) among the driver's effects, in order.
+fn notes(effects: &[Effect]) -> Vec<SwapNote> {
+    effects
+        .iter()
+        .filter_map(|effect| {
+            if let Effect::SwapNote(note) = effect {
+                Some(note.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn setup(evict: bool) -> (Driver, ModelId, Vec<PlacementId>, ModelId) {
     let mut driver = Driver::new(config(evict));
     let (q, _) = add(&mut driver, "Q", Some(1), &[], None);
@@ -236,6 +250,19 @@ fn a_busy_model_evicts_an_idle_resident_and_grows() {
     request_ended(&mut driver, t);
     assert!(unload_started(&driver, q));
     assert_eq!(logged_count(&driver, "grow-evict: unloading idle Q"), 1);
+    let evicts: Vec<SwapNote> = notes(driver.effects())
+        .into_iter()
+        .filter(|note| note.kind == "grow_evict")
+        .collect();
+    assert_eq!(evicts.len(), 1, "one grow-evict note: {evicts:?}");
+    assert_eq!(evicts[0].model, "Q", "the note is about the evictee");
+    assert_eq!(evicts[0].for_model, "D", "done for the grower");
+    assert_eq!(evicts[0].cards, "0, 1");
+    assert!(
+        evicts[0].message.starts_with("D: grow-evict: unloading idle Q"),
+        "{}",
+        evicts[0].message
+    );
     answer_open(&mut driver);
     assert_eq!(active(&driver, d), Some(d_placements[0]));
     assert!(!driver.core().residents.contains(&q));

@@ -112,7 +112,8 @@ fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -132,7 +133,8 @@ fn started_ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -156,7 +158,8 @@ fn logs(effects: &[Effect]) -> String {
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
-            | Effect::TotalsReset { .. } => None,
+            | Effect::TotalsReset { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -215,7 +218,8 @@ fn cards_view(driver: &mut Driver) -> Vec<CardRow> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .expect("the GET answers its rows")
 }
@@ -875,7 +879,8 @@ fn a_holder_exiting_during_load_beside_leaves_the_worker_alive() {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .expect("the load beside started its op");
     assert!(driver.core().swap.is_some(), "the swap under way stands");
@@ -1079,7 +1084,8 @@ fn a_parked_model_on_a_held_card_is_placed_again_without_a_deadlock() {
                 | Effect::ApplyVramReserve { .. }
                 | Effect::RequestAccounted { .. }
                 | Effect::TotalsReset { .. }
-                | Effect::Log { .. } => None,
+                | Effect::Log { .. }
+                | Effect::SwapNote(_) => None,
             })
             .find(|(op, _)| driver.core().ops.contains_key(op))
         else {

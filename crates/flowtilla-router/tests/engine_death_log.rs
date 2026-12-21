@@ -1114,7 +1114,8 @@ fn last_load_op(effects: &[Effect]) -> OpId {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .expect("a load op was started")
 }
@@ -1160,7 +1161,8 @@ fn did_not_load_lines(effects: &[Effect]) -> Vec<String> {
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
-            | Effect::TotalsReset { .. } => None,
+            | Effect::TotalsReset { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }

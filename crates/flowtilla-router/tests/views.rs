@@ -784,7 +784,8 @@ fn open_op(effects: &[Effect]) -> (flowtilla_router::core::types::OpId, OpKind) 
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .expect("the step opened an op")
 }
@@ -879,7 +880,8 @@ fn reload_after_idle_unload_loads_through_the_same_state() {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .expect("the join opened the reload");
     assert_eq!(kind, OpKind::Load, "a cold engine loads");
@@ -909,7 +911,8 @@ fn load_op(effects: &[Effect]) -> flowtilla_router::core::types::OpId {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .expect("the join opened a load")
 }

@@ -144,7 +144,8 @@ fn started(effects: &[Effect]) -> Vec<(OpId, ReplicaId, OpKind)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -164,7 +165,8 @@ fn failed(effects: &[Effect]) -> Vec<TurnId> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -183,7 +185,8 @@ fn logs(effects: &[Effect]) -> Vec<String> {
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
-            | Effect::TotalsReset { .. } => None,
+            | Effect::TotalsReset { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
