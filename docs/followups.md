@@ -5,6 +5,9 @@ LOW review findings that did not block a commit. Newest first.
 ## Router keeps a live resident on a held card (2026-12-21)
 
 - `crates/flowtilla-router/src/choice.rs::place` keeps a model whose engine is live (`Resident`, `Loading` or `Parked`) on its active placement, even when its pick went stale and its active card became held. This diverges from `serve/router.py::Router._place`'s code (not its docstring, which says a model whose active placement is live keeps what it has): the Python code re-picks in R1.7 step 2 and ends the engine synchronously through `serve/service.py::Service.use` into `swap_out`, which the Rust core cannot do synchronously, so moving `active` first would meet the replica mid-unload. The hold on that card instead ends the resident through the hold's drain (rule R2.4, a graceful unload), after which the model picks again. A parity sweep must not change this back. — open (by design; revisit only with a synchronous move)
+- LOW (Opus review of stability (a)): a card "held" only by an outside process (rule R1.1(b), over `outside_mib`, no card hold) has no drain, so a live resident with a stale pick now stays on that busy card, where `serve/router.py::Router._placement_of` step 2 would move it. Not starvation (no holder waits). — open
+- LOW (same review): the live check in `choice::place` counts a `Parked` replica of the model wherever it is parked; it matters only if a parked copy can stand outside the model cache, which no path does today. — open
+- LOW (same review): the `end_with_flush.rs` core-level stop tests assert only that no kill is emitted; the positive "the engine is closed" checks live in the actor-level tests of the same file. `engine/tests/disk_tier_unload.rs` runs about 25 s of real time. — open
 
 ## swap_log task id under plain cargo test (2026-12-21, found while testing #319)
 
