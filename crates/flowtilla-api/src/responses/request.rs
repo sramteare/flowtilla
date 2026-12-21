@@ -51,8 +51,8 @@ use serde_json::{json, Map, Value};
 
 use crate::errors::py_string;
 use crate::openai::request::{
-    budget_tokens, check_format, effort_kind, grammar_of, py_repr, require_grammar, sampling_of, stop_of,
-    tool_choice_of, truthy, video_option, with_defaults, ChatDefaults,
+    budget_tokens, check_format, effort_kind, grammar_of, py_repr, render_format, require_grammar, sampling_of,
+    stop_of, tool_choice_of, truthy, video_option, with_defaults, ChatDefaults,
 };
 
 /// Our own reasoning replay strings; others' are ignored
@@ -317,6 +317,7 @@ pub fn responses_request(
             tools,
             tool_choice,
             grammar,
+            response_format: render_format(&format),
             session,
             pin_session: false,
             reasoning,

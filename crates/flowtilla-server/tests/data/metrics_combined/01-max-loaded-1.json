@@ -1,0 +1,86 @@
+{
+ "name": "01-max-loaded-1",
+ "input": {
+  "now": 1765411200.0,
+  "max_loaded": 1,
+  "shown": "model-a",
+  "services": [
+   {
+    "model": "model-a",
+    "loaded": true,
+    "loading": false,
+    "asleep": false,
+    "status": {},
+    "live_reqs": [],
+    "history": [
+     {
+      "time": 1765411160.0,
+      "prompt_tokens": 512,
+      "output_tokens": 64
+     }
+    ],
+    "rate": 0.0,
+    "base_live": {
+     "state": "idle",
+     "tok_s": null,
+     "queued": 0,
+     "queue": []
+    },
+    "base_requests": []
+   },
+   {
+    "model": "model-b",
+    "loaded": true,
+    "loading": false,
+    "asleep": false,
+    "status": {
+     "busy": true,
+     "started": 1765411190.0,
+     "prompt_tokens": 512,
+     "generated": 128,
+     "first_token": 1765411191.0,
+     "phase": "answering"
+    },
+    "live_reqs": [
+     {
+      "busy": true,
+      "started": 1765411190.0,
+      "prompt_tokens": 512,
+      "generated": 128,
+      "first_token": 1765411191.0,
+      "phase": "answering"
+     }
+    ],
+    "history": [
+     {
+      "time": 1765411180.0,
+      "prompt_tokens": 512,
+      "output_tokens": 128
+     }
+    ],
+    "rate": 12.5,
+    "base_live": {
+     "state": "generating",
+     "tok_s": 12.5,
+     "queued": 0,
+     "queue": []
+    },
+    "base_requests": []
+   }
+  ],
+  "active": [
+   "model-a",
+   "model-b"
+  ]
+ },
+ "expected": {
+  "live": {
+   "state": "idle",
+   "tok_s": null,
+   "queued": 0,
+   "queue": []
+  },
+  "requests": [],
+  "slots": []
+ }
+}

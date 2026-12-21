@@ -250,12 +250,15 @@ security = []
 # reaches a handler.
 telemetry = ["telemetry::hw", "telemetry::registry", "telemetry::monitor"]
 "telemetry::assemble" = [
+  "telemetry::combined",
   "telemetry::hw",
   "telemetry::monitor",
   "telemetry::prom",
   "telemetry::registry",
   "telemetry::totals",
 ]
+# The combined console metrics: a leaf - it reaches no other module.
+"telemetry::combined" = []
 "telemetry::hw" = ["telemetry::registry"]
 # `live_input` turns the live state into the `/metrics` input (TM10b, lane A):
 # it reads the engine facts and keeps the per-model totals over `totals`'s file
