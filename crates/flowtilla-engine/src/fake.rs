@@ -25,9 +25,10 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SlotRow, SlotTable,
-    SpawnReport, Spawned, TraceDump,
+    Backend, CacheFigures, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SlotRow,
+    SlotTable, SpawnReport, Spawned, TraceDump,
 };
+use crate::basalt::wire::CacheValue;
 use crate::capabilities::Capabilities;
 use crate::fake_api::{FakeLog, FaultInjector, FaultOp, Gate, LogEvent, GATE_WAIT_S};
 use crate::generate::{channel, FinishReason, GenRequest, GenStream, Lease, Producer, Prompt, Timings, Usage};
@@ -72,6 +73,9 @@ struct Config {
     /// The scripted answer of `Backend::trace` (P4.11); `None` keeps the
     /// trait default (`Unsupported("trace")`).
     trace_answer: Option<FakeTrace>,
+    /// The scripted answer of `Backend::clear_cache`; `None` keeps the trait
+    /// default (`Unsupported("clear_cache")`).
+    cache_answer: Option<FakeCache>,
 }
 
 /// What the fake's `Backend::slots` answers (TG1b-1 round 2, hook 2): the
@@ -125,6 +129,21 @@ pub enum FakeTrace {
     /// The dump never resolves (`std::future::pending()`): a hung engine.
     Hang,
     /// The dump answers with this engine error verbatim.
+    Error(EngineError),
+}
+
+/// What the fake's `Backend::clear_cache` answers: the conversation-cache
+/// figures a test drives the cache-clear operation with. Unset (the builder's
+/// default) keeps the trait default, `Unsupported("clear_cache")`.
+#[derive(Clone, Debug)]
+pub enum FakeCache {
+    /// The engine returns these cache figures.
+    Figures(Vec<(String, CacheValue)>),
+    /// The engine refuses the clear with `message` (`CACHE ERR <why>`).
+    Refused(String),
+    /// The answer never resolves (`std::future::pending()`): a hung engine.
+    Hang,
+    /// The answer is this engine error verbatim.
     Error(EngineError),
 }
 
@@ -237,6 +256,7 @@ impl FakeBackend {
                 slots_answer: FakeSlots::Unsupported,
                 queue_depth: None,
                 trace_answer: None,
+                cache_answer: None,
             },
             log: None,
             faults: None,
@@ -816,6 +836,36 @@ impl Backend for FakeBackend {
         }
     }
 
+    /// The scripted conversation-cache answer: [`FakeCache`] says what
+    /// `Backend::clear_cache` answers. Unset keeps the trait default
+    /// (`Unsupported("clear_cache")`) - the Python's `hasattr` check first - and a
+    /// scripted answer on an engine that is not up is the Python's
+    /// `alive()` check: `Died` with "the engine is not running".
+    fn clear_cache(&self) -> impl Future<Output = EngineResult<CacheFigures>> + Send {
+        let cfg = Arc::clone(&self.cfg);
+        let shared = Arc::clone(&self.shared);
+        async move {
+            let Some(answer) = &cfg.cache_answer else {
+                return Err(EngineError::Unsupported("clear_cache"));
+            };
+            if !lock(&shared.state).up {
+                return Err(EngineError::Died {
+                    note: "the engine is not running".to_string(),
+                });
+            }
+            match answer {
+                FakeCache::Figures(fields) => Ok(CacheFigures { fields: fields.clone() }),
+                FakeCache::Refused(message) => Err(EngineError::Failed {
+                    status: None,
+                    kind: "invalid_request_error".to_string(),
+                    message: message.clone(),
+                }),
+                FakeCache::Hang => std::future::pending().await,
+                FakeCache::Error(err) => Err(err.clone()),
+            }
+        }
+    }
+
     /// The fake's health: `Ready` while it is up, `Failed` with its death note
     /// once it has died, `Loading` before its first start (a fake has no
     /// starting state of its own: `start` either comes up or fails).
@@ -1290,6 +1340,15 @@ impl FakeBackendBuilder {
         self
     }
 
+    /// The scripted answer of `Backend::clear_cache`: the conversation-cache
+    /// figures the cache-clear operation reads. The default is unset: the trait
+    /// default, `Unsupported("clear_cache")`.
+    #[must_use]
+    pub fn clear_cache(mut self, answer: FakeCache) -> Self {
+        self.cfg.cache_answer = Some(answer);
+        self
+    }
+
     /// Override the bounded gate wait (only for testing the bound itself).
     #[must_use]
     pub fn gate_wait(mut self, wait: Duration) -> Self {
@@ -1501,7 +1560,8 @@ impl FakeBackendBuilder {
 #[cfg(test)]
 mod trace_default_tests {
     use super::*;
-    use crate::backend::TraceDump;
+    use crate::backend::{CacheFigures, TraceDump};
+    use crate::basalt::wire::CacheValue;
     use crate::generate::GenRequest;
 
     /// A backend that forwards every required method to a fake but does
@@ -1567,5 +1627,65 @@ mod trace_default_tests {
     async fn fake_trace_unset_answers_unsupported() {
         let backend = FakeBackend::builder("basalt").build();
         assert_eq!(backend.trace().await, Err(EngineError::Unsupported("trace")));
+    }
+
+    #[tokio::test]
+    async fn clear_cache_default_answers_unsupported() {
+        let backend = Delegating(FakeBackend::builder("basalt").build());
+        let answer: EngineResult<CacheFigures> = backend.clear_cache().await;
+        assert_eq!(answer, Err(EngineError::Unsupported("clear_cache")));
+    }
+
+    #[tokio::test]
+    async fn fake_clear_cache_unset_answers_unsupported() {
+        let backend = FakeBackend::builder("basalt").build();
+        assert_eq!(
+            backend.clear_cache().await,
+            Err(EngineError::Unsupported("clear_cache"))
+        );
+    }
+
+    fn running_cache_backend(answer: FakeCache) -> FakeBackend {
+        let backend = FakeBackend::builder("basalt").clear_cache(answer).build();
+        lock(&backend.shared.state).up = true;
+        backend
+    }
+
+    #[tokio::test]
+    async fn fake_clear_cache_returns_figures() {
+        let fields = vec![
+            ("conversations".to_string(), CacheValue::Int(3)),
+            ("ram_mib".to_string(), CacheValue::Int(120)),
+            ("disk_conversations".to_string(), CacheValue::Int(2)),
+            ("disk_mib".to_string(), CacheValue::Int(900)),
+        ];
+        let backend = running_cache_backend(FakeCache::Figures(fields.clone()));
+        assert_eq!(backend.clear_cache().await, Ok(CacheFigures { fields }));
+    }
+
+    #[tokio::test]
+    async fn fake_clear_cache_refusal_is_failed() {
+        let backend = running_cache_backend(FakeCache::Refused("the cache is off".to_string()));
+        assert_eq!(
+            backend.clear_cache().await,
+            Err(EngineError::Failed {
+                status: None,
+                kind: "invalid_request_error".to_string(),
+                message: "the cache is off".to_string(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn fake_clear_cache_not_up_is_died() {
+        let backend = FakeBackend::builder("basalt")
+            .clear_cache(FakeCache::Figures(Vec::new()))
+            .build();
+        assert_eq!(
+            backend.clear_cache().await,
+            Err(EngineError::Died {
+                note: "the engine is not running".to_string(),
+            })
+        );
     }
 }

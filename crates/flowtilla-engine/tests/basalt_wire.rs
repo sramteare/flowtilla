@@ -10,7 +10,8 @@ use serde_json::Value;
 
 use flowtilla_engine::basalt::wire::{bdone_last, note_bdone, parse_done, py_split, Last};
 use flowtilla_engine::basalt::wire::{
-    cache_answer, CacheRefusal, CacheValue, Command, EngineLine, EngineLine::*, Ids, PmatchEntry,
+    cache_answer, py_decimal_digit_ranges, py_other_digit_ranges, CacheRefusal, CacheValue, Command, EngineLine,
+    EngineLine::*, Ids, PmatchEntry,
 };
 
 fn parse(s: &str) -> EngineLine {
@@ -829,6 +830,28 @@ fn cache_clear_answers_match_the_python_golden() {
             assert_eq!(text, line.trim(), "{line:?}");
         }
     }
+}
+
+#[test]
+fn cache_clear_digit_tables_match_the_python_golden() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/cache_clear/answers.json");
+    let golden: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let ranges = |key| {
+        golden[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|range| {
+                let range = range.as_array().unwrap();
+                (
+                    u32::try_from(range[0].as_u64().unwrap()).unwrap(),
+                    u32::try_from(range[1].as_u64().unwrap()).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(py_decimal_digit_ranges().to_vec(), ranges("decimal_ranges"));
+    assert_eq!(py_other_digit_ranges().to_vec(), ranges("other_digit_ranges"));
 }
 
 #[test]

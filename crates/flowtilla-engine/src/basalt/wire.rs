@@ -65,6 +65,8 @@ impl std::fmt::Display for CacheRefusal {
 
 impl std::error::Error for CacheRefusal {}
 
+/// Generated from Python's `unicodedata` (see the golden's `python_version`); the `cache_clear` golden
+/// test fails if they drift.
 const PY_DECIMAL_DIGIT_RANGES: &[(u32, u32)] = &[
     (48, 57),
     (1632, 1641),
@@ -132,6 +134,8 @@ const PY_DECIMAL_DIGIT_RANGES: &[(u32, u32)] = &[
     (130_032, 130_041),
 ];
 
+/// Generated from Python's `unicodedata` (see the golden's `python_version`); the `cache_clear` golden
+/// test fails if they drift.
 const PY_OTHER_DIGIT_RANGES: &[(u32, u32)] = &[
     (178, 179),
     (185, 185),
@@ -154,6 +158,18 @@ const PY_OTHER_DIGIT_RANGES: &[(u32, u32)] = &[
     (69714, 69722),
     (127_232, 127_242),
 ];
+
+#[doc(hidden)]
+#[must_use]
+pub fn py_decimal_digit_ranges() -> &'static [(u32, u32)] {
+    PY_DECIMAL_DIGIT_RANGES
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn py_other_digit_ranges() -> &'static [(u32, u32)] {
+    PY_OTHER_DIGIT_RANGES
+}
 
 fn py_decimal_digit(c: char) -> Option<u32> {
     let cp = c as u32;

@@ -17,6 +17,7 @@ test), never typed.
 import argparse
 import json
 import os
+import platform
 import queue
 import subprocess
 import sys
@@ -110,6 +111,27 @@ def build_routes():
     return [{"route_line": line, "to_cache": line.startswith("CACHE ")} for line in ROUTE_LINES]
 
 
+def collapsed_ranges(predicate):
+    ranges = []
+    start = None
+    for codepoint in range(sys.maxunicode + 1):
+        if predicate(chr(codepoint)):
+            if start is None:
+                start = codepoint
+        elif start is not None:
+            ranges.append([start, codepoint - 1])
+            start = None
+    if start is not None:
+        ranges.append([start, sys.maxunicode])
+    return ranges
+
+
+def build_digit_ranges():
+    decimal = collapsed_ranges(lambda c: c.isdecimal())
+    other = collapsed_ranges(lambda c: c.isdigit() and not c.isdecimal())
+    return decimal, other
+
+
 def header():
     commit = subprocess.run(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
@@ -128,10 +150,14 @@ def main():
                     help="regenerate in memory, compare byte for byte with the file on disk")
     args = ap.parse_args()
 
+    decimal_ranges, other_digit_ranges = build_digit_ranges()
     text = dumps({
         "header": header(),
         "answers": build_answers(),
         "routes": build_routes(),
+        "decimal_ranges": decimal_ranges,
+        "other_digit_ranges": other_digit_ranges,
+        "python_version": platform.python_version(),
     })
     if args.check:
         try:
