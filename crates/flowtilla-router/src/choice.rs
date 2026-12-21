@@ -708,6 +708,21 @@ fn groups_of(core: &Core, model: ModelId) -> Vec<Group> {
 /// itself and the walk ends.
 fn cards_of(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Cards {
     let entry = core.models.get(&model)?;
+    // A resident's engine stands on its active placement, so its cards are
+    // that placement's cards and it never needs a pick. Going through
+    // `placement_of` here would re-pick (R1.7 step 2) when a stale entry in
+    // `core.choice` meets a held active placement, and that pick reads the
+    // other residents through `free_of` / `load_of` back into `cards_of`,
+    // recursing until the stack overflows (docs/followups.md, #298
+    // follow-up). For every other resident `placement_of` already answers
+    // its standing placement (R1.7 steps 1 and 3), so only the step-2 case
+    // changes: a resident whose pick went stale is read where its engine
+    // really is.
+    if core.residents.contains(&model) {
+        if let Some(active) = entry.active {
+            return placement_cards(core, active);
+        }
+    }
     if !entry.placements.is_empty() {
         let before = before_of(waiting_before, model);
         let (placement, _) = placement_of(core, model, before)?;
