@@ -35,7 +35,7 @@ Scope is exactly one of (the two `beyond` tags only in §11):
 | `GET /` | handler.py:551 | stats page `web/index.html` | ui/ops |
 | `GET /web/<file>` | handler.py:480 | static assets (css/js/png/svg) from `serve/web`, no subdirs | ui/ops |
 | `GET /fonts/<file>.woff2` | handler.py:466 | bundled fonts | ui/ops |
-| `GET /api-monitor` | handler.py:497 | request monitor page (`monitor.html`), no key needed (inert without data) | ui/ops |
+| `GET /api-monitor` | `serve/handler.py::Handler.do_GET` | shell `index.html` (in v0.10.0 there is no separate `monitor.html`; one shell serves both `/` and `/api-monitor`), no key needed (inert without data) | ui/ops |
 | `GET /api/monitor[?id=]` | handler.py:505 | monitor records of every model, or one request by id (404 if unknown) | ui/ops |
 | `POST /api/monitor/clear` | handler.py:630 | clear the monitor rings (own-page, JSON, control body) | ui/ops |
 | `GET /metrics[?model=&format=]` | handler.py:514 | JSON metrics of the shown or named model; Prometheus text when Accept/`format` asks (`wants_prometheus`) | ui/ops |
@@ -418,7 +418,7 @@ All rows are basalt scope. The Flowtilla equivalent is chat templates and parser
 |---|---|---|---|
 | stats page | web/index.html, app.js | hero (speed, where the experts live), model list with Load/Unload/state (Asleep, parked), swap and loading states, startup check progress; tabs: Requests, Slots, Hardware, Logs (`app.js:282`); totals and pricing dialog; API-key Connect; live through `/api/state/stream` | ui/ops |
 | logs pane | web/logs.js, index.html | All / Warnings filter, jump to latest, ticker (key L) | ui/ops |
-| request monitor | web/monitor.html, monitor.js | request list with filter; input, output, reasoning, tool calls, raw response per request; Clear all; API key field | ui/ops |
+| request monitor | web/index.html (shell, serves `/api-monitor` in v0.10.0), monitor.js | request list with filter; input, output, reasoning, tool calls, raw response per request; Clear all; API key field | ui/ops |
 | UI state publisher | util/ui_state.py:7 | one bounded frame publisher; redraws on router or registry changes | ui/ops |
 | actions used | app.js:659, 701, 745 | `v1/load`, `v1/unload`, `api/pricing`, `api/totals-reset`, `health` | ui/ops |
 
