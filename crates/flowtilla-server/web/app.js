@@ -46,19 +46,21 @@ function drawTotals(t) {
 /* ---- Speed: each figure is a number and one 60 s chart. Best, the cache, the last prompt and the prefix hit are in the number's
    tooltip and in Requests; the per-slot lines are in Slots ---- */
 function drawHero(live, hist, reqs, best, slots, total) {
+  const T = (M && M.total) || {}, multi = !!(live.models && live.models.length > 1);
   const generating = live.state === "generating", reading = live.state === "reading";
   // the live rate while generating, else the newest finished request's that has one
   const r = reqs[0], rd = reqs.find(x => num(x.decode_tok_s)), last = rd ? rd.decode_tok_s : null;
-  const liveDec = generating && num(live.tok_s), dec = liveDec ? live.tok_s : last;
+  const liveDec = num(T.decode_tok_s) ? T.decode_tok_s > 0 : generating && num(live.tok_s), dec = liveDec ? (num(T.decode_tok_s) ? T.decode_tok_s : live.tok_s) : last;
   // the live figure is the last 2 s summed over the pool, the idle one a single request's own rate: the qualifiers say which
-  html($("#dec-k"), `${esc(BTI18N.t('hero.decode'))}${!liveDec && last != null ? `<span>${esc(BTI18N.t('hero.decodeLastRequest'))}</span>` : liveDec ? `${total > 1 ? `<span>${esc(BTI18N.t('hero.allSlots'))}</span>` : ""}<span>${esc(BTI18N.t('hero.last2s'))}</span>` : ""}`);
+  html($("#dec-k"), `${esc(BTI18N.t('hero.decode'))}${!liveDec && last != null ? `<span>${esc(BTI18N.t('hero.decodeLastRequest'))}</span>` : liveDec ? `${multi || total > 1 ? `<span>${esc(BTI18N.t(multi ? 'hero.allModels' : 'hero.allSlots'))}</span>` : ""}<span>${esc(BTI18N.t('hero.last2s'))}</span>` : ""}`);
   html($("#dec-v"), num(dec) ? `${dec.toFixed(1)}<small>tok/s</small>` : "-");
   $("#dec-v").classList.toggle("idle", !liveDec);
   $("#dec-v").style.color = liveDec ? heatAt(Math.max(.56, clamp(dec / heatTop(best.decode && best.decode.tok_s, dec), 0, 1))) : "";
   html($("#dec-chart"), miniChart(tail(hist.tok_s), liveDec ? "var(--accent)" : "var(--fg-2)", liveDec ? "var(--chart-fill-accent)" : "var(--chart-fill)", dec));
   hoverChart($("#dec-chart"), tail(hist.tok_s));
   const bd = best.decode, bp = bestRead(best, reqs), conv = M.conversation;
-  const act = slots.filter(x => x.is_processing).length;
+  const act = num(T.busy) ? T.busy : slots.filter(x => x.is_processing).length;
+  if (num(T.slots) && T.slots > 0) total = T.slots;
   text($("#dec-sub"), total > 1 ? act ? BTI18N.t('hero.slotsBusy', { total, active: act }) : BTI18N.t('hero.slotsIdle', { total }) : act ? BTI18N.t('hero.oneSlotBusy') : BTI18N.t('hero.oneSlotIdle'));
   $("#dec-v").title = [bd ? BTI18N.t('hero.bestDecodeTitle', { rate: fmt(bd.tok_s, 1), id: bd.id, tokens: fmt(bd.output_tokens), time: clock(bd.time * 1000) }) : "",
     cached(conv, live) ? BTI18N.t('hero.chatCachedLine', { n: conv.parked, gib: gib(conv.bytes) }) : ""].filter(Boolean).join("\n");
@@ -66,8 +68,8 @@ function drawHero(live, hist, reqs, best, slots, total) {
   // the live read rate while reading, else the newest finished request's that really read its prompt (a follow-up that read a
   // few tokens past its cache has no meaningful rate)
   const rp = reqs.find(realRead), lastPre = rp ? readRate(rp) : null;
-  const livePre = reading && num(live.prefill_tok_s_mean) && live.prefill_tok_s_mean > 0;
-  const pre = livePre ? live.prefill_tok_s_mean : lastPre;
+  const livePre = num(T.prefill_tok_s) ? T.prefill_tok_s > 0 : reading && num(live.prefill_tok_s_mean) && live.prefill_tok_s_mean > 0;
+  const pre = livePre ? (num(T.prefill_tok_s) ? T.prefill_tok_s : live.prefill_tok_s_mean) : lastPre;
   html($("#pre-k"), `${esc(BTI18N.t('hero.prefill'))}${!livePre && lastPre != null ? `<span>${rp === reqs[0] ? esc(BTI18N.t('hero.prefillLastRequest')) : esc(BTI18N.t('hero.lastRead'))}</span>` : ""}`);
   html($("#pre-v"), num(pre) ? `${fmt(pre)}<small>tok/s</small>` : "-");
   $("#pre-v").classList.toggle("idle", !livePre);
@@ -366,7 +368,7 @@ function drawWeights(eng, wmap) {
 }
 
 /* ---- tabs: Requests | Stats | Slots | Hardware | Logs (keys 1-5 and L; #tab=req|stats|slots|hw|logs opens one) ---- */
-const TABS = ["req", "stats", "slots", "hw", "logs"];
+const TABS = ["req", "stats", "hw", "logs"];
 const fromHash = (/tab=(\w+)/.exec(location.hash) || [])[1];
 let tab = (t => TABS.includes(t) ? t : "req")(fromHash || storeGet("basalt.tab3"));
 function setTab(t) {
@@ -378,16 +380,15 @@ $("#tabs").addEventListener("click", e => { const b = e.target.closest("button[d
 const onKey = e => {
   if (e.target.closest("input, textarea, .top") || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
-  if (k >= "1" && k <= "5") setTab(TABS[+k - 1]);
+  if (k >= "1" && k <= "4") setTab(TABS[+k - 1]);
   else if (k === "l") setTab("logs");
 };
 $("#ticker").addEventListener("click", () => setTab("logs"));
 function drawTabs(live, reqs, slots, total, G) {
-  const n = live.queued || 0, active = slots.filter(s => s.is_processing).length;
+  const n = live.queued || 0;
   // while a slot runs, busy over all; otherwise the slot count, in grey
   const T = [["req", BTI18N.t('tabs.requests'), n ? BTI18N.t('tabs.queuedBadge', { n }) : reqs.length ? String(reqs.length) : "", n ? "hot" : ""],
     ["stats", BTI18N.t('tabs.stats'), "", ""],
-    ["slots", BTI18N.t('tabs.slots'), active ? (total > 1 ? BTI18N.t('tabs.activeOf', { active, total }) : BTI18N.t('tabs.oneActive')) : total > 1 ? "" : BTI18N.t('tabs.oneSlot'), active ? "hot" : ""],
     ["hw", BTI18N.t('tabs.hardware'), G.length ? BTI18N.t(G.length === 1 ? 'tabs.gpuOne' : 'tabs.gpus', { n: G.length }) : "", ""],
     ["logs", BTI18N.t('tabs.logs'), warnCount ? BTI18N.t('tabs.warnBadge', { n: warnCount }) : logCount ? fmt(logCount) : "", warnCount ? "warn" : ""]];
   html($("#tabs"), T.map(t => `<button type="button" role="tab" data-t="${t[0]}" aria-selected="${t[0] === tab}">`
@@ -608,6 +609,7 @@ function draw() {
   const listed = live.models ? M.loaded_requests : reqs;     // the Requests tab: with several models loaded, all of theirs
   const none = models.length > 0 && !models.some(m => (m.status.value === "loaded" && m.parked_mib == null) || m.status.value === "loading");
   drawTotals(M.totals);
+  if (typeof BTOverview !== "undefined") BTOverview.draw(M);
   // no model: the screen saver takes the hero, with one line on how to load one
   $(".hero").classList.toggle("empty", none);
   $("#none").hidden = !none;
@@ -619,7 +621,6 @@ function draw() {
   // only the open pane is drawn; the others are drawn when opened
   if (tab === "req") drawReq(live, listed, total);
   else if (tab === "stats") drawStats(live, reqs);
-  else if (tab === "slots") drawSlots(slots, slots.map(s => tail((hist.slot_tok_s || [])[s.id])), reqs, total);
   else if (tab === "hw") drawHw(M.hardware || {}, M.hardware_static || {}, hist, eng);
 }
 
@@ -831,6 +832,7 @@ function start() {
   drawPanes(); draw();
   if (mapKey) easeMap();
   connectLogs();
+  if (typeof BTOverview !== "undefined") BTOverview.start();
 }
 // hidden: close the stream, stop the frames and the saver; the DOM and the log lines stay as they are
 function stop() {
@@ -839,6 +841,7 @@ function stop() {
   document.removeEventListener("visibilitychange", onVisibility);
   snapMap();
   connectLogs.stop();
+  if (typeof BTOverview !== "undefined") BTOverview.stop();
   if (XA.raf) { cancelAnimationFrame(XA.raf); XA.raf = 0; }
   saver(false);
 }

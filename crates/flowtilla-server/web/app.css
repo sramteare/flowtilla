@@ -847,7 +847,7 @@ a.tot { color: inherit; text-decoration: none; }
 /* the composer: one box holding the thinking brain and the field */
 #chat .cbox { flex: 1; min-width: 0; display: flex; align-items: flex-end; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 #chat .cbox:focus-within { border-color: var(--accent-line); }
-/* thinking and Salty: a slim row of text toggles under the composer, dim when off, accent when on */
+/* thinking and the Assistant: a slim row of text toggles under the composer, dim when off, accent when on */
 #chat .copt { flex: none; display: flex; gap: 16px; padding: 0 16px 10px; margin-top: -4px; }
 #chat .tg { display: inline-flex; align-items: center; gap: 6px; font: 500 12px/1 var(--font-sans); color: var(--fg-3); padding: 2px 0; background: none; border: 0; }
 #chat .tg .ic { width: 14px; height: 14px; }
@@ -875,7 +875,7 @@ a.tot { color: inherit; text-decoration: none; }
 #chat .pk .mi[aria-checked="true"] { color: var(--fg); }
 #chat .pk .mi .ic.zz { color: var(--accent); }
 #chat .clog { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
-/* Salty the ninja at the drawer's foot, with a speech bubble, in an empty chat; he fades out when the first message goes */
+/* the buddy at the drawer's foot, with a speech bubble, in an empty chat; it fades out when the first message goes */
 #chat .buddy { position: absolute; right: 12px; bottom: 74px; z-index: 2; display: flex; align-items: flex-end; gap: 6px; transition: opacity .35s ease, transform .35s ease; }
 #chat .buddy.gone { opacity: 0; transform: translateY(12px); pointer-events: none; visibility: hidden; transition: opacity .35s ease, transform .35s ease, visibility 0s linear .35s; }
 #chat .buddy .nin { flex: none; width: 72px; height: 72px; padding: 0; border: 0; background: none; cursor: pointer; filter: drop-shadow(0 6px 10px rgba(0, 0, 0, .6)); }
@@ -936,7 +936,7 @@ a.tot { color: inherit; text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { #chat .hx svg { animation: none; opacity: .7; } }
 #chat .tch .to.bad { color: var(--err); }
 #chat .tc .tr, #chat .tc .tb { margin: 4px 0 6px 28px; }
-/* a Salty turn folds its steps into one Working block above the answer; it opens to the step rows */
+/* an Assistant turn folds its steps into one Working block above the answer; it opens to the step rows */
 #chat .wk { margin: 0 0 10px; }
 #chat .wk .chev { flex: none; width: 6px; height: 6px; margin: 0 4px 0 auto; border: solid var(--fg-3); border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
 #chat .wkl { cursor: default; }
@@ -1044,3 +1044,42 @@ html[dir="rtl"] #chat .bb :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, td, th)
 html[dir="rtl"] .mon-tx :is(.txt, .mon-turn div, pre, p, li, blockquote) { unicode-bidi: plaintext; text-align: right; }
 html[dir="rtl"] .big { direction: ltr; unicode-bidi: isolate; text-align: right; }
 html[dir="rtl"] #chat .st { unicode-bidi: plaintext; text-align: right; }
+
+/* ---------- the Overview (overview.js): header facts, the model table with tags, the GPU and swap line, slots per model ---------- */
+:root { --tag-0: #56B4E9; --tag-0-fg: #0B0E11; --tag-1: #E69F00; --tag-1-fg: #0B0E11; --tag-2: #CC79A7; --tag-2-fg: #0B0E11; --tag-3: #0072B2; --tag-3-fg: #FFFFFF; }   /* llm-stats' Okabe-Ito tag colours, the same in both themes; each letter at 4.5:1 or more */
+#view-console { overflow-y: auto; }   /* the Overview adds rows under the hero: the console scrolls when they do not fit */
+.ov-head { flex: none; display: flex; gap: 24px; padding: 14px 0 0; font: 400 var(--fs-meta)/1.4 var(--font-mono); color: var(--fg-3); }
+.ov-head b { color: var(--fg); font-weight: 500; }
+.ov { flex: none; display: flex; flex-direction: column; gap: 12px; padding: 0 0 20px; }
+.ov-table { overflow-x: auto; }
+.ovt { width: 100%; border-collapse: collapse; font: 400 var(--fs-body)/1.5 var(--font-mono); font-variant-numeric: tabular-nums; }
+.ovt th { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); text-align: left; font: 400 var(--fs-label)/1 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--fg-3); white-space: nowrap; }
+.ovt td { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line-soft); color: var(--fg-2); white-space: nowrap; }
+.ovt td:nth-child(2) { color: var(--fg); }
+.ovt td.n, .ovt th:nth-child(n+5) { text-align: right; }
+.ovt .avg { color: var(--fg-3); }
+.ovt .ovtot td { border-top: 1px solid var(--line); border-bottom: 0; color: var(--fg); font-weight: 600; }
+.ovr .dot, .ov-slots .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--fg-3); vertical-align: 1px; }
+.ovr.st-decode .dot, .ovr.st-prefill .dot, .ovr.st-loading .dot, .ovr.st-unloading .dot, .ov-slots .sl:not(.idle) .dot { background: var(--accent); }
+.ovr.st-decode td:nth-child(3), .ovr.st-prefill td:nth-child(3), .ovr.st-loading td:nth-child(3), .ovr.st-unloading td:nth-child(3) { color: var(--accent); }
+.ovr.st-unloaded td, .ovr.st-asleep td { color: var(--fg-3); }
+.ovr.st-failed td:nth-child(3) { color: var(--err); }
+.tg { display: inline-grid; place-items: center; min-width: 20px; height: 18px; padding: 0 4px; border-radius: 4px; font: 700 11px/1 var(--font-mono); vertical-align: 1px; }
+.tg0 { background: var(--tag-0); color: var(--tag-0-fg); }
+.tg1 { background: var(--tag-1); color: var(--tag-1-fg); }
+.tg2 { background: var(--tag-2); color: var(--tag-2-fg); }
+.tg3 { background: var(--tag-3); color: var(--tag-3-fg); }
+.ov-lines { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 24px; font: 400 var(--fs-meta)/1.6 var(--font-mono); color: var(--fg-2); }
+.ov-lines b { color: var(--fg); font-weight: 500; }
+.ov-lines .swap { margin-left: auto; }
+.ov-lines .gpu { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0; }   /* the Hardware pane's .gpu is a column: undo it here */
+.ov-slots { display: flex; flex-direction: column; gap: 4px; font: 400 var(--fs-meta)/1.5 var(--font-mono); color: var(--fg-2); }
+.ov-slots .sl { container-type: normal; display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 14px; }   /* .sl is also the old Slots pane's class: reset its column layout here */
+.ov-slots .sl.idle { color: var(--fg-3); }
+.ov-slots .bar { display: inline-block; width: 80px; height: 4px; border-radius: 2px; background: var(--ink-800); overflow: hidden; }
+.ov-slots .bar i { display: block; height: 100%; background: var(--fg-2); }
+@media (max-width: 760px) {
+  .ov-head { flex-wrap: wrap; gap: 6px 16px; }
+  .ovt th:nth-child(4), .ovt td:nth-child(4), .ovt th:nth-child(8), .ovt td:nth-child(8), .ovt th:nth-child(9), .ovt td:nth-child(9) { display: none; }
+  .ov-lines .swap { flex-basis: 100%; margin-left: 0; }
+}

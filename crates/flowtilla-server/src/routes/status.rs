@@ -479,6 +479,8 @@ pub(crate) async fn ui_state_frame(shared: &Shared) -> Result<String, String> {
         };
         if let Value::Object(map) = &mut doc.value {
             map.insert("slots".to_string(), slots);
+            let total = crate::telemetry::frame_total::frame_total(map);
+            map.insert("total".to_string(), total);
         }
         return Ok(doc.to_text());
     }
@@ -506,6 +508,8 @@ pub(crate) async fn ui_state_frame(shared: &Shared) -> Result<String, String> {
     root.insert("models".to_string(), models);
     root.insert("swap".to_string(), Value::Null);
     root.insert("startup".to_string(), startup);
+    let total = crate::telemetry::frame_total::frame_total(&root);
+    root.insert("total".to_string(), total);
     Ok(py_dumps(&Value::Object(root)))
 }
 

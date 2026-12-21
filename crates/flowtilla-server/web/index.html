@@ -29,6 +29,7 @@
 <script defer src="web/chat.js"></script>
 <script defer src="web/console-kit.js"></script>
 <script defer src="web/console-panes.js"></script>
+<script defer src="web/overview.js"></script>
 <script defer src="web/app.js"></script>
 <script defer src="web/monitor.js"></script>
 <script defer src="web/shell.js"></script>
@@ -41,6 +42,7 @@
 
 <main id="view-console" tabindex="-1" aria-label="Console" data-i18n-aria-label="topbar.console">
   <!-- decode, prefill and where the experts are; with no model, the screen saver -->
+  <div class="ov-head" id="ov-head"></div>
   <section class="hero" aria-label="Speed and where the experts live" data-i18n-aria-label="static.main.heroAriaLabel">
     <div class="col dec">
       <div class="k" id="dec-k" data-i18n="static.main.decode">Decode</div>
@@ -61,6 +63,11 @@
   </section>
 
   <!-- everything else: the panel under the hero takes the height the hero leaves; tables and the log scroll inside it -->
+  <section class="ov" aria-label="Models">
+    <div class="ov-table" id="ov-table"></div>
+    <div class="ov-lines" id="ov-lines"></div>
+    <div class="ov-slots" id="ov-slots"></div>
+  </section>
   <section class="panel" aria-label="Details" data-i18n-aria-label="static.main.details">
     <nav class="tabs" aria-label="Details" data-i18n-aria-label="static.main.details">
       <div id="tabs" role="tablist"></div>
@@ -73,7 +80,6 @@
     <div class="body">
       <section class="pane" id="p-req" role="tabpanel" hidden></section>
       <section class="pane" id="p-stats" role="tabpanel" hidden></section>
-      <section class="pane" id="p-slots" role="tabpanel" hidden></section>
       <section class="pane" id="p-hw" role="tabpanel" hidden></section>
       <section class="pane logs" id="p-logs" role="tabpanel" hidden>
         <div class="lstat" id="log-status" data-i18n="static.main.connecting">Connecting</div>
