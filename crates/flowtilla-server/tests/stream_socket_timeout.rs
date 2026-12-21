@@ -117,51 +117,117 @@ fn get_request(port: u16, path: &str) -> String {
     format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
 }
 
-/// Wait (bounded) until the server has closed `socket`. The client stopped
-/// reading after the head, so its 1024-byte receive buffer holds at most a
-/// couple of KiB: a connection closed while it stalled hits EOF/reset
-/// within that much draining. A connection still open keeps streaming
-/// from the server's queued frames past any small budget, so draining
-/// past the budget proves it was not closed (a full drain would unblock
-/// hyper's write and let it close the body itself, masking the plant).
-fn wait_closed(socket: &mut Socket, bound: Duration) {
+/// The port of a `/proc/net/tcp*` address (`HEXADDR:HEXPORT`): the port
+/// is big-endian hex, so a plain `u16::from_str_radix(_, 16)` reads it
+/// directly (the address bytes, little-endian on IPv4, are not needed -
+/// the two ports identify the connection).
+#[cfg(target_os = "linux")]
+fn proc_net_tcp_port(address: &str) -> Option<u16> {
+    let (_, hex_port) = address.rsplit_once(':')?;
+    u16::from_str_radix(hex_port, 16).ok()
+}
+
+/// The state (`st`, hex) of the server-side socket for `server_port` /
+/// `client_port` in `/proc/net/tcp` (and `/proc/net/tcp6`), or `None`
+/// when no entry matches: `sl local_address rem_address st ...`, the
+/// server side having local port `server_port` and remote port
+/// `client_port` (the client's `local_addr()` port). The client-side
+/// entry has the ports swapped, so it never matches. A file that cannot
+/// be read contributes nothing.
+#[cfg(target_os = "linux")]
+fn server_socket_state(server_port: u16, client_port: u16) -> Option<String> {
+    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for line in text.lines().skip(1) {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.len() < 4
+                || proc_net_tcp_port(fields[1]) != Some(server_port)
+                || proc_net_tcp_port(fields[2]) != Some(client_port)
+            {
+                continue;
+            }
+            return Some(fields[3].to_owned());
+        }
+    }
+    None
+}
+
+/// Wait (bounded) for the server-side socket to appear `ESTABLISHED`
+/// (`01`), so the poll for its disappearance cannot pass on an entry
+/// that was never seen.
+#[cfg(target_os = "linux")]
+async fn wait_for_server_socket(server_port: u16, client_port: u16) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if server_socket_state(server_port, client_port).as_deref() == Some("01") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no ESTABLISHED server-side socket for {server_port}/{client_port} within 5 s"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Wait (bounded, polling every 200 ms) until the server-side socket is
+/// gone or its state is neither `ESTABLISHED` (`01`) nor `CLOSE_WAIT`
+/// (`08`): the kernel's `TCP_USER_TIMEOUT` abort removes the server
+/// side, so the entry disappears (or leaves `01` for a closing state)
+/// without the client socket ever being read. Reading the client would
+/// drain its receive buffer and unblock the server's write before the
+/// abort fires, masking a stalled connection, so this decision never
+/// reads it.
+#[cfg(target_os = "linux")]
+async fn wait_server_socket_closed(server_port: u16, client_port: u16, bound: Duration) {
+    let deadline = Instant::now() + bound;
+    loop {
+        match server_socket_state(server_port, client_port).as_deref() {
+            None => return,
+            Some(state) if state != "01" && state != "08" => return,
+            _ => {}
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the server-side socket for {server_port}/{client_port} stayed ESTABLISHED within the bound"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Confirm on the client side, once, after the `/proc/net/tcp` decision:
+/// a single read with a timeout. `Ok(0)`, buffered bytes, or a reset
+/// all confirm the abort already decided; only a timeout (no data, no
+/// close) contradicts it. This read comes after the decision, so it
+/// cannot unblock a server write before the abort fires.
+#[cfg(target_os = "linux")]
+fn confirm_client_closed(socket: &mut Socket) {
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .expect("read timeout");
-    let deadline = Instant::now() + bound;
-    let mut drained = 0_usize;
     let mut chunk = [0_u8; 4096];
-    loop {
-        assert!(
-            Instant::now() < deadline,
-            "the server did not close the stalled connection within the bound"
-        );
-        match socket.read(&mut chunk) {
-            Ok(0) => return,
-            Ok(n) => {
-                drained += n;
-                assert!(
-                    drained <= 16_384,
-                    "the stalled connection is still streaming ({drained} bytes drained, not closed)"
-                );
-            }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                panic!("the stalled connection is still open (no close within 5 s)")
-            }
-            Err(_) => return,
+    match socket.read(&mut chunk) {
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) =>
+        {
+            panic!("the stalled connection is still open (no close within 5 s)")
         }
+        _ => {}
     }
 }
 
 /// (a) A client that stops reading a log stream is disconnected: with the
 /// buffers filled by pushed lines, `TCP_USER_TIMEOUT` aborts the socket
-/// once sent data has stayed unacknowledged past the 5 s bound. The feed
-/// already runs past that bound; `wait_closed`'s own bound covers the rest.
+/// once sent data has stayed unacknowledged past the 5 s bound. "Closed"
+/// is decided from the server side in `/proc/net/tcp` (see
+/// [`wait_server_socket_closed`]), never by reading the client, while
+/// the feeder runs in the background and is stopped once the check
+/// passes.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn stalled_log_client_is_disconnected() {
@@ -169,8 +235,17 @@ async fn stalled_log_client_is_disconnected() {
     let port = port_of(&server);
     let (mut stream, status) = open_raw(port, &get_request(port, "/api/logs/stream"));
     assert_eq!(200, status);
-    feed_until(ring, Instant::now() + Duration::from_secs(20)).await;
-    wait_closed(&mut stream, Duration::from_secs(60));
+    let client_port = stream
+        .local_addr()
+        .expect("client local_addr")
+        .as_socket()
+        .expect("client local_addr as socket")
+        .port();
+    wait_for_server_socket(port, client_port).await;
+    let feeder = tokio::spawn(feed_until(Arc::clone(&ring), Instant::now() + Duration::from_secs(60)));
+    wait_server_socket_closed(port, client_port, Duration::from_secs(60)).await;
+    feeder.abort();
+    confirm_client_closed(&mut stream);
     drop(stream);
     let (_new, status) = open_raw(port, &get_request(port, "/api/logs/stream"));
     assert_eq!(
