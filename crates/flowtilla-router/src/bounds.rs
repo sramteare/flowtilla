@@ -170,6 +170,12 @@ pub const IDLE_PERIOD_DIVISOR: u64 = 4;
 #[allow(clippy::duration_suboptimal_units)] // the rule's table says 30 min
 pub const QUEUE_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
+/// How long a drain may hold a busy model's new turns before it gives up.
+///
+/// P6.7 extension, no Python counterpart: how long a drain may hold a busy
+/// model's new turns before it gives up; kept well under `QUEUE_DEADLINE`.
+pub const REPLACE_DRAIN_WAIT: Duration = Duration::from_secs(300);
+
 /// How long a registered engine op may run before it is failed and swept.
 ///
 /// Python: adapted: the Python bounds no engine op the router starts; the Rust

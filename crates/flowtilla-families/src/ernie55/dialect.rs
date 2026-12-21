@@ -23,8 +23,8 @@ use flowtilla_engine::shaping::{PState, ShapeParser};
 use flowtilla_models::dialect_base::Caps;
 use flowtilla_models::effort::EffortInput;
 use flowtilla_models::parse::{
-    decode_param, hold_back, py_json_dumps_text, py_json_dumps_text_value, py_lstrip, py_strip, text_kinds,
-    tool_properties, Event, EventKind, ParserState, ToolCall,
+    decode_param, hold_back, py_json_dumps_text, py_json_dumps_value, py_lstrip, py_strip, text_kinds, tool_properties,
+    Event, EventKind, ParserState, ToolCall,
 };
 use serde_json::{json, Map, Value};
 
@@ -362,9 +362,9 @@ fn content_text(content: Option<&Value>) -> String {
 /// sorts strings by code point, which is the byte order of their UTF-8).
 fn py_json(value: &Value, sort_keys: bool) -> String {
     if sort_keys {
-        py_json_dumps_text_value(&sort_keys_value(value))
+        py_json_dumps_value(&sort_keys_value(value))
     } else {
-        py_json_dumps_text_value(value)
+        py_json_dumps_value(value)
     }
 }
 
@@ -492,13 +492,13 @@ fn decoded_stream(raw: &str, schema: &Value, decoded: &Value) -> String {
                 if !matches!(&py, PyJson::Str(p) if p == s));
             if !union_refusal {
                 let py_text = py.dumps(false);
-                if py_text != py_json_dumps_text_value(decoded) {
+                if py_text != py_json_dumps_value(decoded) {
                     return py_text;
                 }
             }
         }
     }
-    py_json_dumps_text_value(decoded)
+    py_json_dumps_value(decoded)
 }
 
 // ---------------------------------------------------------------- the template

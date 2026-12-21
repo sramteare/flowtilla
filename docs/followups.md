@@ -6,6 +6,22 @@ LOW review findings that did not block a commit. Newest first.
 
 - The graceful-stop drain goes beyond basalt v0.10.0: on the first SIGTERM/SIGINT the server enters a `Settling` phase, stops admitting turn requests and waits up to `--stop-drain-s` seconds (default 300) for admitted ones to finish before the router stop. Python (`serve/server.py::main`) runs `serve/router.py::Router.stop` at once on the first signal, which cuts running replies. The bound is new (no Python option); a second signal during `Settling` skips the wait. While draining, `/health` reports `"draining": true` (with `draining_active`).
 
+## Drain, then re-place (2026-12-21)
+
+- after Drain becomes Grow with queued turns, the next `reload` drops the entry; if those turns leave before the replicas are Cold, no preload is queued (the model reloads on its next request);
+- a Shrink entry now stays while a replica is Stuck or the set is mixed Cold/Resident with a queued turn; it blocks grow and drain machine-wide (the no-queued-turn case already did);
+- if `begin_grow` fails in `drain_check`, the Drain entry is restored silently (looks unreachable);
+- an unload that keeps failing restarts the drain each round (turns are served between rounds).
+- (DeepSeek) the `reload` Shrink fix applies with the switch off too (intended: it is the live log-spam fix); a stalled ending keeps the Shrink entry, as above.
+- LOW (Opus re-review): `replace.rs::drain_check`: if `begin_grow` keeps returning false with no turn running, the drain is re-booked each pass and the wait bound never fires (it only fires while turns run); `open_unload` refusing there looks unreachable.
+- LOW (Opus re-review): `drain_check` never re-arms the wake at `since + replace_drain_wait`; if an earlier deadline consumes the wake, the drain's own is lost - harmless today only because a non-empty queue re-arms the 50 ms beat.
+- LOW (Opus re-review): startup refuses a `--replace-drain-wait-s` of 900 s or more even when `--replace-drain` is off.
+- LOW (Opus re-review): a `--replace-drain-wait-s` of 0 is accepted and cancels every drain the moment it starts.
+
+## Named flakes (2026-12-21)
+
+- `flowtilla-engine::process_p1_stop::a_leader_reaped_before_the_ladder_still_loses_its_worker`: one failure in a full gate on 2026-12-21 (status Stuck after 0.041 s, far under the test's 2 s / 5 s stop bounds, so a race in the stop ladder or the test's stdin handshake, not timing); green alone 3/3 and in six other recent full gates; pre-existing (the stop code and this test last changed 2026-12-19). For the engine-stop owner.
+
 ## Engine-death lines (2026-12-21)
 
 - Intentional divergence from Python: the actor logs an engine death at once, when the process exit arrives unasked (`crates/flowtilla-router/src/actor/core_task.rs::Actor::log_unplanned_exit`: `[server] warning: {model}: its engine ended: {note} (the next request restarts it, log {path})`). Python notices a death only at the next request or load, through `serve/service_load.py::ServiceLoad._say_died` and the restart branch of `serve/service_load.py::ServiceLoad.load`; the Rust restart line at the load and the mid-request line in `crates/flowtilla-server/src/routes/turn.rs::log_engine_death` are those Python lines, and the immediate line is beyond Python. A planned end (unload, stop, re-place, park, sleep) logs no death line.

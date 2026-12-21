@@ -2,7 +2,7 @@
 //! HTTP (`docs/plan.md` §3).
 //!
 //! Task LC5 (run 4b) + `LC5b` step 2 + `PK2`: the generic OpenAI-child
-//! adapter and the Basalt arm (`check_model` builds both). The mock engine
+//! adapter and the Basalt arm (`launch::check_model` builds both). The mock engine
 //! lands with LA7, so `--mock-engine` still refuses at start-up (step `c`),
 //! and a run without `--config` refuses too - the Basalt arm's engine binary
 //! and options are read off the file's models and the command line, and its
