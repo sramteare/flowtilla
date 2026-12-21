@@ -29,6 +29,7 @@ fn qwen_shape_dialect(tok: ByteTokenizer) -> ShapeDialect {
         reasoning_ban: String::new(),
         forced_call_ends_reply: false,
         no_think_lead: String::new(),
+        none_effort: false,
     }
 }
 
