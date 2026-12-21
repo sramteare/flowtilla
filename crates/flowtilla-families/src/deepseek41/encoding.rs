@@ -221,13 +221,13 @@ fn py_str(v: &serde_json::Value) -> String {
             } else if let Some(u) = n.as_u64() {
                 u.to_string()
             } else if let Some(f) = n.as_f64() {
-                crate::pyfmt::repr(f)
+                flowtilla_models::pyfmt::repr(f)
             } else {
                 String::new()
             }
         }
         serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => crate::deepseek41_tools::to_json(v),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => crate::deepseek41::tools::to_json(v),
     }
 }
 
@@ -304,7 +304,7 @@ pub fn render_reasoning_effort(
 /// `serve/models/deepseek41_encoding.py` 511-523).
 #[must_use]
 pub fn render_tools(tools: &[serde_json::Value]) -> String {
-    let schemas: Vec<String> = tools.iter().map(crate::deepseek41_tools::to_json).collect();
+    let schemas: Vec<String> = tools.iter().map(crate::deepseek41::tools::to_json).collect();
     fill_template(
         TOOLS_TEMPLATE,
         &[
@@ -361,7 +361,7 @@ pub fn encode_arguments_to_dsml(tool_call: &serde_json::Value) -> Result<String,
             let rendered = if is_str {
                 value.as_str().map_or_else(String::new, ToString::to_string)
             } else {
-                crate::deepseek41_tools::to_json(value)
+                crate::deepseek41::tools::to_json(value)
             };
             parts.push(format!(
                 "<{DSML_TOKEN}{TOOL_PARAMETER_TAG_NAME} name=\"{key}\" string=\"{is_str}\">{rendered}</{DSML_TOKEN}{TOOL_PARAMETER_TAG_NAME}>"
@@ -513,7 +513,7 @@ fn render_system_msg(msg: &serde_json::Value, index: i64, tools: Option<&Vec<ser
     }
     if let Some(schema) = msg.get("response_format").filter(|v| py_truthy_r2a(v)) {
         part.push_str("\n\n");
-        let schema_json = crate::deepseek41_tools::to_json(schema);
+        let schema_json = crate::deepseek41::tools::to_json(schema);
         part.push_str(&fill_template(RESPONSE_FORMAT_TEMPLATE, &[("schema", &schema_json)]));
     }
     part
@@ -745,11 +745,11 @@ pub fn render_message(
     let role_name = msg.get("role").and_then(serde_json::Value::as_str);
 
     let converted_tools = match msg.get("tools") {
-        Some(v) if py_truthy_r2a(v) => Some(crate::deepseek41_tools::tools_from_openai_format(v)?),
+        Some(v) if py_truthy_r2a(v) => Some(crate::deepseek41::tools::tools_from_openai_format(v)?),
         _ => None,
     };
     let converted_tool_calls = match msg.get("tool_calls") {
-        Some(v) if py_truthy_r2a(v) => Some(crate::deepseek41_tools::tool_calls_from_openai_format(v)?),
+        Some(v) if py_truthy_r2a(v) => Some(crate::deepseek41::tools::tool_calls_from_openai_format(v)?),
         _ => None,
     };
 
@@ -932,8 +932,8 @@ fn encode_core(
     for msg in context_list.iter().chain(message_list.iter()) {
         reject_image_sp_tokens(msg)?;
     }
-    let merged_context = crate::deepseek41_tools::merge_tool_messages(&serde_json::Value::Array(context_list));
-    let merged_messages = crate::deepseek41_tools::merge_tool_messages(messages);
+    let merged_context = crate::deepseek41::tools::merge_tool_messages(&serde_json::Value::Array(context_list));
+    let merged_messages = crate::deepseek41::tools::merge_tool_messages(messages);
     let context_len = merged_context.as_array().map_or(0, Vec::len);
     let mut combined: Vec<serde_json::Value> = Vec::new();
     if let Some(list) = merged_context.as_array() {
@@ -942,17 +942,17 @@ fn encode_core(
     if let Some(list) = merged_messages.as_array() {
         combined.extend(list.iter().cloned());
     }
-    let sorted = crate::deepseek41_tools::sort_tool_results_by_call_order(&serde_json::Value::Array(combined));
+    let sorted = crate::deepseek41::tools::sort_tool_results_by_call_order(&serde_json::Value::Array(combined));
     let sorted_list: &[serde_json::Value] = sorted.as_array().map_or(&[], Vec::as_slice);
     let message_tail = &sorted_list[context_len.min(sorted_list.len())..];
     // Python processes the merged context only when it is non-empty.
     let processed_context: Vec<serde_json::Value> = if context_len == 0 {
         Vec::new()
     } else {
-        crate::deepseek41_images::process_image_messages(&merged_context)?.0
+        crate::deepseek41::images::process_image_messages(&merged_context)?.0
     };
     let (processed_messages, images) =
-        crate::deepseek41_images::process_image_messages(&serde_json::Value::Array(message_tail.to_vec()))?;
+        crate::deepseek41::images::process_image_messages(&serde_json::Value::Array(message_tail.to_vec()))?;
     let prompt = encode_messages_text(
         &processed_messages,
         mode_str(opts.thinking_mode),

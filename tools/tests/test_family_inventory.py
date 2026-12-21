@@ -50,6 +50,67 @@ pub fn dialect_for(arch: Option<&str>) -> DialectKind {
 }
 """
 
+REGISTRY_RS = """use crate::deepseek41::engines::basalt::DEEPSEEK41;
+use crate::qwen::engines::basalt::QWEN;
+use crate::qwen4::engines::basalt::QWEN4;
+
+pub static FAMILIES: &[&dyn DynFamily] = &[&DEEPSEEK41, &QWEN4, &QWEN];
+
+pub const NOT_PORTED: &[&str] = &["ernie55", "mistral5"];
+
+pub fn dialect_for(arch: Option<&str>) -> Result<(), String> {
+    if let Some(arch) = arch {
+        if NOT_PORTED.contains(&arch) {
+            return Err("not ported".to_string());
+        }
+    }
+    Ok(())
+}
+"""
+
+# Per-family engine stubs: the static's type names the variant, and
+# `claims` carries the arch facts the registry-era selector reads.
+REGISTRY_DEFAULT = {
+    "crates/flowtilla-families/src/registry.rs": REGISTRY_RS,
+    "crates/flowtilla-families/src/deepseek41/mod.rs": "",
+    "crates/flowtilla-families/src/deepseek41/engines/mod.rs": "",
+    "crates/flowtilla-families/src/deepseek41/engines/basalt.rs": """
+pub static DEEPSEEK41: DeepSeek41 = DeepSeek41;
+
+pub fn claims(arch: Option<&str>) -> bool {
+    if arch == Some("deepseek41") {
+        true
+    } else {
+        false
+    }
+}
+""",
+    "crates/flowtilla-families/src/qwen/mod.rs": "",
+    "crates/flowtilla-families/src/qwen/engines/mod.rs": "",
+    "crates/flowtilla-families/src/qwen/engines/basalt.rs": """
+pub static QWEN: Qwen = Qwen;
+
+pub fn claims(arch: Option<&str>) -> bool {
+    match arch {
+        None | Some("qwen4exp" | "qwen35" | "qwen35moe") => true,
+        Some(_) => false,
+    }
+}
+""",
+    "crates/flowtilla-families/src/qwen4/mod.rs": "",
+    "crates/flowtilla-families/src/qwen4/engines/mod.rs": "",
+    "crates/flowtilla-families/src/qwen4/engines/basalt.rs": """
+pub static QWEN4: Qwen4 = Qwen4;
+
+pub fn claims(arch: Option<&str>) -> bool {
+    match arch {
+        None | Some("qwen4exp" | "qwen35" | "qwen35moe") => true,
+        Some(_) => false,
+    }
+}
+""",
+}
+
 BASALT_INIT = '''class Dialect:
     name = ""
     video_pad = ""
@@ -98,13 +159,17 @@ def run_script(root, *args, env=None):
 
 
 class TreeCase(unittest.TestCase):
-    def make_tree(self, files, basalt=True):
+    def make_tree(self, files, basalt=True, registry=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        all_files = {
-            "crates/flowtilla-engine/src/basalt/pack/dialect.rs": DIALECT_RS,
-        }
+        if registry:
+            # Registry era: no dialect.rs at all.
+            all_files = dict(REGISTRY_DEFAULT)
+        else:
+            all_files = {
+                "crates/flowtilla-engine/src/basalt/pack/dialect.rs": DIALECT_RS,
+            }
         all_files.update(files)
         for rel, content in all_files.items():
             path = root / rel
@@ -661,6 +726,21 @@ pub fn inside() -> DialectKind {
         self.assertEqual(rows[0]["line"], 1)
         self.assertEqual(rows[0]["family"], "qwen")
 
+    def test_family_module_families_crate_completion_one_row(self):
+        root = self.make_tree({
+            "crates/flowtilla-families/src/qwen/completion.rs": """
+pub fn inside() -> DialectKind {
+    DialectKind::Qwen
+}
+""",
+        })
+        rows = [d for d in self.dispatch(root, "--basalt", str(root / "basalt"))
+                if d["file"].endswith("qwen/completion.rs")]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["kind"], "family-module")
+        self.assertEqual(rows[0]["line"], 1)
+        self.assertEqual(rows[0]["family"], "qwen")
+
     def test_pretokenizer_key(self):
         root = self.make_tree({
             "crates/flowtilla-models/src/bpe.rs": """
@@ -1109,6 +1189,83 @@ pub fn qwen_shape() -> DialectKind {
         self.assertEqual(set(payload), {"families", "dispatch", "references",
                                         "production_files",
                                         "unresolved", "shared", "tests", "basalt", "gate"})
+
+
+class TestRegistry(TreeCase):
+    def test_families_from_families_array_in_order(self):
+        root = self.make_tree({
+            "crates/flowtilla-engine/src/extra.rs": """
+pub fn make() -> DialectKind {
+    DialectKind::Qwen4
+}
+""",
+        }, registry=True)
+        inv = self.inventory(root)
+        self.assertEqual(
+            [(f["variant"], f["key"]) for f in inv["families"]],
+            [("DeepSeek41", "deepseek41"), ("Qwen4", "qwen4"), ("Qwen", "qwen")])
+        self.assertEqual([f["key"] for f in inv["families"]],
+                         ["deepseek41", "qwen4", "qwen"])
+        rows = [d for d in inv["dispatch"] if d["file"].endswith("extra.rs")]
+        self.assertEqual([(d["kind"], d["family"]) for d in rows],
+                         [("enum-construct", "qwen4")])
+
+    def test_parse_families_array_and_variants(self):
+        toks = fi.tokenize(REGISTRY_RS)
+        self.assertEqual(fi.parse_families_array(toks),
+                         ["DEEPSEEK41", "QWEN4", "QWEN"])
+        self.assertIsNone(fi.parse_families_array(fi.tokenize("fn f() {}")))
+
+    def test_registry_not_ported_and_claims_in_basalt_diff(self):
+        root = self.make_tree({}, registry=True)
+        inv = self.inventory(root, "--basalt", str(root / "basalt"))
+        by_arch = {r["arch"]: r["status"] for r in inv["basalt"]["rows"]}
+        self.assertEqual(by_arch, {
+            # Claims `arch == Some("deepseek41")` names this family.
+            "deepseek41": "ported",
+            # Qwen arch set from the qwen/qwen4 `claims` match arms.
+            "qwen4exp": "ported (Qwen or Qwen4 by protocol or template)",
+            "qwen35": "ported (Qwen or Qwen4 by protocol or template)",
+            # Registry `dialect_for` starts with `if let Some(arch)`.
+            "None": "ported (Qwen or Qwen4 by protocol or template)",
+            # NOT_PORTED from registry.rs (mistral5 is registry-only).
+            "ernie55": "not-ported",
+            "mistral5": "not-ported",
+        })
+        # qwen35moe is in the claims' arch set but no Python branch.
+        self.assertEqual(inv["basalt"]["rust_only"], ["qwen35moe"])
+
+    def test_registry_arch_map(self):
+        root = self.make_tree({}, registry=True)
+        self.assertEqual(fi._rust_dialect_for_arch_map(root), {
+            "ernie55": None,
+            "mistral5": None,
+            "qwen4exp": "qwen",
+            "qwen35": "qwen",
+            "qwen35moe": "qwen",
+            "deepseek41": "deepseek41",
+        })
+
+    def test_old_dialect_layout_still_supported(self):
+        # Intentional fallback: pre-T2.5 trees (e.g. --gate revs) have
+        # only the DialectKind enum, no registry.
+        root = self.make_tree({})
+        inv = self.inventory(root)
+        self.assertEqual(
+            [(f["variant"], f["key"]) for f in inv["families"]],
+            [("Qwen", "qwen"), ("Qwen4", "qwen4")])
+
+    def test_missing_registry_and_dialect_exits_2(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        extra = root / "crates/flowtilla-engine/src/extra.rs"
+        extra.parent.mkdir(parents=True)
+        extra.write_text("pub fn f() {}\n")
+        proc = run_script(root)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("crates/flowtilla-families/src/registry.rs", proc.stderr)
+        self.assertIn("crates/flowtilla-engine/src/basalt/pack/dialect.rs", proc.stderr)
 
 
 class TestGate(unittest.TestCase):

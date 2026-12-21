@@ -154,7 +154,12 @@ fn test_every_model_option_by_both_paths() {
             json!(7),
             vec!["--max-running", "7"],
         ),
-        ("kv-pool", vec!["--kv-pool"], json!(true), vec!["--kv-pool"]),
+        (
+            "kv-pool",
+            vec!["--kv-pool", "full"],
+            json!("full"),
+            vec!["--kv-pool", "full"],
+        ),
         (
             "idle-sleep",
             vec!["--idle-sleep", "0.25"],
@@ -172,6 +177,12 @@ fn test_every_model_option_by_both_paths() {
             vec!["--min-free-vram-mib", "7"],
             json!(7),
             vec!["--min-free-vram-mib", "7"],
+        ),
+        (
+            "vram-budget-mib",
+            vec!["--vram-budget-mib", "48000"],
+            json!(48000),
+            vec!["--vram-budget-mib", "48000"],
         ),
         (
             "fit-max-tokens",

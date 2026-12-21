@@ -5,9 +5,9 @@
 //! The parser reads a completion text that carries a DSML tool-call block and
 //! rebuilds the assistant message: reasoning, summary and tool calls. The two
 //! helpers it delegates to (`decode_dsml_to_arguments`,
-//! `tool_calls_to_openai_format`) live in `crate::deepseek41_tools`.
+//! `tool_calls_to_openai_format`) live in `crate::deepseek41::tools`.
 
-use crate::deepseek41_encoding::{
+use crate::deepseek41::encoding::{
     EncodeError, BOS_TOKEN, DSML_TOKEN, EOS_TOKEN, THINKING_END_TOKEN, THINKING_START_TOKEN,
 };
 use serde_json::{json, Value};
@@ -231,7 +231,7 @@ pub fn parse_tool_calls(index: usize, text: &str) -> Result<(usize, Option<&'sta
         for (name, value, string) in &tool_args {
             args.insert(name.clone(), json!([value, string]));
         }
-        tool_calls.push(crate::deepseek41_tools::decode_dsml_to_arguments(
+        tool_calls.push(crate::deepseek41::tools::decode_dsml_to_arguments(
             &tool_name,
             &Value::Object(args),
         )?);
@@ -317,7 +317,7 @@ pub fn parse_message_from_completion_text(text: &str, thinking_mode: &str) -> Re
         }
     }
 
-    let openai_tool_calls = crate::deepseek41_tools::tool_calls_to_openai_format(&Value::Array(tool_calls))?;
+    let openai_tool_calls = crate::deepseek41::tools::tool_calls_to_openai_format(&Value::Array(tool_calls))?;
     Ok(json!({
         "role": "assistant",
         "content": summary_content,

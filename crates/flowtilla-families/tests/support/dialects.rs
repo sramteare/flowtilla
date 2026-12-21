@@ -41,14 +41,14 @@ pub fn qwen4_texts() -> DialectTexts {
 
 /// The DeepSeek-V4.1 values (`BASALT/serve/models/deepseek41.py`
 /// L237-262) over the base class: the close `"\n</think>"` (L257,
-/// `flowtilla_models::deepseek41_dialect::REASONING_CLOSE`), and the
+/// `flowtilla_families::deepseek41::dialect::REASONING_CLOSE`), and the
 /// base class's own for the rest - no wrap-up (L21), no answer lead
 /// (L22), two call newlines (L26) and no thinking blocks (L35);
 /// DeepSeek sets none of them.
 #[must_use]
 pub fn deepseek41_texts() -> DialectTexts {
     DialectTexts {
-        reasoning_close: flowtilla_models::deepseek41_dialect::REASONING_CLOSE.to_string(),
+        reasoning_close: flowtilla_families::deepseek41::dialect::REASONING_CLOSE.to_string(),
         reasoning_wrap_up: String::new(),
         answer_lead: String::new(),
         call_newlines: 2,
@@ -58,14 +58,14 @@ pub fn deepseek41_texts() -> DialectTexts {
 
 /// The Gemma 4 values (`BASALT/serve/models/gemma4.py` L388-399) over the
 /// base class: the close `"<channel|>"` (L391,
-/// `flowtilla_models::gemma4_dialect::REASONING_CLOSE`), and the base
+/// `flowtilla_families::gemma4::dialect::REASONING_CLOSE`), and the base
 /// class's own for the rest - no wrap-up (L21), no answer lead (L22) and
 /// no thinking blocks (L35) - except `call_newlines` `0` (L392: a call
 /// follows the thinking's close or the answer directly).
 #[must_use]
 pub fn gemma4_texts() -> DialectTexts {
     DialectTexts {
-        reasoning_close: flowtilla_models::gemma4_dialect::REASONING_CLOSE.to_string(),
+        reasoning_close: flowtilla_families::gemma4::dialect::REASONING_CLOSE.to_string(),
         reasoning_wrap_up: String::new(),
         answer_lead: String::new(),
         call_newlines: 0,
@@ -75,7 +75,7 @@ pub fn gemma4_texts() -> DialectTexts {
 
 /// The Muse Glimmer values (`BASALT/serve/models/museglimmer.py`
 /// L241-243) over the base class: the close is `EOM + START + ROLE`
-/// (L241, `flowtilla_models::museglimmer_dialect::REASONING_CLOSE`) -
+/// (L241, `flowtilla_families::museglimmer::dialect::REASONING_CLOSE`) -
 /// reasoning that reached its budget ends its message, the next message
 /// opens and the model names its recipient - and the base class's own for
 /// the rest: no wrap-up (L21), no answer lead (L22), zero call newlines
@@ -83,7 +83,7 @@ pub fn gemma4_texts() -> DialectTexts {
 #[must_use]
 pub fn museglimmer_texts() -> DialectTexts {
     DialectTexts {
-        reasoning_close: flowtilla_models::museglimmer_dialect::REASONING_CLOSE.to_string(),
+        reasoning_close: flowtilla_families::museglimmer::dialect::REASONING_CLOSE.to_string(),
         reasoning_wrap_up: String::new(),
         answer_lead: String::new(),
         call_newlines: 0,
@@ -106,8 +106,8 @@ pub fn deepseek41_dialect(stop_ids: Vec<u32>) -> ShapeDialect {
         texts: deepseek41_texts(),
         stop_ids,
         reasoning_ban: String::new(),
-        forced_call_ends_reply: flowtilla_models::deepseek41_dialect::FORCED_CALL_ENDS_REPLY,
-        no_think_lead: flowtilla_models::deepseek41_dialect::NOTHINK_LEAD.to_string(),
+        forced_call_ends_reply: flowtilla_families::deepseek41::dialect::FORCED_CALL_ENDS_REPLY,
+        no_think_lead: flowtilla_families::deepseek41::dialect::NOTHINK_LEAD.to_string(),
     }
 }
 
@@ -124,9 +124,9 @@ pub fn gemma4_dialect(stop_ids: Vec<u32>) -> ShapeDialect {
     ShapeDialect {
         texts: gemma4_texts(),
         stop_ids,
-        reasoning_ban: flowtilla_models::gemma4_dialect::REASONING_BAN.to_string(),
-        forced_call_ends_reply: flowtilla_models::gemma4_dialect::FORCED_CALL_ENDS_REPLY,
-        no_think_lead: flowtilla_models::gemma4_dialect::NOTHINK_LEAD.to_string(),
+        reasoning_ban: flowtilla_families::gemma4::dialect::REASONING_BAN.to_string(),
+        forced_call_ends_reply: flowtilla_families::gemma4::dialect::FORCED_CALL_ENDS_REPLY,
+        no_think_lead: flowtilla_families::gemma4::dialect::NOTHINK_LEAD.to_string(),
     }
 }
 
@@ -176,7 +176,7 @@ pub const QWEN4: MediaDialect = MediaDialect {
 /// 237-255: `video_pad` inherits the base "" ), and its image pad is the
 /// encoder's placeholder with every pad an image row (`image_start` "").
 pub const DEEPSEEK41: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::deepseek41_encoding::IMAGE_PLACEHOLDER,
+    image_pad: flowtilla_families::deepseek41::encoding::IMAGE_PLACEHOLDER,
     image_start: "",
     video_pad: "",
     video_marker: "",
@@ -193,15 +193,15 @@ pub const DEEPSEEK41: MediaDialect = MediaDialect {
 /// pad run is `<|image_start|>`, the rows and `<|image_end|>` - the template's
 /// marker carries no start token, so the wrap says which run is an image.
 pub const MUSEGLIMMER: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::museglimmer_dialect::IMAGE_PAD,
+    image_pad: flowtilla_families::museglimmer::dialect::IMAGE_PAD,
     image_start: "",
-    video_pad: flowtilla_models::museglimmer_dialect::VIDEO_PAD,
-    video_marker: flowtilla_models::museglimmer_dialect::VIDEO_MARKER,
-    video_text: flowtilla_models::museglimmer_dialect::video_text,
+    video_pad: flowtilla_families::museglimmer::dialect::VIDEO_PAD,
+    video_marker: flowtilla_families::museglimmer::dialect::VIDEO_MARKER,
+    video_text: flowtilla_families::museglimmer::dialect::video_text,
     video_max_tokens: 0,
     image_wrap: Some((
-        flowtilla_models::museglimmer_dialect::IMAGE_START,
-        flowtilla_models::museglimmer_dialect::IMAGE_END,
+        flowtilla_families::museglimmer::dialect::IMAGE_START,
+        flowtilla_families::museglimmer::dialect::IMAGE_END,
     )),
 };
 
@@ -211,8 +211,8 @@ pub const MUSEGLIMMER: MediaDialect = MediaDialect {
 /// template's `<|image|>` to the `<|image><|image|><image|>` block the
 /// expansion reads (serve/models/gemma4.py 362-364, 393-394).
 pub const GEMMA4: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::gemma4_dialect::IMAGE_PAD,
-    image_start: flowtilla_models::gemma4_dialect::IMAGE,
+    image_pad: flowtilla_families::gemma4::dialect::IMAGE_PAD,
+    image_start: flowtilla_families::gemma4::dialect::IMAGE,
     video_pad: "",
     video_marker: "",
     video_text: no_video_text,

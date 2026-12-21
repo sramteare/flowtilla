@@ -50,7 +50,7 @@ const ROWS: &[Row] = &[
         ),
         parser: present(
             "crates/flowtilla-models/tests/data/deepseek41/parser_corpus.jsonl",
-            "flowtilla-models --test deepseek41_parser",
+            "flowtilla-families --test deepseek41_parser",
         ),
         tokenizer: present(
             "crates/flowtilla-models/tests/data/deepseek41/tokenizer_corpus.jsonl",
@@ -65,7 +65,7 @@ const ROWS: &[Row] = &[
         ),
         parser: present(
             "crates/flowtilla-models/tests/data/gemma4/parser_corpus.json",
-            "flowtilla-models --test gemma4_dialect_corpus",
+            "flowtilla-families --test gemma4_dialect_corpus",
         ),
         // No Gemma 4 pack on this machine, so no tokenizer corpus exists.
         tokenizer: gap("no Gemma 4 pack on this machine"),
@@ -78,7 +78,7 @@ const ROWS: &[Row] = &[
         ),
         parser: present(
             "crates/flowtilla-models/tests/data/museglimmer/parser_corpus.json",
-            "flowtilla-models --test museglimmer_dialect",
+            "flowtilla-families --test museglimmer_dialect",
         ),
         tokenizer: present(
             "crates/flowtilla-models/tests/data/museglimmer/tokenizer_corpus.json",

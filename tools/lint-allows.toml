@@ -140,17 +140,17 @@ lints = ["clippy::struct_excessive_bools"]
 reason = "Caps: the five bools are the Python's five separate capability questions (tools, parallel tools, reasoning effort, system role, preserve reasoning); they do not form states"
 
 [[allow]]
-path = "crates/flowtilla-models/src/gemma4_dialect.rs"
+path = "crates/flowtilla-families/src/gemma4/dialect.rs"
 lints = ["clippy::cast_possible_truncation"]
 reason = "literal_tags: OWN_TOKENS has 22 entries, so the mark index never passes 21 and fits the char offset"
 
 [[allow]]
-path = "crates/flowtilla-models/src/gemma4_dialect.rs"
+path = "crates/flowtilla-families/src/gemma4/dialect.rs"
 lints = ["clippy::struct_excessive_bools"]
 reason = "Gemma4Parser's four bools are the Python parser's four switches, each its own"
 
 [[allow]]
-path = "crates/flowtilla-models/src/gemma4_dialect.rs"
+path = "crates/flowtilla-families/src/gemma4/dialect.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "the in-file `#[cfg(test)] mod tests` asserts on parser output; a panic there is the test failing"
 
@@ -178,6 +178,11 @@ reason = "the ranking's keys (free MiB in steps, turn counts) are far below 2^53
 path = "crates/flowtilla-router/src/choice.rs"
 lints = ["clippy::float_cmp"]
 reason = "the Python compares the ranking keys for equality, so the ties are exactly the candidates ranked with the winner (rule R1.6)"
+
+[[allow]]
+path = "crates/flowtilla-router/src/swap_policy.rs"
+lints = ["clippy::cast_precision_loss", "clippy::float_cmp"]
+reason = "the ranking keys (turn counts) are far below 2^53, so the cast loses nothing, and the Python compares the ranking keys for equality, so the ties are exactly the candidates ranked with the winner (rule R1.5 step 2)"
 
 [[allow]]
 path = "crates/flowtilla-router/src/core/dispatch.rs"
@@ -529,9 +534,9 @@ lints = ["clippy::expect_used", "clippy::unwrap_used"]
 reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
 
 [[allow]]
-path = "crates/flowtilla-engine/tests/shaping_museglimmer.rs"
-lints = ["dead_code"]
-reason = "the shared shaper_dialect helper module is loaded whole and only its marks are used"
+path = "crates/flowtilla-families/tests/shaping_museglimmer.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used", "dead_code"]
+reason = "the shared shaper_dialect helper module is loaded whole and only its marks are used; tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
 
 [[allow]]
 path = "crates/flowtilla-server/tests/basalt_ds41_chat_binary.rs"

@@ -36,20 +36,18 @@ use crate::shaping::CTX_SLACK;
 
 mod messages;
 
-pub mod deepseek41;
-pub mod gemma4;
-pub mod museglimmer;
-
 use messages::messages_json;
+
+pub use messages::marked_messages;
 
 /// A dialect's `caps` as the JSON object `/props` answers under
 /// `chat_template_caps` (`dict(dialect.caps)`, basalt @ 0db0a4faa,
 /// serve/handler.py 945-980), in Python's key order - the one build the
-/// ported dialects with caps share: [`deepseek41::caps_json`](deepseek41::caps_json)
+/// ported dialects with caps share: `deepseek41::caps_json`
 /// over `DeepSeek41.caps` (serve/models/deepseek41.py 241-242),
-/// [`gemma4::caps_json`](gemma4::caps_json) over `Gemma4.caps`
+/// `gemma4::caps_json` over `Gemma4.caps`
 /// (serve/models/gemma4.py 398-399) and
-/// [`museglimmer::caps_json`](museglimmer::caps_json) over
+/// `museglimmer::caps_json` over
 /// `MuseGlimmer.caps` (serve/models/museglimmer.py 252-253) - the same
 /// [`Caps`] fields in the same order.
 #[must_use]
@@ -95,9 +93,10 @@ pub struct RenderModel {
     pub fit_max_tokens: bool,
     /// The dialect's `effort_level`: the frontend's level (minimal, low,
     /// medium, high, max) as this model's template takes it (basalt @
-    /// 0db0a4faa, serve/service.py 1344-1349 `template_args`; the Qwen4
-    /// dialect's `effort_level` (serve/models/qwen4.py 129-133); the base dialect maps high/max to xhigh, serve/models/__init__.py
-    /// 53-57). An `Err` is the dialect's `ValueError`, a 400. The server's
+    /// 0db0a4faa, `serve/service.py::Service.template_args` (1344-1349); the Qwen4
+    /// dialect's `effort_level` (`serve/models/qwen4.py::Qwen4.effort_level` (129-133)); the base
+    /// dialect maps high/max to xhigh, `serve/models/__init__.py::Dialect.effort_level` (53-57).
+    /// An `Err` is the dialect's `ValueError`, a 400. The server's
     /// default effort is not applied here: the API fills it, normalized, before
     /// the request reaches the engine (flowtilla-api `openai/request.rs`,
     /// `effort_kind`).
@@ -440,8 +439,9 @@ pub fn request_error(message: String) -> EngineError {
 }
 
 /// A failure that is not the request's fault: the 500 of a template that
-/// fails on its own and of a tokenizer that refuses text.
-fn engine_error(message: String) -> EngineError {
+/// fails on its own and of a tokenizer that refuses text. Used by the families' render arms.
+#[must_use]
+pub fn engine_error(message: String) -> EngineError {
     EngineError::Failed {
         status: Some(500),
         kind: "server_error".to_string(),

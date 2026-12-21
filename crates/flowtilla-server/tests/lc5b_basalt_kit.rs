@@ -245,7 +245,7 @@ fn a_zero_default_reasoning_budget_is_no_budget() {
 /// `marked_controls`; the base class's empty tuple,
 /// `serve/models/__init__.py 35`, makes `Service.marks` empty,
 /// `serve/service.py 136-147`), and the Qwen close texts
-/// (`DialectTexts::of`, `serve/models/qwen.py 13-14`). The pre check is
+/// (`DialectTexts::of`, `serve/models/qwen.py::Qwen` (13-14)). The pre check is
 /// the dialect's call now (`PK2`): a qwen4 `pre` builds here too.
 #[test]
 fn the_qwen_kit_carries_the_qwen_stop_texts_and_no_marks() {
@@ -292,7 +292,7 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
         serde_json::to_vec(&serde_json::json!({"pre": "joyai-llm"})).expect("the tokenizer.json is JSON"),
     );
     let m = deepseek41_shape_model(&sections, settings()).expect("the tiny deepseek41 pack builds a kit");
-    let eos = flowtilla_models::deepseek41_dialect::STOP_TEXTS[0];
+    let eos = flowtilla_families::deepseek41::dialect::STOP_TEXTS[0];
     let want: Vec<u32> = eos.bytes().map(u32::from).collect();
     assert_eq!(
         m.dialect.stop_ids, want,
@@ -311,8 +311,8 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
         m.marks.is_empty(),
         "the DeepSeek41 dialect marks nothing (__init__.py 35)"
     );
-    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_models::deepseek41_dialect::DeepseekParser =
-        flowtilla_models::deepseek41_dialect::DeepseekParser::new;
+    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_families::deepseek41::dialect::DeepseekParser =
+        flowtilla_families::deepseek41::dialect::DeepseekParser::new;
     assert!(
         std::ptr::fn_addr_eq(m.parser, want),
         "the parser is DeepseekParser::new (deepseek41.py 264-265)"
@@ -332,7 +332,7 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
 /// `P4`: the Gemma 4 kit (`basalt_kit::gemma4_shape_model`) over the same
 /// tiny sections: the stop ids are the dialect's three stop texts
 /// (`stop_texts = (END_TURN, EOS, RESPONSE)`,
-/// `serve/models/gemma4.py 390`; `gemma4_dialect::STOP_TEXTS`) encoded
+/// `serve/models/gemma4.py::Gemma4.stop_texts` (390); `flowtilla_families::gemma4::dialect::STOP_TEXTS`) encoded
 /// `parse_special=True` (`serve/service.py 156-161`) - the tiny vocab's byte
 /// alphabet at ids 0..255 makes that encoding the texts' UTF-8 bytes - the
 /// dialect carries the base class's `FORCED_CALL_ENDS_REPLY` (false,
@@ -346,7 +346,7 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
 #[test]
 fn the_gemma4_kit_carries_the_gemma_dialect() {
     let m = gemma4_shape_model(&files(&dir("lc5b_tok")), settings()).expect("the tiny gemma4 pack builds a kit");
-    let want: Vec<u32> = flowtilla_models::gemma4_dialect::STOP_TEXTS
+    let want: Vec<u32> = flowtilla_families::gemma4::dialect::STOP_TEXTS
         .iter()
         .flat_map(|text| text.bytes().map(u32::from))
         .collect();
@@ -364,8 +364,8 @@ fn the_gemma4_kit_carries_the_gemma_dialect() {
     );
     assert!(m.dialect.reasoning_ban.is_empty(), "no reasoning ban (__init__.py 24)");
     assert!(m.marks.is_empty(), "the Gemma4 dialect marks nothing (__init__.py 35)");
-    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_models::gemma4_dialect::Gemma4Parser =
-        flowtilla_models::gemma4_dialect::Gemma4Parser::new;
+    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_families::gemma4::dialect::Gemma4Parser =
+        flowtilla_families::gemma4::dialect::Gemma4Parser::new;
     assert!(
         std::ptr::fn_addr_eq(m.parser, want),
         "the parser is Gemma4Parser::new (gemma4.py 419-420)"
@@ -401,11 +401,11 @@ fn glimmer_sections() -> BTreeMap<String, Vec<u8>> {
         serde_json::from_slice(&sections["vocab.json"]).expect("the tiny vocab.json is JSON");
     let vocab_map = vocab.as_object_mut().expect("the vocab is a JSON object");
     vocab_map.insert(
-        flowtilla_models::museglimmer_dialect::EOT.to_string(),
+        flowtilla_families::museglimmer::dialect::EOT.to_string(),
         serde_json::json!(EOT_ID),
     );
     vocab_map.insert(
-        flowtilla_models::museglimmer_dialect::END_TEXT.to_string(),
+        flowtilla_families::museglimmer::dialect::END_TEXT.to_string(),
         serde_json::json!(END_ID),
     );
     sections.insert(
@@ -454,8 +454,8 @@ fn the_museglimmer_kit_carries_the_glimmer_dialect() {
         m.dialect.no_think_lead.is_empty(),
         "nothink_lead is the base class's empty (__init__.py 26)"
     );
-    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_models::museglimmer_dialect::GlimmerParser =
-        flowtilla_models::museglimmer_dialect::GlimmerParser::new;
+    let want: fn(bool, Option<&serde_json::Value>, bool) -> flowtilla_families::museglimmer::dialect::GlimmerParser =
+        flowtilla_families::museglimmer::dialect::GlimmerParser::new;
     assert!(
         std::ptr::fn_addr_eq(m.parser, want),
         "the parser is GlimmerParser::new (museglimmer.py 237-243)"

@@ -16,9 +16,10 @@ use fancy_regex::Regex;
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
-use crate::dialect_base::Caps;
-use crate::effort::EffortInput;
-use crate::parse::{
+use flowtilla_engine::shaping::{PState, ShapeParser};
+use flowtilla_models::dialect_base::Caps;
+use flowtilla_models::effort::EffortInput;
+use flowtilla_models::parse::{
     decode_param, hold_back, py_json_dumps_compact, py_strip, tool_properties, Event, EventKind, ToolCall,
 };
 
@@ -193,14 +194,14 @@ pub fn image_ids(start: u32, end: u32, pad: u32, rows: usize) -> Vec<u32> {
 }
 
 /// Python `MuseGlimmer.literal_tags` (basalt v0.10.0 museglimmer.py:286-289):
-/// [`crate::dialect_base::literal_tags`] - which IS Python's
+/// [`flowtilla_models::dialect_base::literal_tags`] - which IS Python's
 /// `frontend.literal_tags` - with the dialect's own tokens merged in with
 /// Python dict semantics (a key already present keeps its position and takes
 /// the new mark, a new key goes to the end), then sorted by length in
 /// characters, longest first, stable.
 #[must_use]
 pub fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
-    let mut tags = crate::dialect_base::literal_tags(controls);
+    let mut tags = flowtilla_models::dialect_base::literal_tags(controls);
     for (mark, tok) in (MARK0..).zip(OWN_TOKENS) {
         let ch = char::from_u32(mark).unwrap_or(char::REPLACEMENT_CHARACTER);
         match tags.iter_mut().find(|(t, _)| t == tok) {
@@ -258,7 +259,7 @@ fn unattr(s: &str) -> String {
 /// tool message's body: `[(name, arguments)]`, or `None` when it holds no
 /// whole invoke (an invoke without its `</atem:invoke>` ends the scan, like
 /// Python's `break`). The parameter values go through
-/// [`crate::parse::decode_param`] with the tool's property schema; a key the
+/// [`flowtilla_models::parse::decode_param`] with the tool's property schema; a key the
 /// schema does not declare reads as Python's `None` schema, JSON-decoded.
 #[must_use]
 pub fn parse_calls(body: &str, tools: &Map<String, Value>) -> Option<Vec<(String, Map<String, Value>)>> {
@@ -529,7 +530,7 @@ impl GlimmerParser {
     /// buffer.
     pub fn feed(&mut self, delta: &str) -> Vec<Event> {
         self.buf.push_str(delta);
-        crate::dialect_shared::feed_loop(|out| match self.state {
+        flowtilla_models::dialect_shared::feed_loop(|out| match self.state {
             GlimmerState::Header => self.header(),
             GlimmerState::Call => self.call_block(out),
             GlimmerState::Reasoning | GlimmerState::Content => self.text(out),
@@ -603,6 +604,42 @@ impl GlimmerParser {
     fn next_id(&mut self) -> String {
         self.next_id += 1;
         format!("call_{:024x}", self.next_id)
+    }
+}
+
+impl ShapeParser for GlimmerParser {
+    fn feed(&mut self, delta: &str, _final_: bool) -> Vec<Event> {
+        // Python's `GlimmerParser.feed(delta)` (museglimmer.py 155-166)
+        // takes no final flag: like the DeepSeek parser, it holds text back
+        // while it may still be the start of a marker and `finish`
+        // (museglimmer.py 168-183) flushes what is left, whatever the run's
+        // end says.
+        GlimmerParser::feed(self, delta)
+    }
+
+    fn finish(&mut self) -> Vec<Event> {
+        GlimmerParser::finish(self)
+    }
+
+    fn state(&self) -> PState {
+        match GlimmerParser::state(self) {
+            GlimmerState::Reasoning => PState::Reasoning,
+            GlimmerState::Content => PState::Content,
+            GlimmerState::Call => PState::Call,
+            GlimmerState::Header => PState::Header,
+        }
+    }
+
+    fn buf(&mut self) -> &str {
+        GlimmerParser::buf(self)
+    }
+
+    fn ends_in_a_quote(&self) -> bool {
+        // output_parser.py 299: `ends_in_a_quote` reads
+        // `getattr(parser, "line", "")`, and a parser without a `line` never
+        // ends in a quote: GlimmerParser has no `line`
+        // (museglimmer.py 73-183), so every answer answers false.
+        false
     }
 }
 

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::qwen4::dialect::{effort_level, mark, EffortInput, Qwen4Parser};
 use crate::qwen4::encoding::EncodeOptions;
-use flowtilla_engine::basalt::pack::is_qwen4_template;
+use crate::registry::{is_qwen4_template, QWEN4_PROTOCOL};
 use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
 use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
@@ -70,8 +70,8 @@ impl Renderer for Qwen4Renderer {
 /// The `Qwen4` arm of the render's template match (the parent's
 /// `render_text`): the segment encoder over the
 /// template's own keyword options, with the request's preserve over the
-/// template's own default (`serve/frontend.py` 743 +
-/// `serve/models/qwen4_encoding.py` 147-151).
+/// template's own default (`serve/frontend.py::openai_to_messages` (743) +
+/// `serve/models/qwen4_encoding.py::Qwen4ChatEncoder.normalize_messages` (147-151)).
 ///
 /// # Errors
 ///
@@ -94,8 +94,9 @@ pub fn render(
             // above; an on request names no switch.
             enable_thinking: if thinking { None } else { Some(false) },
             reasoning_effort: effort.map(str::to_string),
-            // serve/frontend.py 743 + serve/models/qwen4_encoding.py
-            // 147-151: the request's preserve_reasoning over the
+            // `serve/frontend.py::openai_to_messages` (743) +
+            // `serve/models/qwen4_encoding.py::Qwen4ChatEncoder.normalize_messages`
+            // (147-151): the request's preserve_reasoning over the
             // template's own default (None = absent).
             preserve_thinking: preserve.or(base.preserve_thinking),
         },
@@ -143,7 +144,7 @@ pub fn shape_model(
     // exactly one id AND differ from its parse_special=False encoding (the
     // same bytes either way means the pack has no control token for it); the
     // id maps to the tag's mark text (Python's LITERAL_TAGS, here
-    // `dialect::mark`, the MARK dict of serve/models/qwen4.py 19).
+    // `dialect::mark`, the MARK dict of `serve/models/qwen4.py::MARK` (19)).
     let mut marks = HashMap::new();
     for tag in MARKED_TAGS {
         let ids = tok.encode(tag, true, &[], &[]).map_err(KitError::Tokenizer)?;
@@ -281,7 +282,7 @@ impl Family for Qwen4 {
             None | Some("qwen4exp" | "qwen35" | "qwen35moe") => {}
             Some(_) => return Claim::No,
         }
-        if protocol == Some("qwen4") || template.is_some_and(is_qwen4_template) {
+        if protocol == Some(QWEN4_PROTOCOL) || template.is_some_and(is_qwen4_template) {
             Claim::Qwen4
         } else {
             Claim::No

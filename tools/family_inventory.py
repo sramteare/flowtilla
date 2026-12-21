@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """List every place production code dispatches on the model family.
 
-Reads the family list from `pub enum DialectKind`, scans every
-`crates/*/src/**/*.rs` file with a small Rust lexer (comments, string
-literals, raw strings, char literals versus lifetimes are skipped, so
-doc-comment mentions of `DialectKind::Qwen` are not dispatch), splits
-`#[cfg(test)]` regions out into the Tests section, and reports one row
-per dispatch point.  Also reports the shared capabilities each family
-uses, the tests and tools per family, the Basalt `dialect_for` diff,
-and, with `--gate`, whether the production files a revision touched
-are covered by the inventory of that revision's tree.
+Reads the family list from the `FAMILIES` array in
+`crates/flowtilla-families/src/registry.rs` (resolving each entry's
+static to its type name, with `NOT_PORTED` read from the same file),
+falling back to `pub enum DialectKind` in
+`crates/flowtilla-engine/src/basalt/pack/dialect.rs` for pre-T2.5
+trees such as `--gate` revisions, which predate the registry.  Scans
+every `crates/*/src/**/*.rs` file with a small Rust lexer (comments,
+string literals, raw strings, char literals versus lifetimes are
+skipped, so doc-comment mentions of `DialectKind::Qwen` are not
+dispatch), splits `#[cfg(test)]` regions out into the Tests section,
+and reports one row per dispatch point.  Also reports the shared
+capabilities each family uses, the tests and tools per family, the
+Basalt `dialect_for` diff, and, with `--gate`, whether the production
+files a revision touched are covered by the inventory of that
+revision's tree.
 
 Standard library only.  No home-directory or absolute paths are written
 into this file: the default root is the repo this script sits in and
@@ -121,6 +127,7 @@ REFERENCE_KINDS = frozenset(("family-ref", "family-mod"))
 ROLE_ORDER = ("family-module", "dispatch", "reference", "shared")
 
 DIALECT_RS = Path("crates/flowtilla-engine/src/basalt/pack/dialect.rs")
+REGISTRY_RS = Path("crates/flowtilla-families/src/registry.rs")
 RENDER_RS = Path("crates/flowtilla-engine/src/basalt/render.rs")
 BPE_RS = Path("crates/flowtilla-models/src/bpe.rs")
 
@@ -746,6 +753,92 @@ def family_keys(variants):
     return [v.lower() for v in variants]
 
 
+def parse_families_array(toks):
+    """Static names in `FAMILIES = &[&A, &B, ...]`, in order, or None."""
+    for i, tok in enumerate(toks):
+        if tok.kind == "ident" and tok.text == "FAMILIES":
+            j = i + 1
+            while j < len(toks) and not _is(toks[j], "="):
+                j += 1
+            k = j + 1
+            while k < len(toks) and not _is(toks[k], "["):
+                k += 1
+            if k >= len(toks):
+                return None
+            names = []
+            depth = 0
+            for m in range(k, len(toks)):
+                if _is(toks[m], "["):
+                    depth += 1
+                elif _is(toks[m], "]"):
+                    depth -= 1
+                    if depth == 0:
+                        return names
+                elif depth == 1 and toks[m].kind == "ident" and m > 0 and _is(toks[m - 1], "&"):
+                    names.append(toks[m].text)
+            return names
+    return None
+
+
+def _static_type_name(toks, static_name):
+    """Type name of `static <static_name>: Type`, or None."""
+    for i in range(len(toks) - 3):
+        if toks[i].kind == "ident" and toks[i].text == "static" \
+                and toks[i + 1].kind == "ident" and toks[i + 1].text == static_name \
+                and _is(toks[i + 2], ":") and toks[i + 3].kind == "ident":
+            return toks[i + 3].text
+    return None
+
+
+def registry_variants(root, toks):
+    """Variant names for `FAMILIES` entries, in `FAMILIES` order.
+
+    Each entry is a family static (`&DEEPSEEK41`); its variant is the
+    type the static is declared with (`pub static DEEPSEEK41:
+    DeepSeek41`), resolved through the registry's `use` imports.  An
+    entry that cannot be resolved keeps its static name, whose
+    lowercased form is still the family key.  None when `FAMILIES`
+    is absent or empty.
+    """
+    names = parse_families_array(toks)
+    if not names:
+        return None
+    imports = collect_imports(toks, [])
+    variants = []
+    for name in names:
+        variant = None
+        path = imports.get(name)
+        if path and path[0] == "crate" and len(path) >= 3:
+            base = Path(root) / "crates" / "flowtilla-families" / "src"
+            d = base
+            for seg in path[1:-1]:
+                if (d / seg / "mod.rs").is_file():
+                    d = d / seg
+                elif (d / f"{seg}.rs").is_file():
+                    d = d / f"{seg}.rs"
+                    break
+                else:
+                    d = None
+                    break
+            else:
+                cand = d / "mod.rs" if d is not None else None
+                d = cand if cand is not None and cand.is_file() else None
+            if d is not None and d.is_file():
+                variant = _static_type_name(
+                    tokenize(d.read_text(encoding="utf-8", errors="replace")), name)
+        if variant is None:
+            # Fallback: the static's file is under the families crate.
+            src_dir = Path(root) / "crates" / "flowtilla-families" / "src"
+            if src_dir.is_dir():
+                for cand in sorted(src_dir.rglob("*.rs")):
+                    variant = _static_type_name(
+                        tokenize(cand.read_text(encoding="utf-8", errors="replace")), name)
+                    if variant:
+                        break
+        variants.append(variant or name)
+    return variants
+
+
 def ordered_keys(keys):
     """Keys longest first (so qwen4 beats qwen), then stable."""
     return sorted(keys, key=len, reverse=True)
@@ -791,7 +884,7 @@ def is_family_module_rel(rel, keys):
                 if fam:
                     return fam, "family-module"
             if (parts[1] == "flowtilla-families" and len(parts) == 5
-                    and stem in ("dialect", "encoding")):
+                    and stem in ("dialect", "encoding", "completion", "images", "tools")):
                 fam = family_for_segment(parts[3], keys)
                 if fam:
                     return fam, "family-module"
@@ -988,13 +1081,91 @@ def _string_key_family(values, keys, arch_families, is_list):
     return None
 
 
-def _rust_dialect_for_arch_map(root):
-    """arch -> DialectKind variant (lowercased) from Rust `dialect_for`.
+def _claims_facts(root):
+    """(arch_eq, variant_by_arch, qwen_archs) from families' `claims` fns.
 
-    Also adds Rust's QWEN_ARCHS entries as `qwen` and NOT_PORTED
-    entries as None (known architecture, no family variant).  Test
-    regions are excluded.
+    A named family claims with `arch == Some("x")`; the Qwen/Qwen4
+    fallbacks claim a `match arch` set (`None | Some("qwen4exp" |
+    "qwen35" | "qwen35moe")`), which is the registry-era `QWEN_ARCHS`.
+    Test regions are excluded.
     """
+    arch_eq = set()
+    variant_by_arch = {}
+    qwen_archs = []
+    src_dir = Path(root) / "crates" / "flowtilla-families" / "src"
+    if not src_dir.is_dir():
+        return arch_eq, variant_by_arch, qwen_archs
+    for path in sorted(src_dir.glob("*/engines/basalt.rs")):
+        family_key = path.relative_to(src_dir).parts[0]
+        toks = tokenize(path.read_text(encoding="utf-8", errors="replace"))
+        regions, _ = find_test_regions(toks, path)
+        for it in find_items(toks):
+            if it.kind != "fn" or it.name != "claims" or in_regions(regions, it.start):
+                continue
+            for idx in range(it.start, it.end - 4):
+                if in_regions(regions, idx):
+                    continue
+                if toks[idx].kind == "ident" and toks[idx].text == "arch" \
+                        and _is(toks[idx + 1], "==") and toks[idx + 2].kind == "ident" \
+                        and toks[idx + 2].text == "Some" and _is(toks[idx + 3], "(") \
+                        and toks[idx + 4].kind == "string":
+                    arch = toks[idx + 4].value or ""
+                    arch_eq.add(arch)
+                    variant_by_arch[arch] = family_key
+                if family_key in ("qwen", "qwen4") and toks[idx].kind == "ident" \
+                        and toks[idx].text == "Some" and _is(toks[idx + 1], "("):
+                    depth = 0
+                    for k in range(idx + 1, it.end + 1):
+                        if _is(toks[k], "("):
+                            depth += 1
+                        elif _is(toks[k], ")"):
+                            depth -= 1
+                            if depth == 0:
+                                break
+                        elif toks[k].kind == "string" and toks[k].value \
+                                and toks[k].value not in qwen_archs:
+                            qwen_archs.append(toks[k].value)
+    return arch_eq, variant_by_arch, qwen_archs
+
+
+def _registry_selector_facts(root):
+    """Selector facts from the registry, or None when it is absent.
+
+    `NOT_PORTED` and the `if let Some(arch)` shape come from
+    `registry.rs`; the architecture claims come from each family's
+    `claims` fn (see `_claims_facts`).
+    """
+    path = Path(root) / REGISTRY_RS
+    if not path.is_file():
+        return None
+    toks = tokenize(path.read_text(encoding="utf-8", errors="replace"))
+    regions, _ = find_test_regions(toks, path)
+    _arch_eq, not_ported, _qwen_archs = _rust_arch_tables(toks, regions)
+    arch_eq, variant_by_arch, qwen_archs = _claims_facts(root)
+    return {"arch_eq": arch_eq, "not_ported": not_ported,
+            "qwen_archs": qwen_archs, "variant_by_arch": variant_by_arch,
+            "has_if_let_some": _rust_has_if_let_some_arch(toks, regions)}
+
+
+def _rust_dialect_for_arch_map(root):
+    """arch -> family variant from Rust's selector.
+
+    Registry era: `NOT_PORTED` from `registry.rs` (as None, a known
+    architecture with no family), the Qwen/Qwen4 arch set from the
+    `claims` fns (as `qwen`), and each named family's claimed arch
+    (as its family key).  Pre-T2.5: the same facts from
+    `dialect.rs`'s `NOT_PORTED` / `QWEN_ARCHS` tables and its
+    `dialect_for` `arch ==` tests.  Test regions are excluded.
+    """
+    facts = _registry_selector_facts(root)
+    if facts is not None:
+        mapping = {}
+        for arch in facts["not_ported"]:
+            mapping.setdefault(arch, None)
+        for arch in facts["qwen_archs"]:
+            mapping.setdefault(arch, "qwen")
+        mapping.update(facts["variant_by_arch"])
+        return mapping
     mapping = {}
     path = Path(root) / DIALECT_RS
     if not path.is_file():
@@ -1506,7 +1677,11 @@ def _returns_in(stmts):
 
 
 def _rust_arch_tables(toks, regions=None):
-    """(arch_eq_set, not_ported_list, qwen_archs_list) from dialect.rs."""
+    """(arch_eq_set, not_ported_list, qwen_archs_list) from a selector file.
+
+    Works for legacy `dialect.rs` (both tables) and `registry.rs`
+    (`NOT_PORTED` only; the Qwen arch set lives in the `claims` fns).
+    """
     arch_eq = set()
     tables = {}
     for i, tok in enumerate(toks):
@@ -1542,12 +1717,21 @@ def build_basalt_diff(basalt_dir, root):
     if not branches:
         raise InputError(
             "basalt: no dialect_for branches parsed from serve/models/__init__.py")
-    dialect_path = root / DIALECT_RS
-    dialect_toks = tokenize(dialect_path.read_text(encoding="utf-8", errors="replace"))
-    regions, _ = find_test_regions(dialect_toks, dialect_path)
-    arch_eq, not_ported, qwen_archs = _rust_arch_tables(dialect_toks, regions)
-    variant_by_arch = _rust_dialect_for_arch_map(root)
-    has_if_let_some = _rust_has_if_let_some_arch(dialect_toks, regions)
+    facts = _registry_selector_facts(root)
+    if facts is not None:
+        arch_eq, not_ported, qwen_archs = (
+            facts["arch_eq"], facts["not_ported"], facts["qwen_archs"])
+        variant_by_arch = facts["variant_by_arch"]
+        has_if_let_some = facts["has_if_let_some"]
+    else:
+        dialect_path = root / DIALECT_RS
+        if not dialect_path.is_file():
+            raise InputError(f"missing {DIALECT_RS.as_posix()}")
+        dialect_toks = tokenize(dialect_path.read_text(encoding="utf-8", errors="replace"))
+        regions, _ = find_test_regions(dialect_toks, dialect_path)
+        arch_eq, not_ported, qwen_archs = _rust_arch_tables(dialect_toks, regions)
+        variant_by_arch = _rust_dialect_for_arch_map(root)
+        has_if_let_some = _rust_has_if_let_some_arch(dialect_toks, regions)
     describe = _git_describe(basalt_dir)
     qwen_special = "ported (Qwen or Qwen4 by protocol or template)"
     rows = []
@@ -1803,13 +1987,21 @@ def _add_shared(found, path, keys, local_crates, current_rel=None):
 
 def build_inventory(root, basalt_dir=None):
     root = Path(root)
+    registry_path = root / REGISTRY_RS
     dialect_path = root / DIALECT_RS
-    if not dialect_path.is_file():
-        raise InputError(f"missing {DIALECT_RS.as_posix()}")
-    dialect_toks = tokenize(dialect_path.read_text(encoding="utf-8", errors="replace"))
-    variants = parse_enum_variants(dialect_toks, "DialectKind")
-    if not variants:
-        raise InputError(f"pub enum DialectKind not found in {DIALECT_RS.as_posix()}")
+    if registry_path.is_file():
+        variants = registry_variants(
+            root, tokenize(registry_path.read_text(encoding="utf-8", errors="replace")))
+        if not variants:
+            raise InputError(f"FAMILIES not found in {REGISTRY_RS.as_posix()}")
+    elif dialect_path.is_file():
+        dialect_toks = tokenize(dialect_path.read_text(encoding="utf-8", errors="replace"))
+        variants = parse_enum_variants(dialect_toks, "DialectKind")
+        if not variants:
+            raise InputError(f"pub enum DialectKind not found in {DIALECT_RS.as_posix()}")
+    else:
+        raise InputError(
+            f"missing {REGISTRY_RS.as_posix()} and {DIALECT_RS.as_posix()}")
     keys = family_keys(variants)
     render_variants = []
     render_path = root / RENDER_RS

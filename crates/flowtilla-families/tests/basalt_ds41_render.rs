@@ -3,7 +3,7 @@
 //! The DeepSeek-V4.1 render goldens (lane E): the corpus of
 //! `lane-e/ds41-render-a` 4bdd579 (`tools/deepseek41_render_fixtures.py` over
 //! the Python reference) replayed through the production `DeepSeek41` render
-//! arm (`flowtilla_engine::basalt::render::deepseek41`).
+//! arm (`flowtilla_families::deepseek41::engines::basalt`).
 //!
 //! The corpus records what Python's `Service.prepare` text path does with each
 //! route request (basalt @ 0db0a4faa, serve/service.py 1472-1505). The replay
@@ -18,11 +18,11 @@
 //! gated on `FLOWTILLA_DEEPSEEK41_PACK`): the stand-in byte-per-char tokenizer
 //! would only re-prove the encode path.
 
-use flowtilla_engine::basalt::render::{deepseek41, render};
+use flowtilla_engine::basalt::render::render;
 use flowtilla_engine::generate::{ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role};
+use flowtilla_families::deepseek41::engines::basalt as deepseek41;
 use flowtilla_families::deepseek41::engines::basalt as ds41_basalt;
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::deepseek41_dialect;
 use serde_json::{json, Value};
 
 #[path = "../../flowtilla-engine/tests/data/basalt_le4/render_models.rs"]
@@ -454,7 +454,11 @@ fn the_effort_hook_is_the_identity_and_the_model_carries_the_dialect_values() {
         "7"
     );
     assert_eq!(deepseek41::effort_value("007"), json!(7));
-    assert_eq!(model.no_think_lead, deepseek41_dialect::CALLS_GAP, "the no-think lead");
+    assert_eq!(
+        model.no_think_lead,
+        flowtilla_families::deepseek41::dialect::CALLS_GAP,
+        "the no-think lead"
+    );
     assert_eq!(
         (model.forced_opening)(Some("Bash")),
         "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"Bash\">\n",
@@ -466,7 +470,7 @@ fn the_effort_hook_is_the_identity_and_the_model_carries_the_dialect_values() {
         model
             .literal_tags
             .iter()
-            .any(|(tag, mark)| tag == "｜DSML｜" && *mark == deepseek41_dialect::DSML_MARK),
+            .any(|(tag, mark)| tag == "｜DSML｜" && *mark == flowtilla_families::deepseek41::dialect::DSML_MARK),
         "the DSML token is the dialect's literal tag (deepseek41.py 267-269)"
     );
     assert_eq!(

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Plants for the MF2 R2c completion-parsing assertions in
-# crates/flowtilla-models/tests/deepseek41_completion.rs.
+# crates/flowtilla-families/tests/deepseek41_completion.rs.
 #
 # Each plant breaks one thing the corpus tests guard with a single sed on one
 # line of the source, runs ONLY the deepseek41_completion test binary (a
@@ -32,7 +32,7 @@ set -u
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$DIR/../../../../.." && pwd)
-SRC="$ROOT/crates/flowtilla-models/src/deepseek41_completion.rs"
+SRC="$ROOT/crates/flowtilla-families/src/deepseek41/completion.rs"
 OUT="$ROOT/target/plants"
 mkdir -p "$OUT"
 cd "$ROOT"
@@ -70,7 +70,7 @@ plant() {
       ;;
   esac
   log="$OUT/$name.log"
-  cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_completion/)' --retries 0 > "$log" 2>&1
+  cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_completion/)' --retries 0 > "$log" 2>&1
   rc=$?
   cp "$OUT/$name.orig" "$SRC"
   restored=$(md5sum "$SRC" | cut -d" " -f1)
@@ -111,7 +111,7 @@ plant invalid_eos_message_altered parse_message_from_completion_text_matches_the
 
 # Baseline: the unplanted source must pass again.
 log="$OUT/baseline_r2c.log"
-cargo nextest run -p flowtilla-models -E 'binary(/deepseek41_completion/)' --retries 0 > "$log" 2>&1
+cargo nextest run -p flowtilla-families -E 'binary(/deepseek41_completion/)' --retries 0 > "$log" 2>&1
 rc=$?
 after=$(md5sum "$SRC" | cut -d" " -f1)
 if [ "$rc" -ne 0 ]; then

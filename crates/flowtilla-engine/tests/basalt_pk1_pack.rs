@@ -2,8 +2,9 @@
 //! 0db0a4faa `tools/model_file.py` 277-321 `ModelFile` (bad magic, version, truncation - its
 //! refusal texts), the settings of `serve/engine/modelfile.py` (`cache_dir` 26-32,
 //! `with_conversation_dir` 35-41, `sampling_defaults` 56-62, `tokenizer_files` 62-69,
-//! `model_config` 95-118) and the dialect choice of `serve/models/__init__.py` 84-118
-//! `dialect_for` with `serve/models/qwen4.py` 136-142 `is_qwen4_template`.
+//! `model_config` 95-118). The dialect choice moved with the selector to
+//! `flowtilla-families` (`crates/flowtilla-families/tests/dialect_for.rs` and
+//! `pack_dialect_parity.rs`).
 //!
 //! The synthetic packs (the writer in `basalt_pk1_pack/support.rs`) pin every refusal and the
 //! settings; the settings and engine-word tests live in the sibling module
@@ -27,13 +28,8 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use flowtilla_engine::basalt::pack::{
-    cache_dir, dialect_for, pack_info, sha256, with_conversation_dir, DialectKind, Pack, PackError,
-};
-use support::{
-    base_secs, dialect_text, fixtures, hex, list_dir, open_text, plain_meta, temp_subdir, write_pack, Head, Sec,
-    QWEN35_TEMPLATE, QWEN4_TEMPLATE,
-};
+use flowtilla_engine::basalt::pack::{cache_dir, pack_info, sha256, with_conversation_dir, Pack};
+use support::{base_secs, fixtures, hex, list_dir, open_text, plain_meta, temp_subdir, write_pack, Head, Sec};
 
 // ---------------------------------------------------------------- the index reader
 
@@ -243,141 +239,6 @@ fn sha256_matches_the_known_vector() {
     );
 }
 
-// ---------------------------------------------------------------- the dialect choice
-
-#[test]
-fn dialect_qwen4_when_the_protocol_says_so() {
-    assert_eq!(
-        dialect_for(Some("qwen4exp"), None, Some("qwen4")),
-        Ok(DialectKind::Qwen4)
-    );
-}
-
-#[test]
-fn dialect_qwen4_when_the_template_writes_thinking_off_as_an_empty_think_block() {
-    assert_eq!(
-        dialect_for(Some("qwen4exp"), Some(QWEN4_TEMPLATE), None),
-        Ok(DialectKind::Qwen4)
-    );
-}
-
-#[test]
-fn dialect_qwen_when_the_template_writes_thinking_off_with_newlines() {
-    assert_eq!(
-        dialect_for(Some("qwen4exp"), Some(QWEN35_TEMPLATE), None),
-        Ok(DialectKind::Qwen)
-    );
-}
-
-#[test]
-fn dialect_qwen_when_the_template_cannot_render() {
-    assert_eq!(
-        dialect_for(Some("qwen4exp"), Some("{{ raise_exception('boom') }}"), None),
-        Ok(DialectKind::Qwen)
-    );
-}
-
-#[test]
-fn dialect_qwen4_protocol_wins_over_a_qwen35_template() {
-    assert_eq!(
-        dialect_for(Some("qwen4exp"), Some(QWEN35_TEMPLATE), Some("qwen4")),
-        Ok(DialectKind::Qwen4)
-    );
-}
-
-#[test]
-fn dialect_qwen_for_the_qwen_archs_without_a_qwen4_signal() {
-    for arch in [Some("qwen35"), Some("qwen35moe"), None] {
-        assert_eq!(dialect_for(arch, None, None), Ok(DialectKind::Qwen), "arch {arch:?}");
-    }
-}
-
-#[test]
-fn dialect_not_ported_for_the_known_unported_archs() {
-    for arch in [
-        "ernie55",
-        "glm5next",
-        "glm5-next",
-        "hy4flash",
-        "hy_v4_flash",
-        "inkling2",
-    ] {
-        match dialect_for(Some(arch), None, None) {
-            Err(PackError::NotPorted { arch: named }) => assert_eq!(named, arch),
-            other => panic!("dialect_for({arch:?}) answered {other:?}, NotPorted was expected"),
-        }
-    }
-}
-
-#[test]
-fn dialect_deepseek41_is_picked_by_its_arch_alone() {
-    assert_eq!(dialect_for(Some("deepseek41"), None, None), Ok(DialectKind::DeepSeek41));
-    assert_eq!(
-        dialect_for(Some("deepseek41"), None, Some("qwen4")),
-        Ok(DialectKind::DeepSeek41)
-    );
-    assert_eq!(
-        dialect_for(Some("deepseek41"), Some(QWEN4_TEMPLATE), None),
-        Ok(DialectKind::DeepSeek41)
-    );
-}
-
-#[test]
-fn dialect_gemma4_is_picked_by_its_arch_alone() {
-    // `serve/models/__init__.py` 91-93: the arch `gemma4` decides; the
-    // template and the protocol are read no more than for `deepseek41`.
-    assert_eq!(dialect_for(Some("gemma4"), None, None), Ok(DialectKind::Gemma4));
-    assert_eq!(
-        dialect_for(Some("gemma4"), None, Some("qwen4")),
-        Ok(DialectKind::Gemma4)
-    );
-    assert_eq!(
-        dialect_for(Some("gemma4"), Some(QWEN4_TEMPLATE), None),
-        Ok(DialectKind::Gemma4)
-    );
-}
-
-#[test]
-fn dialect_museglimmer_is_picked_by_its_arch_alone() {
-    assert_eq!(
-        dialect_for(Some("museglimmer"), None, None),
-        Ok(DialectKind::MuseGlimmer)
-    );
-    assert_eq!(
-        dialect_for(Some("museglimmer"), None, Some("qwen4")),
-        Ok(DialectKind::MuseGlimmer)
-    );
-    assert_eq!(
-        dialect_for(Some("museglimmer"), Some(QWEN4_TEMPLATE), None),
-        Ok(DialectKind::MuseGlimmer)
-    );
-}
-
-#[test]
-fn dialect_museglimmer_reads_video_and_has_no_own_video_budget() {
-    assert_eq!(
-        DialectKind::MuseGlimmer.video_pad(),
-        flowtilla_models::museglimmer_dialect::VIDEO_PAD
-    );
-    assert_eq!(DialectKind::MuseGlimmer.video_max_tokens(), 0);
-}
-
-#[test]
-fn dialect_unknown_arch_is_refused_with_pythons_text() {
-    assert_eq!(
-        dialect_text(Some("llama7"), None, None),
-        "no dialect for architecture 'llama7'"
-    );
-}
-
-#[test]
-fn dialect_unknown_arch_quotes_like_python() {
-    assert_eq!(
-        dialect_text(Some("qwen'4"), None, None),
-        "no dialect for architecture \"qwen'4\""
-    );
-}
-
 // ---------------------------------------------------------------- condition 1
 
 #[test]
@@ -398,8 +259,7 @@ fn pack_api_creates_nothing() {
 
 /// One pack-gated parity test against `tests/data/basalt_pk1/packs.json`: every `PackInfo`
 /// field equals the fixture, `verify` holds for `meta` and every tokenizer section, the
-/// tokenizer bytes hash to the fixture's sha256, and `dialect_for` answers the fixture's
-/// dialect. Only the header, `meta` and `tokenizer/*` sections are read - never the weights.
+/// tokenizer bytes hash to the fixture's sha256. Only the header, `meta` and `tokenizer/*` sections are read - never the weights.
 fn parity(var: &str) {
     let Some(path) = std::env::var_os(var).map(PathBuf::from) else {
         println!("skipping {var} parity: {var} is not set");
@@ -453,19 +313,6 @@ fn parity(var: &str) {
         assert!(pack.verify(&format!("tokenizer/{name}")).unwrap(), "verify of {name}");
     }
     assert!(pack.verify("meta").unwrap(), "verify of meta");
-
-    let template = info
-        .tokenizer
-        .get("chat_template.jinja")
-        .map(|bytes| String::from_utf8(bytes.clone()).unwrap());
-    let kind = dialect_for(info.arch.as_deref(), template.as_deref(), info.chat_protocol.as_deref()).unwrap();
-    let want_dialect = match fixture["dialect"].as_str().unwrap() {
-        "Qwen" => DialectKind::Qwen,
-        "Qwen4" => DialectKind::Qwen4,
-        "DeepSeek41" => DialectKind::DeepSeek41,
-        other => panic!("the fixture names an unknown dialect {other:?}"),
-    };
-    assert_eq!(kind, want_dialect, "dialect");
 }
 
 #[test]

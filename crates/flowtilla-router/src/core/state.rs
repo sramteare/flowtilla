@@ -50,6 +50,11 @@ pub struct Config {
     /// been idle this long (grow); `None` is off. Phase 6 step 7, the
     /// reload-based first piece.
     pub replace_grace: Option<Duration>,
+    /// Two models with vram budgets may share a card (docs/card-share-design.md); needs `co_resident`.
+    pub card_share: bool,
+    /// The MiB held back from a card's total when two budgeted models share it
+    /// (docs/card-share-design.md: the engine's `vram-reserve-mib`); 0 by default.
+    pub card_share_reserve_mib: u64,
 }
 
 /// Why a model's engine is being ended for a re-place (Phase 6 step 7).
@@ -73,6 +78,8 @@ impl Default for Config {
             idle_unload: None,
             min_free_vram_mib: 0,
             replace_grace: None,
+            card_share: false,
+            card_share_reserve_mib: 0,
         }
     }
 }
@@ -186,6 +193,9 @@ pub struct Model {
     /// where the row no longer says `loaded` (2026-12-19, the shrink that ended
     /// the model 0.1 ms after the load).
     pub loads_done: u64,
+    /// The most VRAM this model may hold on each of its cards, in MiB
+    /// (docs/card-share-design.md); `None` never shares a card.
+    pub vram_budget_mib: Option<u64>,
 }
 
 /// One model's totals reset in flight (TM10b-2a M2, [`Core::totals_resets`]).
@@ -232,6 +242,7 @@ impl Model {
             flags: None,
             requests_done: 0,
             loads_done: 0,
+            vram_budget_mib: None,
         }
     }
 }
@@ -346,6 +357,8 @@ pub struct FreeReading {
     pub at: Instant,
     /// Its free MiB, or `None` where it could not be read.
     pub free_mib: Option<u64>,
+    /// Its total MiB, or `None` where it could not be read.
+    pub total_mib: Option<u64>,
 }
 
 /// A card's outside processes, kept for `FREE_CACHE_S` (R1.2).
@@ -517,6 +530,9 @@ pub struct Core {
     pub ops: BTreeMap<OpId, Op>,
     /// The replies still waiting on a hold (R2.5).
     pub pending: BTreeMap<TurnId, PendingReply>,
+    /// The models currently over their VRAM budget on each card, by card
+    /// (docs/card-share-design.md); empty while card-share is off.
+    pub over_budget: BTreeMap<Card, BTreeSet<ModelId>>,
     /// The free MiB read per card, kept for `FREE_CACHE_S` (R1.3).
     pub free: BTreeMap<Card, FreeReading>,
     /// The outside processes read per card, kept for `FREE_CACHE_S` (R1.2).
@@ -636,6 +652,7 @@ impl Core {
             tombstones: BTreeMap::new(),
             ops: BTreeMap::new(),
             pending: BTreeMap::new(),
+            over_budget: BTreeMap::new(),
             free: BTreeMap::new(),
             outside: BTreeMap::new(),
             pool_sessions: BTreeMap::new(),

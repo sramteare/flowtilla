@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
-use flowtilla_engine::basalt::pack::{dialect_for, pack_info, sha256, Pack};
+use flowtilla_engine::basalt::pack::{pack_info, sha256, Pack};
 
 /// A minimal pack every test starts from: a meta section and the tokenizer vocabulary.
 pub fn base_secs(meta: &[u8]) -> Vec<Sec<'_>> {
@@ -49,22 +49,6 @@ pub fn info_text(path: &Path) -> String {
         Err(err) => err.to_string(),
     }
 }
-
-/// The `PackError` text of `dialect_for`.
-pub fn dialect_text(arch: Option<&str>, template: Option<&str>, protocol: Option<&str>) -> String {
-    match dialect_for(arch, template, protocol) {
-        Ok(kind) => panic!("dialect_for answered {kind:?}, a refusal was expected"),
-        Err(err) => err.to_string(),
-    }
-}
-
-/// A template that writes thinking off as `<think></think>` (Qwen4's) and anything else when
-/// thinking is on: what `is_qwen4_template` (basalt @ 0db0a4faa `serve/models/qwen4.py`
-/// 136-142) recognises.
-pub const QWEN4_TEMPLATE: &str = "{% if enable_thinking %}reasoning{% else %}<think></think>{% endif %}";
-
-/// A template that writes thinking off with newlines (Qwen3.5's): not Qwen4's.
-pub const QWEN35_TEMPLATE: &str = "{% if enable_thinking %}reasoning{% else %}<think>\n</think>{% endif %}";
 
 /// The header window of a pack: the first 64 KiB hold the header and the section index
 /// (basalt @ 0db0a4faa `tools/model_file.py` 27 `HEADER_BYTES`).

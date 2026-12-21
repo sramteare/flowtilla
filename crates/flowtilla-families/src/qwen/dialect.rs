@@ -86,7 +86,7 @@ pub const CAPS: Caps = Caps {
 
 // ---------------------------------------------------------------- pure functions
 
-/// Python `Dialect.effort_level` (basalt @ 0db0a4faa `serve/models/__init__.py:53-57`), which `Qwen` inherits unchanged: `"high"` and `"max"` become `"xhigh"`, any other string is returned unchanged; non-string levels go through [`flowtilla_models::dialect_base::effort_not_text`].
+/// Python `Dialect.effort_level` (basalt @ 0db0a4faa `serve/models/__init__.py::Dialect.effort_level` (53-57)), which `Qwen` inherits unchanged: `"high"` and `"max"` become `"xhigh"`, any other string is returned unchanged; non-string levels go through [`flowtilla_models::dialect_base::effort_not_text`].
 ///
 /// # Errors
 ///
@@ -157,7 +157,7 @@ pub struct RenderOptions {
 
 /// Python `Qwen.template` (basalt @ 0db0a4faa `serve/models/qwen.py:24-25`):
 /// the model's Jinja chat template, rendered with the `ChatTemplate` of
-/// [`flowtilla_models::jinja`] (basalt @ 0db0a4faa `serve/frontend.py:47-71`).
+/// [`flowtilla_models::jinja`] (basalt @ 0db0a4faa `serve/frontend.py::ChatTemplate` (47-71)).
 #[derive(Debug)]
 pub struct QwenTemplate {
     inner: ChatTemplate,
