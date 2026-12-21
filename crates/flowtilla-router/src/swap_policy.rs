@@ -328,6 +328,19 @@ mod tests {
         }
     }
 
+    /// `busy_pick` under `FewestTokens` with the given fairness bound.
+    fn fewest(fairness: u32, candidates: &[Candidate], residents: &[ResidentFacts]) -> Option<BusyPick> {
+        busy_pick(SwapPolicy::FewestTokens { fairness }, candidates, residents)
+    }
+
+    /// The expected `BusyPick` for a group with the given tied placements.
+    fn picked(group: usize, tied: &[u64]) -> BusyPick {
+        BusyPick {
+            group,
+            tied: tied.iter().copied().map(PlacementId).collect(),
+        }
+    }
+
     /// A resident fact for the victims tests.
     fn victim_fact(model: u64, conflicts_head: bool, hold: bool) -> ResidentFacts {
         ResidentFacts {
@@ -531,14 +544,8 @@ mod tests {
         // fewest-tokens policy takes victim 1.
         let residents = [token_facts(1, 5, 0, 10, 0), token_facts(2, 0, 0, 100, 0)];
         let candidates = [candidate(10, 0, 1.0, &[1]), candidate(20, 0, 1.0, &[2])];
-        let pick = busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &candidates, &residents);
-        assert_eq!(
-            pick,
-            Some(BusyPick {
-                group: 0,
-                tied: vec![PlacementId(10)],
-            })
-        );
+        let pick = fewest(3, &candidates, &residents);
+        assert_eq!(pick, Some(picked(0, &[10])));
     }
 
     /// `FewestTokens`: equal tokens fall back to (load, group, -step).
@@ -549,35 +556,17 @@ mod tests {
         // second candidate wins despite its later group and smaller step.
         let residents = [token_facts(1, 5, 0, 10, 0), token_facts(2, 1, 0, 10, 0)];
         let candidates = [candidate(10, 0, 9.0, &[1]), candidate(20, 1, 1.0, &[2])];
-        let pick = busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &candidates, &residents);
-        assert_eq!(
-            pick,
-            Some(BusyPick {
-                group: 1,
-                tied: vec![PlacementId(20)],
-            })
-        );
+        let pick = fewest(3, &candidates, &residents);
+        assert_eq!(pick, Some(picked(1, &[20])));
         // Same cost and load: the lower group wins ahead of a larger step.
         let residents = [token_facts(1, 1, 0, 10, 0), token_facts(2, 1, 0, 10, 0)];
         let candidates = [candidate(10, 1, 9.0, &[1]), candidate(20, 0, 1.0, &[2])];
-        let pick = busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &candidates, &residents);
-        assert_eq!(
-            pick,
-            Some(BusyPick {
-                group: 0,
-                tied: vec![PlacementId(20)],
-            })
-        );
+        let pick = fewest(3, &candidates, &residents);
+        assert_eq!(pick, Some(picked(0, &[20])));
         // Same cost, load and group: the larger step wins.
         let candidates = [candidate(10, 0, 1.0, &[1]), candidate(20, 0, 3.0, &[2])];
-        let pick = busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &candidates, &residents);
-        assert_eq!(
-            pick,
-            Some(BusyPick {
-                group: 0,
-                tied: vec![PlacementId(20)],
-            })
-        );
+        let pick = fewest(3, &candidates, &residents);
+        assert_eq!(pick, Some(picked(0, &[20])));
     }
 
     /// `FewestTokens`: a candidate whose victim reached the streak bound is
@@ -586,14 +575,8 @@ mod tests {
     fn fewest_tokens_barred_candidate_is_skipped_even_though_cheaper() {
         let residents = [token_facts(1, 0, 0, 10, 3), token_facts(2, 0, 0, 100, 0)];
         let candidates = [candidate(10, 0, 1.0, &[1]), candidate(20, 0, 1.0, &[2])];
-        let pick = busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &candidates, &residents);
-        assert_eq!(
-            pick,
-            Some(BusyPick {
-                group: 0,
-                tied: vec![PlacementId(20)],
-            })
-        );
+        let pick = fewest(3, &candidates, &residents);
+        assert_eq!(pick, Some(picked(0, &[20])));
     }
 
     /// `FewestTokens`: every candidate barred -> the ported answer.
@@ -603,14 +586,8 @@ mod tests {
         // (load 5 vs 1), so the ported answer takes victim 2.
         let residents = [token_facts(1, 5, 0, 10, 3), token_facts(2, 1, 0, 100, 4)];
         let candidates = [candidate(10, 0, 1.0, &[1]), candidate(20, 0, 1.0, &[2])];
-        let pick = busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &candidates, &residents);
-        assert_eq!(
-            pick,
-            Some(BusyPick {
-                group: 0,
-                tied: vec![PlacementId(20)],
-            })
-        );
+        let pick = fewest(3, &candidates, &residents);
+        assert_eq!(pick, Some(picked(0, &[20])));
         assert_eq!(
             pick,
             busy_pick(SwapPolicy::Ported, &candidates, &residents),
@@ -625,28 +602,16 @@ mod tests {
         let candidates = [candidate(10, 0, 1.0, &[1]), candidate(20, 0, 1.0, &[2])];
         // streak 1 < fairness 2: victim 1 (cheaper) is not barred.
         let residents = [token_facts(1, 0, 0, 10, 1), token_facts(2, 0, 0, 100, 0)];
-        assert_eq!(
-            busy_pick(SwapPolicy::FewestTokens { fairness: 2 }, &candidates, &residents),
-            Some(BusyPick {
-                group: 0,
-                tied: vec![PlacementId(10)],
-            })
-        );
+        assert_eq!(fewest(2, &candidates, &residents), Some(picked(0, &[10])));
         // streak 2 == fairness 2: victim 1 is barred, victim 2 wins.
         let residents = [token_facts(1, 0, 0, 10, 2), token_facts(2, 0, 0, 100, 0)];
-        assert_eq!(
-            busy_pick(SwapPolicy::FewestTokens { fairness: 2 }, &candidates, &residents),
-            Some(BusyPick {
-                group: 0,
-                tied: vec![PlacementId(20)],
-            })
-        );
+        assert_eq!(fewest(2, &candidates, &residents), Some(picked(0, &[20])));
     }
 
     /// `FewestTokens`: no candidates -> None.
     #[test]
     fn fewest_tokens_no_candidates_is_none() {
-        assert_eq!(busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &[], &[]), None);
+        assert_eq!(fewest(3, &[], &[]), None);
     }
 
     /// `FewestTokens`: a victim with no fact counts 0 cost and does not bar.
@@ -656,23 +621,11 @@ mod tests {
         // 10-token victim.
         let residents = [token_facts(1, 0, 0, 10, 0)];
         let candidates = [candidate(10, 0, 1.0, &[1]), candidate(20, 0, 1.0, &[99])];
-        assert_eq!(
-            busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &candidates, &residents),
-            Some(BusyPick {
-                group: 0,
-                tied: vec![PlacementId(20)],
-            })
-        );
+        assert_eq!(fewest(3, &candidates, &residents), Some(picked(0, &[20])));
         // With a fact, the cheaper candidate (0 tokens) wins despite a
         // higher load (5 vs 0): tokens beat load.
         let residents = [token_facts(1, 0, 0, 10, 0), token_facts(99, 5, 0, 0, 0)];
-        assert_eq!(
-            busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &candidates, &residents),
-            Some(BusyPick {
-                group: 0,
-                tied: vec![PlacementId(20)],
-            })
-        );
+        assert_eq!(fewest(3, &candidates, &residents), Some(picked(0, &[20])));
     }
 
     /// `FewestTokens`: two placements of the winning group tie in `tied`.
@@ -685,13 +638,7 @@ mod tests {
             candidate(30, 0, 1.0, &[1]),
             candidate(40, 1, 2.0, &[1]),
         ];
-        assert_eq!(
-            busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &candidates, &residents),
-            Some(BusyPick {
-                group: 0,
-                tied: vec![PlacementId(10), PlacementId(20)],
-            })
-        );
+        assert_eq!(fewest(3, &candidates, &residents), Some(picked(0, &[10, 20])));
     }
 
     /// `from_config`: false -> `Ported`, true -> `FewestTokens` with the fairness.
