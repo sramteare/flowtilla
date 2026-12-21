@@ -104,11 +104,12 @@ async fn server_with_a_running_turn() -> (
     (server, engine, gate, held)
 }
 
-/// Card-share on: every `/v1/cards` row carries `"over_budget"` after
-/// `last_error` (docs/card-share-design.md); with no model over budget it is
-/// `[]`. Off (the default): the key is absent, the row byte-for-byte as before.
+/// Card-share on: every `/v1/cards` row carries `"over_budget"` and `"usage"`
+/// after `last_error` (docs/card-share-design.md); with no model over budget
+/// `over_budget` is `[]`. Off (the default): both keys are absent, the row
+/// byte-for-byte as before.
 #[tokio::test]
-async fn cards_carry_over_budget_only_with_card_share() {
+async fn cards_carry_over_budget_and_usage_only_with_card_share() {
     let server = TestServer::start_with(&["A"], vec![fake_backend("A")], |cfg| {
         cfg.card_share = true;
     })
@@ -122,6 +123,11 @@ async fn cards_carry_over_budget_only_with_card_share() {
         "card-share on must carry over_budget: {state}"
     );
     assert_eq!(row["over_budget"], json!([]), "{state}");
+    assert!(
+        row.as_object().is_some_and(|object| object.contains_key("usage")),
+        "card-share on must carry usage: {state}"
+    );
+    assert!(row["usage"].is_array(), "{state}");
 
     let server = TestServer::start_with(&["A"], vec![fake_backend("A")], |_| {})
         .await
@@ -135,6 +141,10 @@ async fn cards_carry_over_budget_only_with_card_share() {
     assert!(
         !object.contains_key("over_budget"),
         "card-share off must not carry over_budget: {state}"
+    );
+    assert!(
+        !object.contains_key("usage"),
+        "card-share off must not carry usage: {state}"
     );
 }
 
