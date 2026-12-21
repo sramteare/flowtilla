@@ -26,6 +26,7 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/flowtilla-canary"
 INTERVAL=10
 READY_TIMEOUT=180
 STOP_TIMEOUT=20
+STOP_DRAIN_S=30
 RELEASE_RETRY=20
 HEADROOM_MIB=40960
 CLEAR_TIMEOUT=300
@@ -84,6 +85,7 @@ while [ $# -gt 0 ]; do
     --interval) need_value "$1" "$#"; INTERVAL="$2"; shift 2 ;;
     --ready-timeout) need_value "$1" "$#"; READY_TIMEOUT="$2"; shift 2 ;;
     --stop-timeout) need_value "$1" "$#"; STOP_TIMEOUT="$2"; shift 2 ;;
+    --stop-drain-s) need_value "$1" "$#"; STOP_DRAIN_S="$2"; shift 2 ;;
     --release-retry) need_value "$1" "$#"; RELEASE_RETRY="$2"; shift 2 ;;
     --headroom-mib) need_value "$1" "$#"; HEADROOM_MIB="$2"; shift 2 ;;
     --clear-timeout) need_value "$1" "$#"; CLEAR_TIMEOUT="$2"; shift 2 ;;
@@ -372,7 +374,7 @@ print("-1 0")
 
 start_flowtilla() {
   "$FLOWTILLA_BIN" --config "$STATE_DIR/canary.json" --engine-bin "$ENGINE_BIN" \
-    --host 127.0.0.1 --port "$PORT" &
+    --host 127.0.0.1 --port "$PORT" --stop-drain-s "$STOP_DRAIN_S" &
   [ -z "${CANARY_TEST_SPAWN_DELAY:-}" ] || sleep "$CANARY_TEST_SPAWN_DELAY" # test hook: widens the window between the fork and the pid
   FT_PID=$!
   log "started flowtilla (pid $FT_PID)"

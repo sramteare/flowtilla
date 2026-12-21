@@ -46,8 +46,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# TimeoutStopSec=420: a graceful stop drains admitted turns for
+# --stop-drain-s 30, then waits for one engine's disk-tier QUIT (300 s),
+# plus 5 s slack and 20 s, plus margin - the old 60 s cut the drain off.
 if [ -z "${CANARY_RUNNER:-}" ]; then
-  RUNNER="systemd-run --user --collect --unit=$UNIT -p OOMScoreAdjust=1000 -p TimeoutStopSec=60 -p KillMode=mixed"
+  RUNNER="systemd-run --user --collect --unit=$UNIT -p OOMScoreAdjust=1000 -p TimeoutStopSec=420 -p KillMode=mixed"
 else
   RUNNER="$CANARY_RUNNER"
 fi
@@ -137,6 +140,21 @@ fi
 read -ra runner_parts <<< "$RUNNER"
 stored_line="$(cat "$STATE_DIR/args")"
 eval "cmd=(\"\${runner_parts[@]}\" $stored_line)"
+
+# Add --stop-drain-s 30 at launch, unless already present: 30 s fits the
+# unit's TimeoutStopSec=420 with one engine's 300 s disk-tier QUIT plus
+# slack. Adding it here (not when storing) also gives it to old stored
+# args files that predate the flag.
+STOP_DRAIN_SET=0
+for arg in "${cmd[@]}"; do
+  if [ "$arg" = "--stop-drain-s" ]; then
+    STOP_DRAIN_SET=1
+    break
+  fi
+done
+if [ "$STOP_DRAIN_SET" = "0" ]; then
+  cmd+=(--stop-drain-s 30)
+fi
 
 if [ "${CANARY_DRY_RUN:-0}" = "1" ]; then
   printf '%s\n' "${cmd[*]}"

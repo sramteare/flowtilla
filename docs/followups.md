@@ -2,6 +2,10 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Divergences from Python: graceful-stop drain (2026-12-21)
+
+- The graceful-stop drain goes beyond basalt v0.10.0: on the first SIGTERM/SIGINT the server enters a `Settling` phase, stops admitting turn requests and waits up to `--stop-drain-s` seconds (default 300) for admitted ones to finish before the router stop. Python (`serve/server.py::main`) runs `serve/router.py::Router.stop` at once on the first signal, which cuts running replies. The bound is new (no Python option); a second signal during `Settling` skips the wait. While draining, `/health` reports `"draining": true` (with `draining_active`).
+
 ## Engine-death lines (2026-12-21)
 
 - Intentional divergence from Python: the actor logs an engine death at once, when the process exit arrives unasked (`crates/flowtilla-router/src/actor/core_task.rs::Actor::log_unplanned_exit`: `[server] warning: {model}: its engine ended: {note} (the next request restarts it, log {path})`). Python notices a death only at the next request or load, through `serve/service_load.py::ServiceLoad._say_died` and the restart branch of `serve/service_load.py::ServiceLoad.load`; the Rust restart line at the load and the mid-request line in `crates/flowtilla-server/src/routes/turn.rs::log_engine_death` are those Python lines, and the immediate line is beyond Python. A planned end (unload, stop, re-place, park, sleep) logs no death line.

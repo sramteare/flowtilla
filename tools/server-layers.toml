@@ -95,6 +95,7 @@ routes = [
   "telemetry",
   "recorder",
   "routes::live",
+  "routes::drain",
 ]
 
 # `body` is the shared response builder (JSON/text/error bodies, the status and
@@ -113,6 +114,11 @@ routes = [
 # `/apply-template` routes it holds read (a helper reaching the leaf). No handler
 # reaches another handler.
 "routes::cards" = ["routes::body", "routes::gates"]
+
+# `drain` is the drain gate: the admission state and the per-route layer
+# that answers a draining refusal through `error_map` / the shared table.
+# Helper -> helper only; the `routes` root mounts it, no handler reaches it.
+"routes::drain" = ["routes::body", "routes::error_map", "routes::turn"]
 
 # The one table of (route, phase, cause) -> answer: pure data over the
 # turn machinery's `Cause`, rendered by `routes::messages` and `routes::responses`

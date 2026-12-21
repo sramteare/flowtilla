@@ -450,6 +450,7 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // /metrics read of the books are exactly the ON server's.
     cfg.live.totals = Some(totals);
     let api_key = cfg.api_key.clone();
+    let (drain, stop_drain) = (cfg.drain.clone(), cfg.stop_drain);
     let (recorder, app) = (cfg.recorder.clone(), routes::app(handle.clone(), cfg));
     ready_line(&host, listener.local_addr().map_or(port, |addr| addr.port()), &api_key);
     // j. the registration pass (rule 12c, prep 2 / HOOK R1): the Python's
@@ -502,7 +503,18 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // error speaks, and a stop the router refused is re-filed from a fresh
     // future (`stop_after_first`).
     let (stop, force) = (stop_factory(handle), kill_engine_children);
-    let rc = stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), force).await;
+    let rc = stop_after_first(
+        stop,
+        sigint,
+        sigterm,
+        drain_tx,
+        first,
+        served.as_mut(),
+        force,
+        drain,
+        stop_drain,
+    )
+    .await;
     // The card sampler ends with the router it reads for (B3): the stop has
     // ended, so no reading is filed after it - the signal ends the task at
     // its next wait, and the join proves it is gone.
@@ -1024,6 +1036,13 @@ fn wire_live_routes(
 enum Phase {
     /// Serving, no stop yet: `while True: time.sleep(1)` (870-875).
     Running,
+    /// The graceful drain before the router stop, on the first signal only:
+    /// new turn requests are refused and the admitted ones are waited on,
+    /// bounded by `stop_drain`. This goes beyond Python: `serve/server.py::main`
+    /// runs `serve/router.py::Router.stop` at once on the first signal and
+    /// that stop cuts running replies. A `BootFailed`/`Fatal` first event
+    /// never enters here; it keeps its path to `Stopping`.
+    Settling,
     /// The two seconds after a failed eager load, the rc not set yet
     /// (876-878: `time.sleep(2)` comes BEFORE `rc = 1`).
     BootWait,
@@ -1057,6 +1076,11 @@ enum StopEvent {
     StopErr,
     StopPanicked,
     DrainTimedOut,
+    /// The `Settling` wait ended: `cut` requests were still active at the
+    /// bound (0 = every admitted request finished).
+    SettleDone {
+        cut: usize,
+    },
 }
 
 /// The stop machine's state: the phase, the rc decided so far, whether the
@@ -1102,6 +1126,10 @@ impl Act {
     const OPEN_DRAIN: Self = Self(1 << 5);
     /// A TERM the first TERM's `SIG_IGN` swallowed (859).
     const IGNORED: Self = Self(1 << 6);
+    /// Start the graceful drain (`Settling`): call `drain.start()` and wait
+    /// on `wait_idle(stop_drain)`. Beyond Python, whose first signal runs
+    /// `serve/router.py::Router.stop` at once (`serve/server.py::main`).
+    const START_SETTLE: Self = Self(1 << 7);
 
     const fn has(self, flag: Self) -> bool {
         self.0 & flag.0 == flag.0 && flag.0 != 0
@@ -1129,6 +1157,7 @@ impl std::fmt::Debug for Act {
             (Self::FORCE, "force"),
             (Self::OPEN_DRAIN, "open_drain"),
             (Self::IGNORED, "ignored"),
+            (Self::START_SETTLE, "start_settle"),
         ];
         let set: Vec<&str> = names
             .iter()
@@ -1194,14 +1223,13 @@ fn stop_step(state: StopState, event: StopEvent) -> (StopState, Act) {
         | StopEvent::StopClosed
         | StopEvent::StopErr
         | StopEvent::StopPanicked
+        | StopEvent::SettleDone { .. }
         | StopEvent::DrainTimedOut => false,
     };
-    if event == StopEvent::Term {
-        if state.term_armed {
-            next.term_armed = false;
-        } else if state.phase != Phase::Done {
-            act.set(Act::IGNORED);
-        }
+    if event == StopEvent::Term && state.term_armed {
+        next.term_armed = false;
+    } else if event == StopEvent::Term && state.phase != Phase::Done && state.phase != Phase::Settling {
+        act.set(Act::IGNORED);
     }
     match (state.phase, event) {
         (Phase::Done, _) => {}
@@ -1218,16 +1246,34 @@ fn stop_step(state: StopState, event: StopEvent) -> (StopState, Act) {
                     act.set(Act::START_STOP);
                 }
                 Phase::Draining => next.phase = Phase::Done,
-                Phase::BootWait | Phase::Stopping | Phase::Done => {}
+                Phase::BootWait | Phase::Stopping | Phase::Settling | Phase::Done => {}
             }
         }
-        (Phase::Running | Phase::BootWait, StopEvent::Int | StopEvent::Term) if raises => {
+        (Phase::Running, StopEvent::Int | StopEvent::Term) if raises => {
+            // Beyond Python: drain first (`Settling`), not `Router.stop` cutting replies.
+            next.phase = Phase::Settling;
+            let _ = (state.rc == 0).then(|| act.set(Act::STOPPING_LINE));
+            act.set(Act::START_SETTLE);
+        }
+        (Phase::BootWait, StopEvent::Int | StopEvent::Term) if raises => {
             // 880-883: the except block with the rc as it stands - 0 also
             // in the two-second wait, whose raise comes before `rc = 1`.
             next.phase = Phase::Stopping;
             if state.rc == 0 {
                 act.set(Act::STOPPING_LINE);
             }
+            act.set(Act::START_STOP);
+        }
+        (Phase::Settling, StopEvent::SettleDone { .. }) => {
+            // The drain ended (idle, or the bound with `cut` still active):
+            // the router stop runs exactly as a first signal's would today.
+            next.phase = Phase::Stopping;
+            act.set(Act::START_STOP);
+        }
+        (Phase::Settling, StopEvent::Int | StopEvent::Term) => {
+            // A second signal skips the wait at once, as Python's second
+            // Ctrl+C forces the closers on: straight to the router stop.
+            next.phase = Phase::Stopping;
             act.set(Act::START_STOP);
         }
         (Phase::Running, StopEvent::BootFailed) => {
@@ -1300,6 +1346,7 @@ fn stop_step(state: StopState, event: StopEvent) -> (StopState, Act) {
 ///   without signalling anything; it answers whether a kill took effect;
 /// - at `Done`, the reap pass ([`final_reap`], 897-899) runs on every stop,
 ///   and the machine's rc is returned.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // the stop's inputs (incl. the settle drain and its bound) and its select loop stay in one driver
 async fn stop_after_first<S, F, St, Fr>(
     mut stop: F,
     mut sigint: Signal,
@@ -1308,6 +1355,8 @@ async fn stop_after_first<S, F, St, Fr>(
     first: First,
     mut served: std::pin::Pin<&mut S>,
     force: Fr,
+    drain: std::sync::Arc<routes::drain::DrainState>,
+    stop_drain: Duration,
 ) -> u8
 where
     S: Future<Output = Result<(), std::io::Error>>,
@@ -1318,6 +1367,7 @@ where
     let mut event = Some(first_event(first));
     let mut state = StopState::start();
     let mut stop_task: Option<tokio::task::JoinHandle<Result<(), RouterError>>> = None;
+    let mut settle_task: Option<tokio::task::JoinHandle<usize>> = None;
     let boot_timer = tokio::time::sleep(BOOT_ERROR_WAIT);
     tokio::pin!(boot_timer);
     let refile_timer = tokio::time::sleep(STOP_FILING_RETRY);
@@ -1328,9 +1378,44 @@ where
     tokio::pin!(drain_timer);
     loop {
         if let Some(happened) = event.take() {
+            let was_settling = state.phase == Phase::Settling;
             let (next, act) = stop_step(state, happened);
             let now = tokio::time::Instant::now();
             log_act(act);
+            match happened {
+                StopEvent::SettleDone { cut } => {
+                    if cut == 0 {
+                        tracing::info!("drained");
+                    } else {
+                        tracing::info!("cut {cut} at the bound");
+                    }
+                }
+                StopEvent::Int | StopEvent::Term if was_settling && next.phase == Phase::Stopping => {
+                    tracing::info!("drain skipped by a second signal");
+                    if let Some(task) = settle_task.take() {
+                        task.abort();
+                    }
+                }
+                StopEvent::Int
+                | StopEvent::Term
+                | StopEvent::ServedEnded
+                | StopEvent::ServedFailed
+                | StopEvent::BootFailed
+                | StopEvent::BootWaitOver
+                | StopEvent::Fatal
+                | StopEvent::StopOk
+                | StopEvent::StopBusy
+                | StopEvent::StopClosed
+                | StopEvent::StopErr
+                | StopEvent::StopPanicked
+                | StopEvent::DrainTimedOut => {}
+            }
+            if act.has(Act::START_SETTLE) {
+                drain.start();
+                tracing::info!("draining {} requests, up to {} s", drain.active(), stop_drain.as_secs());
+                let drain = std::sync::Arc::clone(&drain);
+                settle_task = Some(tokio::spawn(async move { drain.wait_idle(stop_drain).await }));
+            }
             if act.has(Act::BOOT_WAIT) {
                 boot_timer.as_mut().reset(now + BOOT_ERROR_WAIT);
             }
@@ -1383,6 +1468,15 @@ where
                 event = Some(stop_event_of(outcome));
             }
             () = refile_timer.as_mut(), if stopping && refile_armed => refile_fired = true,
+            outcome = async {
+                match settle_task.as_mut() {
+                    Some(task) => task.await,
+                    None => std::future::pending().await,
+                }
+            }, if state.phase == Phase::Settling && settle_task.is_some() => {
+                settle_task = None;
+                event = Some(StopEvent::SettleDone { cut: outcome.unwrap_or(0) });
+            }
             ended = served.as_mut(), if served_open => event = Some(served_event(ended)),
             () = drain_timer.as_mut(), if draining => {
                 tracing::warn!(
@@ -4566,6 +4660,8 @@ mod tests {
             First::Terminate,
             served.as_mut(),
             || false,
+            Arc::new(crate::routes::drain::DrainState::default()),
+            Duration::from_secs(300),
         )
         .await;
         let elapsed = tokio::time::Instant::now() - began;
@@ -4650,6 +4746,8 @@ mod tests {
                         First::Terminate,
                         served.as_mut(),
                         || false,
+                        Arc::new(crate::routes::drain::DrainState::default()),
+                        Duration::from_secs(300),
                     )
                     .await;
                     Ok::<(u8, bool), String>((code, gate_at_stop_end.load(Ordering::SeqCst)))
@@ -4725,6 +4823,8 @@ mod tests {
             First::Terminate,
             served.as_mut(),
             never_force,
+            Arc::new(crate::routes::drain::DrainState::default()),
+            Duration::from_secs(300),
         )
         .await;
         assert_eq!(
@@ -4787,6 +4887,8 @@ mod tests {
                 First::Terminate,
                 served.as_mut(),
                 || false,
+                Arc::new(crate::routes::drain::DrainState::default()),
+                Duration::from_secs(300),
             ),
         )
         .await
@@ -5054,7 +5156,18 @@ mod tests {
             };
             let served = served;
             tokio::pin!(served);
-            stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), force).await
+            stop_after_first(
+                stop,
+                sigint,
+                sigterm,
+                drain_tx,
+                first,
+                served.as_mut(),
+                force,
+                Arc::new(crate::routes::drain::DrainState::default()),
+                Duration::from_secs(300),
+            )
+            .await
         });
         StopRig {
             join,
@@ -5262,6 +5375,8 @@ mod tests {
                 First::Terminate,
                 served.as_mut(),
                 force,
+                Arc::new(crate::routes::drain::DrainState::default()),
+                Duration::from_secs(300),
             )
             .await
         });
@@ -5575,10 +5690,10 @@ mod tests {
 
     #[test]
     fn the_stop_table_matches_the_python() {
-        use Phase::{BootWait, Done, Draining, Running, Stopping};
+        use Phase::{BootWait, Done, Draining, Running, Settling, Stopping};
         use StopEvent::{
-            BootFailed, BootWaitOver, DrainTimedOut, Fatal, Int, ServedEnded, ServedFailed, StopBusy, StopClosed,
-            StopErr, StopOk, StopPanicked, Term,
+            BootFailed, BootWaitOver, DrainTimedOut, Fatal, Int, ServedEnded, ServedFailed, SettleDone, StopBusy,
+            StopClosed, StopErr, StopOk, StopPanicked, Term,
         };
         const ARMED: bool = true;
         const OFF: bool = false;
@@ -5587,13 +5702,20 @@ mod tests {
         let line_stop = Act::STOPPING_LINE | Act::START_STOP;
         let kill_drain = Act::FORCE | Act::OPEN_DRAIN;
         #[rustfmt::skip]
-        let cells: [Row; 35] = [
+        let cells: [Row; 42] = [
             (Stopping, OFF, 0, OPEN, Int, Draining, 0, OFF, OPEN, kill_drain, "865, 888-894: an INT after a first TERM still raises: force"),
             (Draining, OFF, 0, OPEN, Int, Done, 0, OFF, OPEN, Act::FORCE, "865, 888-894: an INT after a first TERM forces in the drain too"),
             (Stopping, ARMED, 0, GONE, StopClosed, Done, 1, ARMED, GONE, Act::OPEN_DRAIN, "deviation: rc 1, and nothing left to drain"),
             (BootWait, ARMED, 0, GONE, BootWaitOver, Stopping, 1, ARMED, GONE, Act::START_STOP, "878-879: rc = 1 even with the HTTP server gone"),
-            (Running, ARMED, 0, OPEN, Int, Stopping, 0, ARMED, OPEN, line_stop, "865, 880-885: the first Ctrl+C: the stopping line, router.stop()"),
-            (Running, ARMED, 0, OPEN, Term, Stopping, 0, OFF, OPEN, line_stop, "858-860: the first TERM sets SIG_IGN, takes Ctrl+C's path"),
+            (Running, ARMED, 0, OPEN, Int, Settling, 0, ARMED, OPEN, Act::STOPPING_LINE | Act::START_SETTLE, "beyond Python: the first Ctrl+C drains before router.stop() (serve/server.py::main, serve/router.py::Router.stop)"),
+            (Running, ARMED, 0, OPEN, Term, Settling, 0, OFF, OPEN, Act::STOPPING_LINE | Act::START_SETTLE, "beyond Python: the first TERM drains before router.stop()"),
+            (Settling, ARMED, 0, OPEN, SettleDone { cut: 0 }, Stopping, 0, ARMED, OPEN, Act::START_STOP, "drained: the router stop runs as a first signal's would"),
+            (Settling, ARMED, 0, OPEN, SettleDone { cut: 2 }, Stopping, 0, ARMED, OPEN, Act::START_STOP, "cut at the bound: the router stop runs, the active ones are cut"),
+            (Settling, ARMED, 0, OPEN, Int, Stopping, 0, ARMED, OPEN, Act::START_STOP, "a second Ctrl+C skips the drain wait at once"),
+            (Settling, OFF, 0, OPEN, Term, Stopping, 0, OFF, OPEN, Act::START_STOP, "a second TERM skips the drain wait at once, though SIG_IGN disarmed it"),
+            (Settling, ARMED, 0, OPEN, Term, Stopping, 0, OFF, OPEN, Act::START_STOP, "a TERM after a first Ctrl+C skips the drain wait at once"),
+            (Settling, ARMED, 0, OPEN, ServedEnded, Settling, 0, ARMED, GONE, Act::default(), "the HTTP server ending during the drain is only recorded"),
+            (Settling, ARMED, 0, OPEN, ServedFailed, Settling, 1, ARMED, GONE, Act::default(), "an error end during the drain is recorded with rc 1; the wait runs on"),
             (Running, ARMED, 0, OPEN, ServedEnded, Stopping, 0, ARMED, GONE, Act::START_STOP, "deviation: the HTTP server ending on its own starts the stop"),
             (Running, ARMED, 0, OPEN, BootFailed, BootWait, 0, ARMED, OPEN, Act::BOOT_WAIT, "876-877: a failed eager load waits 2 s, rc not set yet"),
             (Running, ARMED, 0, OPEN, Fatal, Stopping, 2, ARMED, OPEN, Act::START_STOP, "873-875, 881-883: the registration gave up: rc 2, no stopping line"),
@@ -5649,10 +5771,10 @@ mod tests {
     /// moves nothing - the phase and the rc stay, no act is taken; a TERM
     /// there is only ignored or disarms.
     fn every_other_cell_moves_nothing(cells: &[Row]) {
-        use Phase::{BootWait, Done, Draining, Running, Stopping};
+        use Phase::{BootWait, Done, Draining, Running, Settling, Stopping};
         use StopEvent::{
-            BootFailed, BootWaitOver, DrainTimedOut, Fatal, Int, ServedEnded, ServedFailed, StopBusy, StopClosed,
-            StopErr, StopOk, StopPanicked, Term,
+            BootFailed, BootWaitOver, DrainTimedOut, Fatal, Int, ServedEnded, ServedFailed, SettleDone, StopBusy,
+            StopClosed, StopErr, StopOk, StopPanicked, Term,
         };
         // The sweep: every combination the rows above do not name moves
         // nothing - the phase and the rc stay, no act is taken. A TERM
@@ -5665,10 +5787,11 @@ mod tests {
         let reachable = |state: StopState| match state.phase {
             Running => state.rc == 0 && state.term_armed && !state.served_ended,
             BootWait => state.term_armed && (state.rc == 0 || state.served_ended),
+            Settling => state.rc == 0,
             Draining => !state.served_ended,
             Stopping | Done => true,
         };
-        let phases = [Running, BootWait, Stopping, Draining, Done];
+        let phases = [Running, BootWait, Settling, Stopping, Draining, Done];
         let events = [
             Int,
             Term,
@@ -5677,6 +5800,7 @@ mod tests {
             BootFailed,
             BootWaitOver,
             Fatal,
+            SettleDone { cut: 0 },
             StopOk,
             StopBusy,
             StopClosed,
@@ -5742,18 +5866,28 @@ mod tests {
         let (next, act) = stop_step(StopState::start(), first_event(first));
         assert_eq!(
             (next.phase, next.rc),
-            (Phase::Stopping, 0),
-            "869-879: the interrupted sleep stops with rc 0"
+            (Phase::Settling, 0),
+            "869-879: the interrupted sleep drains first, with rc 0"
         );
-        assert!(act.has(Act::STOPPING_LINE), "882-883: rc 0 says the stopping line");
+        assert!(
+            act.has(Act::START_SETTLE),
+            "the first signal settles before the router stop"
+        );
+        let (next, act) = stop_step(next, StopEvent::SettleDone { cut: 0 });
+        assert_eq!(
+            (next.phase, next.rc),
+            (Phase::Stopping, 0),
+            "drained: the router stop runs with rc 0"
+        );
+        assert!(act.has(Act::START_STOP));
 
         let first = first_of(pending::<()>(), ready(()), failed(), pending::<String>(), served()).await;
         assert!(matches!(first, First::Terminate), "a TERM in the same poll wins");
         let (next, _) = stop_step(StopState::start(), first_event(first));
         assert_eq!(
             (next.phase, next.rc),
-            (Phase::Stopping, 0),
-            "858-860, 869-879: rc 0 for a TERM too"
+            (Phase::Settling, 0),
+            "858-860, 869-879: rc 0 for a TERM too, draining first"
         );
 
         let http_error = || ready(Err::<(), std::io::Error>(std::io::Error::other("the listener died")));

@@ -70,6 +70,9 @@ pub struct ServerArgs {
     /// read the API key from the first line of this file; command line only
     #[arg(long, default_value = "")]
     pub api_key_file: String,
+    /// seconds the first stop signal waits for running turn requests to finish before the router stop cuts them (Python has no such option: its stop cuts running replies at once)
+    #[arg(long, default_value_t = 300, allow_hyphen_values = true)]
+    pub stop_drain_s: u64,
 }
 
 /// The parsed command line: the server's typed options, the words as given

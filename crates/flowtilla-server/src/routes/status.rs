@@ -89,12 +89,22 @@ pub(crate) async fn health(State(shared): State<Shared>, _req: Request) -> Respo
         .filter(|status| status.value == ModelValue::Loading)
         .and_then(|status| status.progress_percent);
     let model = alias.map_or_else(|| "null".to_string(), |name| q(&name));
+    // Drain gate: while draining, append the two keys at the end; absent
+    // otherwise so the existing goldens keep passing. Status stays 200.
+    let drain_keys = if shared.cfg.drain.is_draining() {
+        format!(
+            ", \"draining\": true, \"draining_active\": {}",
+            shared.cfg.drain.active()
+        )
+    } else {
+        String::new()
+    };
     json_response(
         StatusCode::OK,
         &format!(
             "{{\"status\": \"ok\", \"max_context\": {}, \"model\": {model}, \"images\": {}, \"api_key\": {}, \
              \"loaded\": {loaded}, \"loading\": {loading}, \"service\": \"basalt\", \"percent\": {}, \"swap\": \
-             null}}",
+             null{drain_keys}}}",
             facts.as_ref().map_or(0, |facts| facts.n_ctx),
             facts.as_ref().is_some_and(|facts| facts.vision.unwrap_or(false)),
             !shared.cfg.api_key.is_empty(),
