@@ -21,6 +21,14 @@
 //! staying unloaded - the ending the newcomer opens ends it, the [`reload`] step
 //! queues its preload and the pick lands it on the smaller placement.
 //!
+//! With `Config::replace_drain` on (P6.7 extension, no Python counterpart) a
+//! busy model - running or queued turns, so the idle grow never fires - is
+//! DRAINED instead: [`drain_start`] books it as [`ReplaceKind::Drain`], no new
+//! turn is granted to it (T5's [`crate::schedule::coresident::may_grant`]),
+//! and once its running turns finish [`drain_check`] turns the entry into a
+//! grow and opens the same ending. A drain that loses its preferred placement,
+//! its residency, or the clear field cancels and restores admission at once.
+//!
 //! THE CACHE RULE: a re-place ends the engine, so every conversation cache the
 //! engine held for the model (its slots' KV and its prefix cache) is dropped;
 //! nothing is carried to the new placement, and the first request after the
@@ -38,7 +46,9 @@ use crate::core::types::{Effect, HoldState, ModelId, PlacementId, ReplicaId, Rep
 /// With the flag off (`Config::replace_grace` is `None`) this returns no
 /// effects at all and writes no field; otherwise it first marks the models a
 /// newcomer is about to shrink ([`shrink_mark`]), then folds the re-place under
-/// way ([`reload`]) and then looks for a model to move ([`grow`]).
+/// way ([`reload`]), then re-checks a drain under way ([`drain_check`]), looks
+/// for a busy model to drain ([`drain_start`]) and then for a model to move
+/// ([`grow`]).
 pub fn after_event(core: &mut Core, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
     let Some(grace) = core.config.replace_grace else {
@@ -46,6 +56,10 @@ pub fn after_event(core: &mut Core, now: Instant) -> Vec<Effect> {
     };
     shrink_mark(core, &mut effects);
     reload(core, now, &mut effects);
+    drain_check(core, now, &mut effects);
+    if core.config.replace_drain && core.config.co_resident {
+        drain_start(core, &mut effects);
+    }
     grow(core, now, grace, &mut effects);
     effects
 }
@@ -188,6 +202,12 @@ fn reload(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
         let Some(kind) = core.replacing.get(&model).copied() else {
             continue;
         };
+        if kind == ReplaceKind::Drain {
+            // The drain has its own steps: its queued turns stay queued until
+            // the drain turns into a grow, so the queued-turn rule below does
+            // not drop it.
+            continue;
+        }
         if queued(core, model) {
             // The queued turn will load it; nothing more to do.
             core.replacing.remove(&model);
@@ -342,34 +362,55 @@ fn grow(core: &mut Core, now: Instant, grace: Duration, effects: &mut Vec<Effect
             arm(core, idle_since + grace, now);
             continue;
         }
-        // Start the grow for this one model: the claim, the ended pick, the
-        // `active` cleared and one Unload per replica through the one door -
-        // exactly as `schedule::unload_resident` and the idle unload open one.
-        core.replacing.insert(model, ReplaceKind::Grow);
-        core.unloading = Some(model);
-        choice::end_choice(core, model);
-        if let Some(entry) = core.models.get_mut(&model) {
-            entry.active = None;
+        // Start the grow for this one model through the ending both the idle
+        // grow and a finished drain share; nothing opened tries the next
+        // candidate.
+        if begin_grow(core, model, standing, target, now, effects) {
+            return;
         }
-        let replicas: Vec<ReplicaId> = core
-            .models
-            .get(&model)
-            .map_or_else(Vec::new, |entry| entry.replicas.clone());
-        let mut any = false;
-        for replica in replicas {
-            if crate::schedule::fail::open_unload(core, replica, now, effects).is_some() {
-                any = true;
-            }
-        }
-        if !any {
-            // Nothing opened: undo the claim and try the next candidate.
-            core.unloading = None;
-            core.replacing.remove(&model);
-            if let Some(entry) = core.models.get_mut(&model) {
-                entry.active = Some(standing);
-            }
+    }
+}
+
+/// The better placement for `model`, or `None`: [`choice::pick`] over the
+/// non-resident models waiting must name an EARLIER group's placement as
+/// Free or Only, as the grow's check does.
+#[must_use]
+fn better_pick(core: &Core, model: ModelId, standing: PlacementId) -> Option<PlacementId> {
+    let before = waiting(core);
+    let (target, reason) = choice::pick(core, model, &before)?;
+    if !matches!(reason, Reason::Free | Reason::Only) {
+        return None;
+    }
+    core.placements
+        .get(&target)
+        .zip(core.placements.get(&standing))
+        .is_some_and(|(to, from)| to.group < from.group)
+        .then_some(target)
+}
+
+/// Start a drain for a busy model: every [`candidate`] condition except
+/// nothing running or queued (a running turn also blocks
+/// [`may_end_model`], so that check goes with them), plus a better pick.
+/// No grace wait. Only one re-place at a time, as for the grow.
+fn drain_start(core: &mut Core, effects: &mut Vec<Effect>) {
+    if grow_blocked(core) {
+        return;
+    }
+    let models: Vec<ModelId> = core.models.keys().copied().collect();
+    for model in models {
+        if !base_candidate(core, model) {
             continue;
         }
+        if core.running_by.get(&model).copied().unwrap_or(0) == 0 && !queued(core, model) {
+            continue;
+        }
+        let Some(standing) = core.models.get(&model).and_then(|entry| entry.active) else {
+            continue;
+        };
+        let Some(target) = better_pick(core, model, standing) else {
+            continue;
+        };
+        core.replacing.insert(model, ReplaceKind::Drain);
         let name = name_of(core, model);
         let placements: Vec<_> = core
             .models
@@ -382,10 +423,141 @@ fn grow(core: &mut Core, now: Instant, grace: Duration, effects: &mut Vec<Effect
         let to = placements.iter().position(|id| *id == target).map_or(1, |pos| pos + 1);
         let count = placements.len();
         effects.push(Effect::Log {
-            line: format!("[server] {name}: re-placing from placement {from} to {to} of {count} (grow)"),
+            line: format!("[server] {name}: draining to re-place from placement {from} to {to} of {count}"),
         });
         return;
     }
+}
+
+/// Re-check every drain on every event: cancel it when it no longer stands
+/// (not resident, no placement, externally asleep), when a stop, swap,
+/// unload, sleep control, hold or another re-place blocks as
+/// [`grow_blocked`] does, or when the pick no longer names an earlier-group
+/// placement as Free or Only; turn it into a grow and open the grow ending
+/// when no turn of the model is running. Otherwise it stays draining: no new
+/// turn is granted to it, its queued turns stay queued.
+fn drain_check(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
+    let models: Vec<ModelId> = core
+        .replacing
+        .iter()
+        .filter(|(_, kind)| **kind == ReplaceKind::Drain)
+        .map(|(model, _)| *model)
+        .collect();
+    for model in models {
+        let standing = core.models.get(&model).and_then(|entry| entry.active);
+        let resident = standing.is_some()
+            && core.residents.contains(&model)
+            && !core.models.get(&model).is_some_and(|entry| entry.external_sleep);
+        if !resident {
+            cancel_drain(core, model, "the model is no longer resident", effects);
+            continue;
+        }
+        if drain_blocked(core) {
+            cancel_drain(
+                core,
+                model,
+                "a stop, swap, unload, sleep control or hold is under way",
+                effects,
+            );
+            continue;
+        }
+        let Some(standing) = standing else {
+            continue;
+        };
+        let Some(target) = better_pick(core, model, standing) else {
+            cancel_drain(core, model, "the preferred placement is no longer free", effects);
+            continue;
+        };
+        if core.running_by.get(&model).copied().unwrap_or(0) == 0 && may_end_model(core, model) {
+            // The drain is over: the grow ending, shared with the idle grow.
+            // Nothing opened keeps the drain, to retry once the op is gone.
+            if !begin_grow(core, model, standing, target, now, effects) {
+                core.replacing.insert(model, ReplaceKind::Drain);
+            }
+        }
+    }
+}
+
+/// Cancel a drain: drop the entry and log it. Admission restores at once
+/// through [`crate::schedule::coresident::may_grant`]; nothing else changes.
+fn cancel_drain(core: &mut Core, model: ModelId, why: &str, effects: &mut Vec<Effect>) {
+    core.replacing.remove(&model);
+    let name = name_of(core, model);
+    effects.push(Effect::Log {
+        line: format!("[server] {name}: drain cancelled: {why}"),
+    });
+}
+
+/// True where a drain may not continue: as [`grow_blocked`], but the drain's
+/// own entry in `replacing` does not block it - another re-place does.
+#[must_use]
+fn drain_blocked(core: &Core) -> bool {
+    if core.stopping
+        || core.swap.is_some()
+        || core.unloading.is_some()
+        || core.sleep.op.is_some()
+        || core.sleep.external_sleep.is_some()
+        || core.replacing.len() > 1
+    {
+        return true;
+    }
+    core.holds
+        .values()
+        .any(|hold| !hold_is_terminal(&hold.state) && !matches!(hold.state, HoldState::Resident))
+}
+
+/// The grow ending, shared by the idle grow and a finished drain: book the
+/// entry as a grow, claim the unload, end the pick, clear `active` and open
+/// one Unload per replica through the one door, exactly as
+/// `schedule::unload_resident` and the idle unload open one. Returns false
+/// when nothing opened, having undone the claim and restored `active`.
+fn begin_grow(
+    core: &mut Core,
+    model: ModelId,
+    standing: PlacementId,
+    target: PlacementId,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+) -> bool {
+    core.replacing.insert(model, ReplaceKind::Grow);
+    core.unloading = Some(model);
+    choice::end_choice(core, model);
+    if let Some(entry) = core.models.get_mut(&model) {
+        entry.active = None;
+    }
+    let replicas: Vec<ReplicaId> = core
+        .models
+        .get(&model)
+        .map_or_else(Vec::new, |entry| entry.replicas.clone());
+    let mut any = false;
+    for replica in replicas {
+        if crate::schedule::fail::open_unload(core, replica, now, effects).is_some() {
+            any = true;
+        }
+    }
+    if !any {
+        core.unloading = None;
+        core.replacing.remove(&model);
+        if let Some(entry) = core.models.get_mut(&model) {
+            entry.active = Some(standing);
+        }
+        return false;
+    }
+    let name = name_of(core, model);
+    let placements: Vec<_> = core
+        .models
+        .get(&model)
+        .map_or_else(Vec::new, |entry| entry.placements.clone());
+    let from = placements
+        .iter()
+        .position(|id| *id == standing)
+        .map_or(1, |pos| pos + 1);
+    let to = placements.iter().position(|id| *id == target).map_or(1, |pos| pos + 1);
+    let count = placements.len();
+    effects.push(Effect::Log {
+        line: format!("[server] {name}: re-placing from placement {from} to {to} of {count} (grow)"),
+    });
+    true
 }
 
 /// True where nothing may look for a grow: a stop, a swap, an unload, a sleep
@@ -413,6 +585,19 @@ fn grow_blocked(core: &Core) -> bool {
 /// endable.
 #[must_use]
 fn candidate(core: &Core, model: ModelId) -> bool {
+    base_candidate(core, model)
+        && core.running_by.get(&model).copied().unwrap_or(0) == 0
+        && !queued(core, model)
+        && may_end_model(core, model)
+}
+
+/// The structural part of [`candidate`]: a non-pool model with more than one
+/// placement, standing on one, resident, not externally asleep, with every
+/// engine Resident (not draining) and up. A drain candidate is this plus
+/// being busy, which is exactly what [`candidate`] adds the idle and
+/// endable checks to rule out.
+#[must_use]
+fn base_candidate(core: &Core, model: ModelId) -> bool {
     let Some(entry) = core.models.get(&model) else {
         return false;
     };
@@ -422,20 +607,11 @@ fn candidate(core: &Core, model: ModelId) -> bool {
     if !core.residents.contains(&model) || entry.external_sleep {
         return false;
     }
-    if core.running_by.get(&model).copied().unwrap_or(0) > 0 {
-        return false;
-    }
-    if queued(core, model) {
-        return false;
-    }
-    if !entry.replicas.iter().all(|replica| {
+    entry.replicas.iter().all(|replica| {
         core.replicas.get(replica).is_some_and(|replica_entry| {
             matches!(replica_entry.state, ReplicaState::Resident { draining: None, .. }) && engine_up(core, *replica)
         })
-    }) {
-        return false;
-    }
-    may_end_model(core, model)
+    })
 }
 
 /// True where the replica's engine is up: the reading [`crate::schedule::grant::engine_lives`]

@@ -50,6 +50,12 @@ pub struct Config {
     /// been idle this long (grow); `None` is off. Phase 6 step 7, the
     /// reload-based first piece.
     pub replace_grace: Option<Duration>,
+    /// Drain a busy resident model (running or queued turns) to re-place it on
+    /// a more preferred placement instead of waiting for it to stand idle for
+    /// `replace_grace` (P6.7 extension; no Python counterpart). Needs
+    /// `replace_grace` set and `co_resident` on. `false` is the grow-only
+    /// behaviour.
+    pub replace_drain: bool,
     /// Two models with vram budgets may share a card (docs/card-share-design.md); needs `co_resident`.
     pub card_share: bool,
     /// The MiB held back from a card's total when two budgeted models share it
@@ -73,6 +79,11 @@ pub enum ReplaceKind {
     /// The model moves to a placement with FEWER cards because a newcomer (another
     /// model's load or a reserve) takes one of its cards (see `replace::shrink_mark`).
     Shrink,
+    /// P6.7 extension: the model is busy, so no new turn is granted to it
+    /// while its running turns finish; once `running_by` reaches zero the
+    /// entry becomes [`Grow`](Self::Grow) and the grow ending opens. The
+    /// model's queued turns stay queued throughout.
+    Drain,
 }
 
 impl Default for Config {
@@ -86,6 +97,7 @@ impl Default for Config {
             idle_unload: None,
             min_free_vram_mib: 0,
             replace_grace: None,
+            replace_drain: false,
             card_share: false,
             card_share_reserve_mib: 0,
             swap_fewest_tokens: false,
