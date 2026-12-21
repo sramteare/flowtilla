@@ -33,6 +33,7 @@ mod cache;
 mod cards;
 mod chat;
 mod control;
+pub(crate) mod control_peer;
 pub mod drain;
 mod error_map;
 pub mod events;
@@ -488,6 +489,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     let app = app
         .fallback(fallback)
         .method_not_allowed_fallback(fallback)
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), control_peer::gate))
         .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
         .with_state(shared);
     // RC1b: the recorder wraps the whole app when configured; `None` is the

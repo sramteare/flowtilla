@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::Router;
 use flowtilla_hw::hardware::{CardReading, GpuProcess, Snapshot};
@@ -123,13 +123,17 @@ fn refusal_server() -> (RouterHandle, Router) {
 /// answer's header map, because a refusal's `Retry-After` is part of the rule
 /// and only the header map can say it stands.
 async fn load(app: &Router, model: &str) -> (u16, Value, HeaderMap) {
-    let req = Request::builder()
+    let mut req = Request::builder()
         .method(Method::POST)
         .uri("http://127.0.0.1/v1/load")
         .header(header::HOST, "127.0.0.1")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(json!({"model": model}).to_string()))
         .expect("the request builds");
+    req.extensions_mut()
+        .insert(ConnectInfo(flowtilla_server::conn::ConnInfo::from_peer(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
+        )));
     let response = app.clone().oneshot(req).await.expect("the app answers");
     let status = response.status().as_u16();
     let headers = response.headers().clone();
