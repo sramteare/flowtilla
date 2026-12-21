@@ -327,10 +327,18 @@ pub(crate) struct Actor {
     /// or `Evict` op: the process's `Event::ProcessExited` may land after
     /// the op's `OpDone` moved the replica to `Cold`, past the state check
     /// that suppresses it while the op runs, so the pair suppresses it
-    /// whenever it arrives and leaves with it. A failed op drops its pair
-    /// instead: the engine kept running, so a later exit is unasked.
+    /// whenever it arrives and leaves with it. A failed op, and one answered
+    /// `Ok(NotLoaded)` or `Ok(Already)`, drops its pair instead: the engine
+    /// kept running, or never stood, and no `ProcessExited` is owed for it.
     /// Actor-local like `died`.
     pub asked_end: std::collections::BTreeSet<(ReplicaId, Generation)>,
+    /// Pids the actor asked to end with an `Effect::Kill` (and
+    /// [`Actor::stop_engines`]' last-resort kills): the process's
+    /// `Event::ProcessExited` may land after the kill moved the replica to
+    /// a state the state check does not suppress (`Cold`, `Stuck`), so a
+    /// recorded pid suppresses it whenever it arrives and leaves with it.
+    /// Actor-local like `died`.
+    pub asked_pids: std::collections::BTreeSet<u32>,
 }
 
 impl Actor {
@@ -523,11 +531,20 @@ impl Actor {
     /// moves the replica on (Python notices a death only at the next request
     /// or load, so this line is beyond Python; the restart line of the next
     /// `Load` is the Python one). A planned end - the replica is `Unloading`,
-    /// `Exiting`, `Killing`, `Parking` or `Sleeping`, or a stop is under way -
-    /// logs nothing: the router asked for it. The replica is recorded once,
-    /// so a second report of the same exit stays silent too.
+    /// `Exiting`, `Killing`, `Parking` or `Sleeping`, a stop is under way, or
+    /// the actor asked for the pid with an `Effect::Kill` - logs nothing: the
+    /// router asked for it. A death while `Loading` is the load's own
+    /// failure, which the load path already reports, so it logs nothing
+    /// either: only an engine that had run (`Resident`, `Parked`, `Asleep`
+    /// or `Waking`) is recorded as `died` and said so. The replica is
+    /// recorded once, so a second report of the same exit stays silent too.
     fn log_unplanned_exit(&mut self, pid: u32, generation: Generation) {
         if self.draining || self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.asked_pids.remove(&pid) {
+            // Asked for with an `Effect::Kill` (or a stop's own kill):
+            // planned, however late the exit report lands.
             return;
         }
         let Some(replica) = self
@@ -548,6 +565,21 @@ impl Actor {
         else {
             return;
         };
+        if let Some(tree) = self.core.pids.get(&replica) {
+            let recorded: Vec<u32> = tree
+                .iter()
+                .copied()
+                .filter(|tree_pid| self.asked_pids.contains(tree_pid))
+                .collect();
+            if !recorded.is_empty() {
+                for tree_pid in recorded {
+                    self.asked_pids.remove(&tree_pid);
+                }
+                // A pid in the replica's tree was asked for with a kill:
+                // planned, however late the exit report lands.
+                return;
+            }
+        }
         if self.died.contains_key(&replica) {
             return;
         }
@@ -566,6 +598,20 @@ impl Actor {
                     | ReplicaState::Sleeping { .. }
             )
         ) {
+            return;
+        }
+        if !matches!(
+            self.core.replicas.get(&replica).map(|entry| &entry.state),
+            Some(
+                ReplicaState::Resident { .. }
+                    | ReplicaState::Parked { .. }
+                    | ReplicaState::Asleep { .. }
+                    | ReplicaState::Waking { .. }
+            )
+        ) {
+            // Never ready: a death while `Loading` is the load's own
+            // failure, which the load path already reports - no immediate
+            // line and no `died` for the next load's restart line.
             return;
         }
         let backend = self.backends.get(&replica).cloned();
@@ -713,12 +759,12 @@ impl Actor {
     /// mapping, which is a no-op: the map went with the record.
     fn end_reported_op(&mut self, op: OpId, result: &Result<OpResult, Outcome>, now: Instant) {
         if let Some(entry) = self.swap_log.remove(&op) {
-            if matches!(entry.kind, OpKind::Unload | OpKind::Evict)
-                && !matches!(result, Ok(OpResult::Done | OpResult::NotLoaded | OpResult::Already))
-            {
-                // A failed end left the engine running, so its later exit is
-                // unasked: drop the `asked_end` booking, or that exit would
-                // be silenced as planned forever.
+            if matches!(entry.kind, OpKind::Unload | OpKind::Evict) && !matches!(result, Ok(OpResult::Done)) {
+                // Only a `Done` end is owed a `ProcessExited` to consume
+                // the booking. A failed end left the engine running, and a
+                // `NotLoaded`/`Already` end never stood: either way its
+                // later exit is unasked, so drop the booking now or it
+                // would silence that exit as planned forever.
                 self.asked_end.remove(&(entry.replica, entry.generation));
             }
             let after = now.saturating_duration_since(entry.started).as_secs_f64();
@@ -988,6 +1034,7 @@ impl Actor {
             Effect::Kill { pid } => {
                 // design.md §4.1: "only the actor kills". The hook must not
                 // block the loop: a signal send does not.
+                self.asked_pids.insert(pid);
                 tracing::info!("ending process {pid} on the core's word");
                 self.hooks.kill.kill(pid);
             }
@@ -1694,6 +1741,7 @@ impl Actor {
         left.extend(mid_op);
         for replica in left {
             for pid in self.core.pids.get(&replica).cloned().unwrap_or_default() {
+                self.asked_pids.insert(pid);
                 tracing::info!(
                     "ending process {pid} on the shutdown's word: \
                      no engine call owns its end and no kill order was given for it"

@@ -152,6 +152,9 @@ impl Router {
             // No end has been asked for yet: the first `Unload` or `Evict`
             // op records its `(replica, generation)` here.
             asked_end: std::collections::BTreeSet::new(),
+            // No kill has been asked for yet: the first `Effect::Kill`
+            // records its pid here.
+            asked_pids: std::collections::BTreeSet::new(),
         };
         tokio::spawn(actor.run());
         RouterHandle {

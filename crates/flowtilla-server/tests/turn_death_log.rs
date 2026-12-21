@@ -321,6 +321,43 @@ async fn a_mid_request_death_with_the_note_in_the_error_and_a_log_path() {
     );
 }
 
+/// A mid-request death with no death note still logs the restart suffix,
+/// with no note part: Python's `_say_died` prints it either way.
+#[tokio::test]
+async fn a_mid_request_death_with_no_death_note_still_logs_the_suffix() {
+    let (_guard, buffer) = capture();
+    let engine = Arc::new(Gone {
+        inner: Arc::new(FakeBackend::builder(MODEL).build()),
+        log_path: None,
+        error_with_note: false,
+    });
+    let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
+        .await
+        .expect("the server starts");
+    server.raise().await.expect("the engines start");
+
+    let request = server.build_post(
+        "/v1/chat/completions",
+        json!({"model": MODEL, "messages": [{"role": "user", "content": "Hi"}]})
+            .to_string()
+            .into_bytes(),
+        &[],
+    );
+    let answer: Response = server.response(request).await;
+    assert_eq!(answer.status().as_u16(), 503, "a cut reply is not a 200");
+
+    let death_lines: Vec<String> = captured_messages(&buffer)
+        .into_iter()
+        .filter(|line| line.starts_with(&format!("[server] warning: {LOST}")))
+        .collect();
+    assert_eq!(death_lines.len(), 1, "one death line: {death_lines:?}");
+    assert_eq!(
+        death_lines[0],
+        format!("[server] warning: {LOST}; the next request restarts it (the next request restarts it)"),
+        "the suffix is printed with no note part"
+    );
+}
+
 /// The non-contains case with no known log path: the line omits
 /// `, log {path}` entirely.
 #[tokio::test]

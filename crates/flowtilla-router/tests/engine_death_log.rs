@@ -18,19 +18,21 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use flowtilla_engine::backend::{
-    Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport,
+    Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport, Spawned,
 };
 use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
-use flowtilla_engine::outcome::EngineResult;
+use flowtilla_engine::outcome::{EngineError, EngineResult};
 
-use flowtilla_router::actor::{Hooks, ReplicaBackend, Router};
+use flowtilla_router::actor::{Hooks, KillHook, ReplicaBackend, Router};
+use flowtilla_router::bounds::OP_DEADLINE;
 use flowtilla_router::core::state::{Config, Core};
-use flowtilla_router::core::types::{ModelId, ReplicaId, Reply};
+use flowtilla_router::core::types::{ModelId, OpResult, ReplicaId, Reply};
 
 mod common;
 
@@ -552,6 +554,169 @@ async fn a_failed_unload_then_a_death_still_logs_the_immediate_line() {
     handle.stop().await.expect("the actor stops");
 }
 
+/// A kill seam that ends the fake the way a real kill ends a process, and
+/// counts the kills, so a test can tell the router asked for one.
+struct KillEngine {
+    engine: Arc<FakeBackend>,
+    count: AtomicUsize,
+}
+
+impl KillHook for KillEngine {
+    fn kill(&self, _pid: u32) {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        self.engine.kill_now();
+    }
+}
+
+/// The pid the hanging start reports.
+const HANG_PID: u32 = 4711;
+
+/// The shared flags of [`HangThenOk`]: its first start spawns and then hangs
+/// until released, and its `exited` resolves once the test (or a kill) says
+/// the process is gone.
+struct HangShared {
+    generation: AtomicU64,
+    calls: AtomicUsize,
+    exit_flag: AtomicBool,
+    release_flag: AtomicBool,
+    exit_notify: tokio::sync::Notify,
+    release_notify: tokio::sync::Notify,
+}
+
+/// An engine whose first start spawns, then hangs until released (returning
+/// a died error, so the load retries on the fake), and whose later starts
+/// ride the fake. Its `exited` resolves only on a kill, not on the fake's
+/// own state, so a test controls exactly when the exit lands.
+struct HangThenOk {
+    inner: Arc<FakeBackend>,
+    shared: Arc<HangShared>,
+}
+
+impl HangThenOk {
+    fn kill_now(&self) {
+        self.shared.exit_flag.store(true, Ordering::SeqCst);
+        self.shared.exit_notify.notify_waiters();
+    }
+
+    fn release_start(&self) {
+        self.shared.release_flag.store(true, Ordering::SeqCst);
+        self.shared.release_notify.notify_waiters();
+    }
+}
+
+impl Backend for HangThenOk {
+    fn start(
+        &self,
+        spec: &LaunchSpec,
+        generation: EngineGeneration,
+        mut on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        let inner = Arc::clone(&self.inner);
+        let shared = Arc::clone(&self.shared);
+        async move {
+            if shared.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                shared.generation.store(generation.0, Ordering::SeqCst);
+                on_spawn(Spawned {
+                    pids: vec![HANG_PID],
+                    generation,
+                });
+                loop {
+                    if shared.release_flag.load(Ordering::SeqCst) {
+                        return Err(EngineError::Died { note: NOTE.to_string() });
+                    }
+                    let _ = tokio::time::timeout(Duration::from_millis(10), shared.release_notify.notified()).await;
+                }
+            }
+            inner.start(spec, generation, on_spawn).await
+        }
+    }
+
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.unload()
+    }
+
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.park(fits)
+    }
+
+    fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake(free_mib)
+    }
+
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.evict()
+    }
+
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.sleep(fits)
+    }
+
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake_from_sleep()
+    }
+
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        let shared = Arc::clone(&self.shared);
+        async move {
+            loop {
+                if shared.exit_flag.swap(false, Ordering::SeqCst) {
+                    return Exit {
+                        pid: HANG_PID,
+                        generation: EngineGeneration(shared.generation.load(Ordering::SeqCst)),
+                        note: NOTE.to_string(),
+                    };
+                }
+                let _ = tokio::time::timeout(Duration::from_millis(10), shared.exit_notify.notified()).await;
+            }
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn death_note(&self) -> Option<String> {
+        self.inner.death_note()
+    }
+
+    fn weights_bytes(&self) -> Option<u64> {
+        self.inner.weights_bytes()
+    }
+
+    fn launch_fingerprint(&self) -> String {
+        self.inner.launch_fingerprint()
+    }
+}
+
+/// A kill seam that ends a [`HangThenOk`] the way a real kill ends a
+/// process, and counts the kills.
+struct KillHang {
+    shared: Arc<HangShared>,
+    count: AtomicUsize,
+}
+
+impl KillHook for KillHang {
+    fn kill(&self, _pid: u32) {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        self.shared.exit_flag.store(true, Ordering::SeqCst);
+        self.shared.exit_notify.notify_waiters();
+    }
+}
+
+fn hang_engine() -> Arc<HangThenOk> {
+    Arc::new(HangThenOk {
+        inner: dying_engine(),
+        shared: Arc::new(HangShared {
+            generation: AtomicU64::new(0),
+            calls: AtomicUsize::new(0),
+            exit_flag: AtomicBool::new(false),
+            release_flag: AtomicBool::new(false),
+            exit_notify: tokio::sync::Notify::new(),
+            release_notify: tokio::sync::Notify::new(),
+        }),
+    })
+}
+
 /// (d) A first load, which never ran, logs no restart line.
 #[tokio::test(start_paused = true)]
 async fn a_first_load_logs_no_restart_line() {
@@ -569,5 +734,203 @@ async fn a_first_load_logs_no_restart_line() {
     let text = rx.text();
     assert!(!text.contains("its engine ended"), "no immediate line: {text}");
     assert!(!text.contains("restarting it"), "no restart line: {text}");
+    handle.stop().await.expect("the actor stops");
+}
+
+/// (g) A failed load whose engine the router kills in `end_placement`
+/// cleanup logs no death line, and the next load logs no restart line: the
+/// kill was the router's own.
+#[tokio::test(start_paused = true)]
+async fn a_failed_load_killed_by_the_router_logs_no_death_line() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = Arc::new(
+        FakeBackend::builder("A")
+            .death_note(NOTE)
+            .fail_start_after_spawn("the weights are corrupt")
+            .build(),
+    );
+    let kill = Arc::new(KillEngine {
+        engine: Arc::clone(&engine),
+        count: AtomicUsize::new(0),
+    });
+    let hooks = Hooks {
+        kill: kill.clone(),
+        persist: Hooks::logging().persist,
+        accounting: Hooks::logging().accounting,
+    };
+    let handle = Router::spawn(core, one_backend(replica, Arc::clone(&engine)), None, hooks);
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+    let reply = settle(waiter).await.expect("the failed load is answered");
+    assert!(
+        !matches!(reply, Reply::Turn { .. }),
+        "the failed load does not answer with a turn: {reply:?}"
+    );
+    // Let the cleanup kill and its exit report land.
+    tokio::time::advance(Duration::from_millis(50)).await;
+    drive().await;
+    assert!(
+        kill.count.load(Ordering::SeqCst) >= 1,
+        "the router killed the failed load's engine"
+    );
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the reload is accepted");
+    drive().await;
+    let reply = settle(waiter).await.expect("the reload is answered");
+    assert!(!matches!(reply, Reply::Turn { .. }), "the reload also fails: {reply:?}");
+    tokio::time::advance(Duration::from_millis(50)).await;
+    drive().await;
+
+    let text = rx.text();
+    assert!(!text.contains("its engine ended"), "no immediate line: {text}");
+    assert!(!text.contains("restarting it"), "no restart line: {text}");
+    handle.stop().await.expect("the actor stops");
+}
+
+/// (h) The deadline sweep's kill of an op that overran logs no death line:
+/// the kill was the router's own.
+#[tokio::test(start_paused = true)]
+async fn a_deadline_sweep_kill_logs_no_death_line() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = hang_engine();
+    let kill = Arc::new(KillHang {
+        shared: Arc::clone(&engine.shared),
+        count: AtomicUsize::new(0),
+    });
+    let hooks = Hooks {
+        kill: kill.clone(),
+        persist: Hooks::logging().persist,
+        accounting: Hooks::logging().accounting,
+    };
+    let handle = Router::spawn(
+        core,
+        BTreeMap::from([(replica, engine as Arc<dyn ReplicaBackend>)]),
+        None,
+        hooks,
+    );
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+
+    tokio::time::advance(OP_DEADLINE + Duration::from_secs(1)).await;
+    for _ in 0..100 {
+        if kill.count.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(20)).await;
+        drive().await;
+    }
+    // Let the kill's exit report land.
+    tokio::time::advance(Duration::from_millis(50)).await;
+    drive().await;
+    assert!(
+        kill.count.load(Ordering::SeqCst) >= 1,
+        "the sweep killed the overran op's engine"
+    );
+    let _ = settle(waiter).await;
+
+    let text = rx.text();
+    assert!(!text.contains("its engine ended"), "no immediate line: {text}");
+    assert!(!text.contains("restarting it"), "no restart line: {text}");
+    handle.stop().await.expect("the actor stops");
+}
+
+/// (i) An engine that dies while `Loading` (never ready) logs no immediate
+/// line, and the next load logs no restart line: the death was the load's
+/// own failure.
+#[tokio::test(start_paused = true)]
+async fn a_death_while_loading_logs_no_death_line() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = hang_engine();
+    let handle = Router::spawn(
+        core,
+        BTreeMap::from([(replica, Arc::clone(&engine) as Arc<dyn ReplicaBackend>)]),
+        None,
+        Hooks::logging(),
+    );
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+
+    // The process ends on its own, before readiness: still `Loading`.
+    engine.kill_now();
+    tokio::time::advance(Duration::from_millis(50)).await;
+    drive().await;
+    let text = rx.text();
+    assert!(
+        !text.contains("its engine ended"),
+        "no immediate line for a Loading death: {text}"
+    );
+
+    // The start now reports the death, and the load retries on the fake:
+    // the retry is the next load, and it logs no restart line.
+    engine.release_start();
+    drive().await;
+    let reply = settle(waiter).await.expect("the load is answered");
+    assert!(
+        matches!(reply, Reply::Turn { .. }),
+        "the retry answers with a turn: {reply:?}"
+    );
+
+    let text = rx.text();
+    assert!(!text.contains("its engine ended"), "no immediate line: {text}");
+    assert!(!text.contains("restarting it"), "no restart line: {text}");
+    handle.stop().await.expect("the actor stops");
+}
+
+/// (j) An unload answered `NotLoaded` leaves no planned-end mark behind: a
+/// later real death of a new generation is still logged.
+#[tokio::test(start_paused = true)]
+async fn an_unload_answered_not_loaded_leaves_a_later_death_loggable() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = dying_engine();
+    let handle = Router::spawn(core, one_backend(replica, Arc::clone(&engine)), None, Hooks::logging());
+
+    let waiter = handle.unload(model, None, None, None).expect("the unload is accepted");
+    drive().await;
+    let reply = settle(waiter).await.expect("the unload is answered");
+    assert!(
+        matches!(
+            reply,
+            Reply::Unloaded {
+                result: OpResult::NotLoaded,
+                ..
+            }
+        ),
+        "the unload of a cold model answers NotLoaded: {reply:?}"
+    );
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+    settle(waiter).await.expect("the load is answered");
+
+    engine.kill_now();
+    wait_for(&mut rx, "its engine ended").await;
+
+    let lines: Vec<String> = messages(&rx.text())
+        .into_iter()
+        .filter(|line| line.contains("its engine ended"))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![format!(
+            "[server] warning: A: its engine ended: {NOTE} (the next request restarts it)"
+        )],
+        "the later real death is logged, not silenced"
+    );
     handle.stop().await.expect("the actor stops");
 }

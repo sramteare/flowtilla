@@ -2305,13 +2305,21 @@ impl Drop for PreGrantGuard {
 /// the client error, then the engine's death note and the next request's
 /// restart - the note is dropped when the error already carries it, and
 /// `, log {path}` only when the replica's backend knows its log path. A
-/// backend with no death note yet has nothing to add to the error the
-/// client already gets, so nothing is logged.
+/// backend with no death note yet still gets the restart suffix, with no
+/// note part.
 fn log_engine_death(guard: &TurnGuard, error: &str) {
     let Some(backend) = guard.handle.backend(guard.replica) else {
         return;
     };
     let Some(note) = backend.backend_death_note() else {
+        if let Some(path) = backend.log_path() {
+            tracing::warn!(
+                "[server] warning: {error} (the next request restarts it, log {})",
+                path.display()
+            );
+        } else {
+            tracing::warn!("[server] warning: {error} (the next request restarts it)");
+        }
         return;
     };
     if error.contains(&note) {
