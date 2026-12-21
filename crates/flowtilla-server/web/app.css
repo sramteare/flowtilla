@@ -616,7 +616,8 @@ a.tot { color: inherit; text-decoration: none; }
   .top .grow { order: 2; }
   .top > .btn, .top .dd:last-of-type { order: 3; }
   .top .dd:first-of-type { order: 4; flex: 1 0 100%; }
-  .top .nav { order: 5; flex: 1 0 100%; }
+  .top .nav { order: 5; flex: 1 0 100%; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .top .nav a, .top .nav .chatnav { flex: none; }
   .top .sep { display: none; }
   .top .dd { position: static; }
   .top { position: relative; }
@@ -1139,3 +1140,20 @@ html[dir="rtl"] #chat .st { unicode-bidi: plaintext; text-align: right; }
   .cdg { grid-template-columns: minmax(0, 1fr) !important; }
   .cdg > * { grid-column: auto !important; grid-row: auto !important; }
 }
+
+/* ---------- the Engines view (engines.js): one row per model with its engine, wire profile, binary, reply errors and rollback signals ---------- */
+#view-engines { overflow-y: auto; }
+.enw { display: flex; flex-direction: column; gap: 16px; padding: 20px 0 24px; }
+.enw .scroll { overflow-x: auto; }
+.ent { width: 100%; border-collapse: collapse; font: 400 var(--fs-ui)/1.4 var(--font-sans); color: var(--fg); }
+.ent th { text-align: left; padding: 6px 10px; font: 400 var(--fs-meta)/1 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--fg-3); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.ent td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.ent td.mono { font: 400 var(--fs-meta)/1.4 var(--font-mono); color: var(--fg-2); }
+.ent .warn, .enb .warn { color: var(--warn); }
+.ent .dim { color: var(--fg-3); }
+.enb { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border: 1px solid var(--warn); border-radius: 8px; font: 400 var(--fs-ui)/1.5 var(--font-sans); color: var(--fg); }
+.enb:empty { display: none; }
+@media (max-width: 760px) {
+  .ent th:nth-child(7), .ent td:nth-child(7), .ent th:nth-child(10), .ent td:nth-child(10) { display: none; }
+}
+
