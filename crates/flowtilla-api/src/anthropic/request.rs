@@ -58,8 +58,8 @@
 
 use crate::errors::py_string;
 use crate::openai::request::{
-    budget_tokens, check_format, effort_kind, grammar_of, logprobs_of, parts_of, py_repr, require_grammar, sampling_of,
-    stop_of, tool_choice_of, truthy, with_defaults, ChatDefaults, ResponseFormat,
+    budget_tokens, check_format, effort_kind, grammar_of, logprobs_of, parts_of, py_repr, render_format,
+    require_grammar, sampling_of, stop_of, tool_choice_of, truthy, with_defaults, ChatDefaults, ResponseFormat,
 };
 use flowtilla_engine::generate::{
     ChatMessage, ContentPart, GenRequest, Prompt, ReasoningSpec, Role, ToolCall, ToolChoice, ToolSpec,
@@ -160,6 +160,7 @@ pub fn messages_request(
         tools,
         tool_choice,
         grammar,
+        response_format: render_format(&response_format),
         session,
         pin_session: false,
         reasoning,
