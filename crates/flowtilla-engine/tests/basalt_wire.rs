@@ -9,7 +9,9 @@ use std::fs;
 use serde_json::Value;
 
 use flowtilla_engine::basalt::wire::{bdone_last, note_bdone, parse_done, py_split, Last};
-use flowtilla_engine::basalt::wire::{Command, EngineLine, EngineLine::*, Ids, PmatchEntry};
+use flowtilla_engine::basalt::wire::{
+    cache_answer, CacheRefusal, CacheValue, Command, EngineLine, EngineLine::*, Ids, PmatchEntry,
+};
 
 fn parse(s: &str) -> EngineLine {
     EngineLine::parse(s)
@@ -735,6 +737,7 @@ fn control_commands() {
     assert_eq!(write(&Command::Sleep), "SLEEP\n");
     assert_eq!(write(&Command::Wake), "WAKE\n");
     assert_eq!(write(&Command::Trace), "TRACE\n");
+    assert_eq!(write(&Command::CacheClear), "CACHE CLEAR\n");
     assert_eq!(write(&Command::Stats), "STATS\n");
     assert_eq!(write(&Command::Quit), "QUIT\n");
     assert_eq!(
@@ -769,6 +772,73 @@ fn control_commands() {
             words: " --fps 2 ".into()
         }),
         "ENCV v.mp4 o.rec  --fps 2\n"
+    );
+}
+
+#[test]
+fn cache_clear_answers_match_the_python_golden() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/cache_clear/answers.json");
+    let golden: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    for row in golden["answers"].as_array().unwrap() {
+        let line = row["line"].as_str().unwrap();
+        let got = cache_answer(line);
+        if let Some(result) = row.get("result") {
+            let got = got.unwrap();
+            let object = result.as_object().unwrap();
+            assert_eq!(got.len(), object.len(), "{line:?}");
+            let mut keys = Vec::new();
+            for token in py_split(line).into_iter().skip(1) {
+                let key = token.split_once('=').map_or(token, |(key, _)| key);
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            assert_eq!(
+                got.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(),
+                keys,
+                "{line:?}: insertion order"
+            );
+            for (key, value) in got {
+                let expected = object.get(&key).unwrap();
+                match value {
+                    CacheValue::Int(got) => assert_eq!(expected.as_i64(), Some(got), "{line:?}: {key}"),
+                    CacheValue::Text(got) => {
+                        assert_eq!(expected.as_str(), Some(got.as_str()), "{line:?}: {key}");
+                    }
+                }
+            }
+        } else {
+            let error = row["error"].as_array().unwrap();
+            assert_eq!(error[0].as_str(), Some("ValueError"), "{line:?}");
+            let expected = error[1].as_str().unwrap();
+            let err = got.unwrap_err();
+            if expected.starts_with("invalid literal") {
+                assert!(matches!(&err, CacheRefusal::BadNumber(_)), "{line:?}");
+            } else {
+                assert!(matches!(&err, CacheRefusal::Refused(_)), "{line:?}");
+            }
+            assert_eq!(err.to_string(), expected, "{line:?}");
+        }
+    }
+    for row in golden["routes"].as_array().unwrap() {
+        let line = row["route_line"].as_str().unwrap();
+        let want = row["to_cache"].as_bool().unwrap();
+        let got = parse(line);
+        assert_eq!(matches!(&got, EngineLine::Cache(_)), want, "{line:?}");
+        if let EngineLine::Cache(text) = got {
+            assert_eq!(text, line.trim(), "{line:?}");
+        }
+    }
+}
+
+#[test]
+fn cache_answer_keeps_dict_order_and_the_last_duplicate_value() {
+    assert_eq!(
+        cache_answer("CACHE a=1 b=x a=2").unwrap(),
+        vec![
+            ("a".to_string(), CacheValue::Int(2)),
+            ("b".to_string(), CacheValue::Text("x".to_string())),
+        ]
     );
 }
 

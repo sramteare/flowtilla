@@ -18,7 +18,7 @@ use crate::basalt::wire;
 const CONSOLE_LINES: [&str; 3] = ["XSLOT ", "XMAP ", "XGAP "];
 
 /// `PROTOCOL_LINES` (process.py:137-138): the prefixes `log_unparsed` never logs.
-const PROTOCOL_LINES: [&str; 28] = [
+const PROTOCOL_LINES: [&str; 29] = [
     wire::AUTO_FLAGS,
     "INFO ",
     "CONV ",
@@ -42,6 +42,7 @@ const PROTOCOL_LINES: [&str; 28] = [
     "YIELDED ",
     "VRAM ",
     "TRACE ",
+    "CACHE ",
     "ENC ",
     "VIDEO ",
     "XSLOT ",
@@ -65,6 +66,8 @@ pub enum Dest {
     Conv,
     /// `TRACE ` (process.py:542-545).
     Trace,
+    /// The `CACHE CLEAR` answer (`serve/engine/process_run.py::EngineRun.read_output`).
+    Cache,
     /// A `FATAL_PREFIXES` line (process.py:546-554): the reader stops -
     /// terminate, publish EOF, never the trailing `DONE`.
     Fatal,
@@ -127,6 +130,9 @@ pub fn route(line: &str, batch_slots: usize) -> Routed {
     }
     if s.starts_with("TRACE ") {
         return plain(Dest::Trace);
+    }
+    if s.starts_with("CACHE ") {
+        return plain(Dest::Cache);
     }
     if wire::FATAL_PREFIXES.iter().any(|p| s.starts_with(p)) {
         return plain(Dest::Fatal);

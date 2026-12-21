@@ -205,6 +205,7 @@ pub(super) fn prompt_reply(line: L) -> PromptReply {
         | L::Video { .. }
         | L::AutoFlags(_)
         | L::Vram(_)
+        | L::Cache(_)
         | L::TraceOk(_)
         | L::TraceErr(_)
         | L::EncOk(_)

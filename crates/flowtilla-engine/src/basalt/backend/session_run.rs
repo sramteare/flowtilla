@@ -102,8 +102,8 @@ impl SessionTask {
     ///
     /// The side channels have no core to read them: the `INFO ` after READY is the backend's own
     /// (R6), the `CONV ` figures are fed into the backend's [`ConvFigures`](super::conv::ConvFigures)
-    /// (R5a, P532-541), a `TRACE ` answer belongs to R6's `trace` command and the `FATAL ` line
-    /// already ended the engine through the reader - so those four queues are read out, which is
+    /// (R5a, P532-541), `TRACE ` and `CACHE ` answers belong to their own commands and the `FATAL `
+    /// line already ended the engine through the reader - so those five queues are read out, which is
     /// all the task owes them while they keep nothing waiting.
     ///
     /// The wiring's way in is [`BasaltBackend::spawn_session`](super::session_wiring::BasaltBackend::spawn_session),
@@ -132,6 +132,7 @@ impl SessionTask {
             info,
             conv,
             trace,
+            cache,
             fatal,
             // The wiring (fix run fb2 M7) has dropped any set of another generation before the
             // task is built; the task's own generation is the `generation` parameter - the one
@@ -154,7 +155,7 @@ impl SessionTask {
             tokio::spawn(pump(rx, Channel::Slot(index), tx));
         }
         tokio::spawn(session_run_side::side(
-            info, conv, trace, fatal, figures, tm9, generation,
+            info, conv, trace, cache, fatal, figures, tm9, generation,
         ));
         let (requests_tx, requests) = mpsc::unbounded_channel();
         let mut task = Task::new(handles, ready, can_stop, sinks, slot_ends, bounds, generation);

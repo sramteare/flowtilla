@@ -1,0 +1,150 @@
+{
+ "answers": [
+  {
+   "line": "CACHE conversations=3 ram_mib=120 disk_conversations=2 disk_mib=900\n",
+   "result": {
+    "conversations": 3,
+    "disk_conversations": 2,
+    "disk_mib": 900,
+    "ram_mib": 120
+   },
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "line": "CACHE conversations=0 ram_mib=0 disk_conversations=0 disk_mib=0",
+   "result": {
+    "conversations": 0,
+    "disk_conversations": 0,
+    "disk_mib": 0,
+    "ram_mib": 0
+   },
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "error": [
+    "ValueError",
+    "the cache is off"
+   ],
+   "line": "CACHE ERR the cache is off\n",
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "error": [
+    "ValueError",
+    "the engine refused to clear the cache"
+   ],
+   "line": "CACHE ERR\n",
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "error": [
+    "ValueError",
+    "the engine refused to clear the cache"
+   ],
+   "line": "CACHE ERR   \n",
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "line": "CACHE flag a=1\n",
+   "result": {
+    "a": 1,
+    "flag": ""
+   },
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "line": "CACHE a=-1 b=1.5 c=07\n",
+   "result": {
+    "a": "-1",
+    "b": "1.5",
+    "c": 7
+   },
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "line": "CACHE a=１２\n",
+   "result": {
+    "a": 12
+   },
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "error": [
+    "ValueError",
+    "invalid literal for int() with base 10: '²'"
+   ],
+   "line": "CACHE a=²\n",
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "line": "CACHE a=b=c\n",
+   "result": {
+    "a": "b=c"
+   },
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "line": "  CACHE   a=1   \n",
+   "result": {
+    "a": 1
+   },
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "line": "CACHE\n",
+   "result": {},
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  }
+ ],
+ "header": {
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/cache_clear_fixtures.py",
+  "generated_by": "tools/cache_clear_fixtures.py"
+ },
+ "routes": [
+  {
+   "route_line": "CACHE a=1",
+   "to_cache": true
+  },
+  {
+   "route_line": "CACHE",
+   "to_cache": false
+  },
+  {
+   "route_line": "CACHEX a=1",
+   "to_cache": false
+  },
+  {
+   "route_line": " CACHE a=1",
+   "to_cache": false
+  },
+  {
+   "route_line": "TRACE path=x",
+   "to_cache": false
+  }
+ ]
+}

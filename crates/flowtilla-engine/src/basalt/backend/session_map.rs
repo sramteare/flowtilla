@@ -193,6 +193,7 @@ pub(super) fn claimed(cmd: &Command) -> Option<usize> {
         | Command::Sleep
         | Command::Wake
         | Command::Trace
+        | Command::CacheClear
         | Command::Enc(_)
         | Command::EncV { .. }
         | Command::Stats
