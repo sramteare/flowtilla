@@ -57,6 +57,8 @@
     draw();
   }
 
+  function unlocked() { fetchCards(); }
+
   const gib = mib => (mib / 1024).toFixed(1);
 
   function residentsOf(M) {
@@ -81,9 +83,16 @@
     return out;
   }
 
-  function residentLine(name, info, row, cls, style) {
-    const over = !!(row && Array.isArray(row.over_budget) && row.over_budget.includes(name));
-    const usage = row && Array.isArray(row.usage) ? row.usage.find(u => u && u.model === name) : null;
+  function residentLine(name, info, rows, cls, style) {
+    const over = rows.some(row => row && Array.isArray(row.over_budget) && row.over_budget.includes(name));
+    const usage = rows
+      .flatMap(row => row && Array.isArray(row.usage) ? row.usage : [])
+      .filter(u => u && u.model === name)
+      .reduce((best, u) => {
+        if (!best) return u;
+        if (num(u.used_mib) && (!num(best.used_mib) || u.used_mib > best.used_mib)) return u;
+        return best;
+      }, null);
     let use = "";
     if (usage) {
       if (num(usage.used_mib) && num(usage.budget_mib)) {
@@ -127,9 +136,10 @@
       const g = hw.find(x => x && x.index === id) || null;
       const s = st.find(x => x && x.index === id) || null;
       const name = s && typeof s.name === "string" ? s.name : "";
-      const util = g && num(g.util) ? ` <span>${g.util}%</span>` : "";
-      const temp = g && num(g.temp) ? ` <span>${g.temp} °C</span>` : "";
-      const pcie = g && num(g.pcie_gen) && num(g.pcie_width) ? ` <span>Gen${g.pcie_gen} x${g.pcie_width}</span>` : "";
+      const util = g && num(g.util) ? ` <span>${Math.round(g.util)}%</span>` : "";
+      const temp = g && num(g.temp) ? ` <span>${Math.round(g.temp)} °C</span>` : "";
+      const gen = g && (num(g.pcie_gen_max) ? g.pcie_gen_max : g.pcie_gen);
+      const pcie = g && num(gen) && num(g.pcie_width) ? ` <span>Gen${gen} x${g.pcie_width}</span>` : "";
       let box = `<div class="cdb" style="grid-column:${i + 1};grid-row:1">`;
       box += `<div class="cdh"><b>GPU${id}</b><span class="cdn">${esc(name)}</span>${util}${temp}${pcie}</div>`;
       if (g && num(g.mem_used) && num(g.mem_total) && g.mem_total > 0) {
@@ -156,17 +166,19 @@
       for (const name of names) {
         const info = res.get(name);
         if (info && info.cards.length > 1) continue;
-        box += residentLine(name, info, row, "cdr");
+        box += residentLine(name, info, [row], "cdr");
       }
       box += "</div>";
       boxes += box;
     }
     for (const [name, info] of res) {
-      if (info.cards.length < 2 || !info.cards.every(id => ids.includes(id))) continue;
-      const positions = info.cards.map(id => ids.indexOf(id));
+      if (info.cards.length < 2) continue;
+      const known = info.cards.filter(id => ids.includes(id));
+      if (!known.length) continue;
+      const positions = known.map(id => ids.indexOf(id));
       const first = Math.min(...positions), last = Math.max(...positions);
-      const row = rows.find(r => r && r.card === ids[first]) || null;
-      bands += residentLine(name, info, row, "cds", `grid-column:${first + 1} / ${last + 2};grid-row:auto`);
+      const knownRows = known.map(id => rows.find(r => r && r.card === id) || null);
+      bands += residentLine(name, info, knownRows, "cds", `grid-column:${first + 1} / ${last + 2};grid-row:auto`);
     }
     html(grid, boxes + bands);
 
@@ -198,5 +210,5 @@
     html(rest, out);
   }
 
-  return { start, stop, state };
+  return { start, stop, state, unlocked };
 })();

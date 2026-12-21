@@ -889,6 +889,24 @@ fn over_budget_logs_once_and_the_cards_row_names_the_model() {
 }
 
 #[test]
+fn usage_says_null_for_an_unknown_budget_or_reading() {
+    let mut driver = share_driver(0);
+    let (_a, _replica) = resident_on(&mut driver, "A", 0, None);
+    // a reading whose process list is unknown: used_mib stays None, never zero
+    sample(&mut driver, Some(90_000), Some(100_000));
+    let rows = cards_view(&mut driver);
+    assert_eq!(
+        rows[0].usage,
+        vec![CardUsage {
+            model: "A".to_string(),
+            budget_mib: None,
+            used_mib: None
+        }],
+        "no budget and no process list read as null, never zero"
+    );
+}
+
+#[test]
 fn over_budget_entry_is_dropped_without_a_log_when_the_engine_has_ended() {
     let mut driver = share_driver(0);
     let (a, replica) = resident_on(&mut driver, "A", 0, Some(50_000));
