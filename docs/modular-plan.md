@@ -211,15 +211,19 @@ Gate:
 - [x] T2.1 Create `flowtilla-families` (with its `deps-allowed.toml` entry and the plan §3 wording). Add
   `DialectSpec`, the `Family`, `DynFamily` and `Renderer` traits in the engine, the ordered selector, the
   `PRE_TOKENIZERS` table and the coverage tests (decision 5), with `mistral5` added to the not-ported list. The five
-  families are registered beside the existing enums.
+  families are registered beside the existing enums. Done: #262, live in checkpoint 5.
   - The registry's corpus test needs a Python-made corpus for every family. Gemma 4 has hand-written tests only
     (`flowtilla-families/tests/basalt_gemma4_render.rs`), so its render and parser goldens are made first, in their own
     PR (P4.2's open gate).
-- [ ] T2.2 Move Qwen and Qwen4 into `flowtilla-families` (`qwen/`, `qwen4/`: spec, parser and `PState` mapping,
-  renderer, media, kit). Their old public functions become wrappers over the registry.
-- [ ] T2.3 Move DeepSeek41.
+- [x] T2.1b Switch the engine off the family modules (added by the design note, section 14: T2.2's order did not
+  compile while engine files still imported family modules). `RenderModel` renders through `Arc<dyn Renderer>`;
+  `RenderTemplate`, `media_dialect` and `template_source_of` are gone. Done: #270, live in checkpoint 7.
+- [x] T2.2 Move Qwen and Qwen4 into `flowtilla-families` (`qwen/`, `qwen4/`: spec, parser and `PState` mapping,
+  renderer, media, kit). Their old public functions become wrappers over the registry. Done: #276, live in
+  checkpoint 8 (the models-crate paths got no wrappers, since models cannot depend on families; every user moved).
+- [ ] T2.3 Move DeepSeek41. In review (2026-12-20).
 - [ ] T2.4 Move Gemma 4 and Muse Glimmer.
-- [ ] T2.5 (waits for EU2, EU3 and EU8) Delete `DialectKind`, `RenderTemplate` and every per-family dispatch:
+- [ ] T2.5 (EU2, EU3 and EU8 are done) Delete `DialectKind`, `RenderTemplate` and every per-family dispatch:
   - the `match`es in `server/main.rs` and `basalt_kit.rs`, and `template_source_of`;
   - the render arms in `render.rs` and the media lookup in `session_run_media.rs`;
   - the `DialectTexts` and `ShapeDialect` constructors;
@@ -245,7 +249,7 @@ Gate:
 
 ## Phase 3: Basalt launch out of `main.rs`
 
-- [ ] T3.1 (waits for T2.5, EU2, EU3 and EU8) Move the Basalt launch code out of `server/main.rs` (6.9k lines) into a
+- [ ] T3.1 (waits for T2.5; EU2, EU3 and EU8 are done) Move the Basalt launch code out of `server/main.rs` (6.9k lines) into a
   module in `flowtilla-server`, as a move with no logic change.
   - What moves: `basalt_backend` and its helpers (`template_source_of`, `grammar_on`, `kit_settings`,
     `basalt_cache_dir` and the rest of that block), plus `CheckedBackend` and the Basalt arm of `check_model`.
@@ -288,7 +292,7 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
 ### Detect
 
 - [x] E1 **Release delta** (EU1): re-run every golden generator against the new tag and classify the `serve/` diff.
-- [ ] E2 **Parity tooling** (EU9):
+- [x] E2 **Parity tooling** (EU9):
   - one reference-pin file that every fixture script reads, instead of about 25 scripts each naming their own commit;
   - one golden runner (`--ref <tag> [--check] [--family X]`);
   - a manifest that lists, for each golden, the Python symbols it exercises and the Rust module that owns the port;
@@ -297,10 +301,15 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
     2,240 to 902.
   - New and touched Rust code cites `serve/x.py::Symbol` instead of line numbers. The roughly 2,400 existing line
     citations are not mass-rewritten.
-- [ ] E3 **Wire tap and replay corpus** (EU10): a `--wire-tap` option records the engine's real stdin and stdout per
+  - Status (2026-12-20): pin file and runner (#274), symbol delta (#278) and manifest (#283) merged; the `cite`
+    gate (move- and copy-aware) followed. On the real 0.7 to 0.10 delta the manifest names goldens and Rust
+    owners for 89 of 515 changed symbols, including the `context_kv_room` backport. Done: the `cite` step is in
+    `tools/check.sh fast` (#292, move- and copy-aware), so new citations use `serve/x.py::Symbol`.
+- [x] E3 **Wire tap and replay corpus** (EU10): a `--wire-tap` option records the engine's real stdin and stdout per
   model. Transcripts are stored per engine version under `tests/data/wire/<version>/` and replayed through the wire
   reader and the session state machines, asserting nothing is left not understood. This is the only check that covers
-  the C++ emitter, and it is part of every promotion.
+  the C++ emitter, and it is part of every promotion. Done: tap and replay #273, canary `--wire-tap` #279, real
+  0.7.2 and 0.10.0 transcripts #282 (synthetic probes only, never live traffic), replaying with zero unknown words.
 
 ### Read the wire safely
 
@@ -349,14 +358,15 @@ Ticking: a task here is ticked when its EU row (or, for E5 and E6, its EU2 PR) i
 
 Gate: one Basalt release goes from tag to one promoted live model through E1-E11, with its delta report, its replay
 corpus, its canary report and a rehearsed rollback. E9 is that first run.
+Gate status (2026-12-20): met for Basalt 0.10.0 on Qwen4. Delta report (E1), canary PASS on
+the second run (the first found the 0.10.0 build lacked Qwen4), rehearsed rollback (E11), replay corpus (E3), and
+Qwen4 promoted live with a clean 30-minute rollback watch.
 
-## Later (phase 6): swap policy
+## Swap policy and card sharing: moved to the main plan
 
-With three models, two cards and one model that needs a whole card, the ported rule ("the queue head alone decides the
-next model", `docs/design-rules-scheduling.md` S4) swaps often by design: 73 swaps in one evening on 2026-12-20. The
-architectural part is to make the victim and ordering choice one pure function in the router core that weighs the
-conversations a swap would lose (from `CONV` and the slot table), with the Python rule as the default. The rest is
-policy and configuration.
+Swap policy and card sharing are router behaviour, not modular architecture, so they are tracked in the main plan:
+[plan.md](plan.md) §6, "Phase-6 task table" (P6.1-P6.10), with the rest of phase 6 "Beyond parity". Card sharing was
+pulled forward on 2026-12-20; its design is `docs/card-share-design.md`.
 
 ## Moved out of this plan
 
