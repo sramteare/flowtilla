@@ -630,28 +630,6 @@ pub struct Core {
     ids: IdSource,
 }
 
-/// The generation a replica's state is at, as
-/// [`crate::core::transitions::replica_generation`] reads it. Duplicated
-/// here, not imported, so `core::state` does not reach `core::transitions`
-/// (which reaches back into `state` for `Core`): the cycles gate forbids
-/// the edge. The match is exhaustive, so a new state forces both to move.
-fn current_generation(state: &ReplicaState) -> Option<Generation> {
-    match state {
-        ReplicaState::Cold => None,
-        ReplicaState::Loading { generation, .. }
-        | ReplicaState::Resident { generation, .. }
-        | ReplicaState::Parked { generation, .. }
-        | ReplicaState::Asleep { generation, .. }
-        | ReplicaState::Waking { generation, .. }
-        | ReplicaState::Parking { generation, .. }
-        | ReplicaState::Sleeping { generation, .. }
-        | ReplicaState::Unloading { generation, .. }
-        | ReplicaState::Exiting { generation, .. }
-        | ReplicaState::Killing { generation, .. }
-        | ReplicaState::Stuck { generation, .. } => Some(*generation),
-    }
-}
-
 impl Core {
     /// A router with nothing in it and ids of its own (T12, S2).
     #[must_use]
@@ -786,6 +764,11 @@ impl Core {
     ///
     /// A replica with no current generation (cold, down) or a book of an older
     /// generation counts 0. Unknown model counts 0. Adds saturate.
+    ///
+    /// A sleeping, parked or waking replica keeps its book on purpose:
+    /// Basalt's sleep and the model cache keep the engine's memory (the
+    /// driver restores it at the same addresses), so the conversations
+    /// survive and ending the model would lose them.
     #[must_use]
     pub fn cached_tokens(&self, model: ModelId) -> u64 {
         let Some(entry) = self.models.get(&model) else {
@@ -793,11 +776,7 @@ impl Core {
         };
         let mut total = 0_u64;
         for replica in &entry.replicas {
-            let Some(current) = self
-                .replicas
-                .get(replica)
-                .and_then(|entry| current_generation(&entry.state))
-            else {
+            let Some(current) = self.replicas.get(replica).and_then(|entry| entry.state.generation()) else {
                 continue;
             };
             let Some(book) = self.conv_tokens.get(replica) else {

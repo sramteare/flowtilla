@@ -30,7 +30,10 @@ pub enum SwapPolicy {
     /// P6.5 `fewest-tokens`: end the residents that lose the fewest cached
     /// conversation tokens (rule R1.5 step 2 only; a free placement still
     /// always wins in step 1). A model that has been a victim of `fairness`
-    /// swaps in a row is protected for the next choice.
+    /// swaps in a row is protected only when some candidate spares it:
+    /// when every candidate is barred the ported answer stands, the barred
+    /// model may be ended again and its streak keeps growing until it
+    /// survives a swap while resident.
     FewestTokens { fairness: u32 },
 }
 
@@ -111,6 +114,11 @@ pub struct BusyPick {
 /// winning a full tie, and in the winning group the placements whose
 /// `(load as f64, -step)` equals the winner's. `None` when there are no
 /// candidates.
+///
+/// Under `fewest-tokens` a barred model (streak at `fairness`) is
+/// protected only when some candidate spares it: when every candidate is
+/// barred the ported answer stands, the barred model may be ended again
+/// and its streak keeps growing until it survives a swap while resident.
 #[must_use]
 #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
 pub fn busy_pick(policy: SwapPolicy, candidates: &[Candidate], residents: &[ResidentFacts]) -> Option<BusyPick> {
@@ -645,9 +653,19 @@ mod tests {
     #[test]
     fn fewest_tokens_victim_with_no_fact_counts_zero() {
         // Victim 99 has no fact: cost 0, not barred, so it beats the
-        // 10-token victim despite a higher load.
+        // 10-token victim.
         let residents = [token_facts(1, 0, 0, 10, 0)];
         let candidates = [candidate(10, 0, 1.0, &[1]), candidate(20, 0, 1.0, &[99])];
+        assert_eq!(
+            busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &candidates, &residents),
+            Some(BusyPick {
+                group: 0,
+                tied: vec![PlacementId(20)],
+            })
+        );
+        // With a fact, the cheaper candidate (0 tokens) wins despite a
+        // higher load (5 vs 0): tokens beat load.
+        let residents = [token_facts(1, 0, 0, 10, 0), token_facts(99, 5, 0, 0, 0)];
         assert_eq!(
             busy_pick(SwapPolicy::FewestTokens { fairness: 3 }, &candidates, &residents),
             Some(BusyPick {

@@ -165,6 +165,24 @@ fn swap_olds(driver: &Driver) -> Vec<ModelId> {
     driver.core().swap.as_ref().expect("the swap to C opened").olds.clone()
 }
 
+/// A model with one engine and one placement on `card`, in group 0.
+fn placed_on(driver: &mut Driver, name: &str, card: u32) -> (ModelId, flowtilla_router::core::types::PlacementId) {
+    let core = driver.core_mut();
+    let model = core.next_model();
+    let replica = cold_replica(core, model, None);
+    let placement = core.next_placement();
+    core.placements.insert(
+        placement,
+        Placement {
+            group: 0,
+            cards: Some(BTreeSet::from([card])),
+            gpu_mode: None,
+        },
+    );
+    registered_model(core, name, model, vec![replica], vec![placement]);
+    (model, placement)
+}
+
 /// The placement `model` stands on.
 fn active(driver: &Driver, model: ModelId) -> Option<flowtilla_router::core::types::PlacementId> {
     driver.core().models.get(&model).and_then(|entry| entry.active)
@@ -295,5 +313,118 @@ fn every_candidate_barred_uses_the_ported_choice() {
         "both barred: ported picks the less loaded (A)"
     );
     assert_eq!(reason, Reason::LeastLoad);
+    driver.assert_invariants();
+}
+
+/// Pins: the streak bound is reached through real swaps, not a seeded
+/// book - B is ended by two busy swaps in a row (reloaded through a real
+/// turn each time), `victim_streak[B]` reaches `swap_fairness: 2`, and
+/// the third busy choice ends A instead.
+#[test]
+fn streaks_reach_the_bound_through_real_swaps() {
+    let (mut driver, a, b, c, c_placements) = residents_with_tokens(true, 2);
+    // First busy swap: B (few tokens) is ended.
+    let turn = chat(&mut driver, c);
+    assert_eq!(driver.core().residents, vec![a, c], "first swap ended B");
+    assert_eq!(active(&driver, c), Some(c_placements[1]));
+    assert_eq!(driver.core().victim_streak.get(&b), Some(&1_u32));
+    end_with_summary(&mut driver, turn, 1, 0, 0);
+    // Reload B through a real turn: it ends C, and B's streak survives
+    // while B was not resident.
+    let turn = chat(&mut driver, b);
+    assert_eq!(driver.core().residents, vec![a, b], "B reloaded beside A");
+    assert_eq!(driver.core().victim_streak.get(&b), Some(&1_u32));
+    end_with_summary(&mut driver, turn, 1, 10, 0);
+    assert_eq!(driver.core().cached_tokens(b), 10, "B re-booked few tokens");
+    // Second busy swap: B is ended again, reaching the bound.
+    let turn = chat(&mut driver, c);
+    assert_eq!(driver.core().residents, vec![a, c], "second swap ended B");
+    assert_eq!(driver.core().victim_streak.get(&b), Some(&2_u32), "B at the bound");
+    end_with_summary(&mut driver, turn, 1, 0, 0);
+    let turn = chat(&mut driver, b);
+    assert_eq!(driver.core().residents, vec![a, b], "B reloaded again");
+    end_with_summary(&mut driver, turn, 1, 10, 0);
+    // Third busy choice: B is barred, so A is ended instead.
+    driver.join(c);
+    assert_eq!(swap_olds(&driver), vec![a], "third choice ends A, not barred B");
+    assert_eq!(active(&driver, c), Some(c_placements[0]));
+    driver.assert_invariants();
+}
+
+/// Pins: a swap with no olds (a model loading on a free card beside the
+/// residents) is not a victim choice and leaves `victim_streak` unchanged.
+#[test]
+fn a_swap_with_no_olds_leaves_victim_streak_unchanged() {
+    let (mut driver, a, b, c, _c_placements) = residents_with_tokens(true, 3);
+    // Earn B a streak through a real swap, then reload B so B is resident
+    // again with its entry standing.
+    let turn = chat(&mut driver, c);
+    assert_eq!(driver.core().victim_streak.get(&b), Some(&1_u32));
+    end_with_summary(&mut driver, turn, 1, 0, 0);
+    let turn = chat(&mut driver, b);
+    assert_eq!(driver.core().residents, vec![a, b]);
+    end_with_summary(&mut driver, turn, 1, 10, 0);
+    assert_eq!(driver.core().victim_streak.get(&b), Some(&1_u32));
+    // D loads on free card 2 beside A and B: no olds end.
+    let (d, d_placement) = placed_on(&mut driver, "D", 2);
+    driver.join(d);
+    assert_eq!(swap_olds(&driver), Vec::<ModelId>::new(), "free card ends nobody");
+    assert_eq!(active(&driver, d), Some(d_placement));
+    assert_eq!(
+        driver.core().victim_streak.get(&b),
+        Some(&1_u32),
+        "the free load did not un-bar B"
+    );
+    answer_open(&mut driver);
+    assert_eq!(driver.core().residents, vec![a, b, d], "D loaded beside the residents");
+    assert_eq!(driver.core().victim_streak.get(&b), Some(&1_u32));
+    driver.assert_invariants();
+}
+
+/// Pins: with co-resident off there is no victim choice (the old is always
+/// `current`), so swaps write no streak even with the switch on.
+#[test]
+fn co_resident_off_swaps_write_no_streak() {
+    let mut driver = Driver::new(Config {
+        co_resident: false,
+        swap_fewest_tokens: true,
+        swap_fairness: 2,
+        ..Config::default()
+    });
+    let a = model_on(&mut driver, "A", Some(BTreeSet::from([0])));
+    let b = model_on(&mut driver, "B", Some(BTreeSet::from([1])));
+    let turn = chat(&mut driver, a);
+    end_with_summary(&mut driver, turn, 1, 10, 0);
+    let turn = chat(&mut driver, b);
+    end_with_summary(&mut driver, turn, 1, 10, 0);
+    assert_eq!(driver.core().residents, vec![b], "the swap ended A");
+    assert!(
+        driver.core().victim_streak.is_empty(),
+        "co-resident off writes no streaks"
+    );
+    let _turn = chat(&mut driver, a);
+    assert_eq!(driver.core().residents, vec![a], "the swap ended B");
+    assert!(
+        driver.core().victim_streak.is_empty(),
+        "co-resident off still writes no streaks"
+    );
+    driver.assert_invariants();
+}
+
+/// Pins: a swap that ends A while B stays resident removes B's entry -
+/// B survived a victim choice, so its streak no longer counts.
+#[test]
+fn a_swap_ending_a_while_b_stays_resident_removes_bs_entry() {
+    let (mut driver, a, b, c, c_placements) = residents_with_tokens(true, 2);
+    // B at the bound is barred, so the choice ends A and B survives.
+    driver.core_mut().victim_streak.insert(b, 2);
+    driver.join(c);
+    assert_eq!(swap_olds(&driver), vec![a], "A is ended, B stays resident");
+    assert_eq!(active(&driver, c), Some(c_placements[0]));
+    assert!(
+        !driver.core().victim_streak.contains_key(&b),
+        "B survived a victim choice: its entry is removed"
+    );
+    assert_eq!(driver.core().victim_streak.get(&a), Some(&1_u32));
     driver.assert_invariants();
 }

@@ -817,10 +817,12 @@ fn olds_and_refusals(core: &Core, head: ModelId) -> (Vec<ModelId>, Vec<String>) 
 }
 
 /// P6.5 `fewest-tokens` fairness book (rule R1.5 step 2): only under
-/// `fewest-tokens`, each resident old's streak grows by one (saturating)
-/// and every other resident's entry is dropped. Non-resident models keep
-/// their entry. Called right after `swap.op` is set in [`start_swap`], so
-/// the `olds` read here are the ones read before any state change.
+/// `fewest-tokens` with co-resident on, each resident old's streak grows by
+/// one (saturating) and every other resident's entry is dropped. A swap
+/// with no olds ends nobody, so it is not a victim choice and changes
+/// nothing. Non-resident models keep their entry. Called right after
+/// `swap.op` is set in [`start_swap`], so the `olds` read here are the ones
+/// read before any state change.
 fn record_victim_streaks(core: &mut Core) {
     if !matches!(
         SwapPolicy::from_config(core.config.swap_fewest_tokens, core.config.swap_fairness),
@@ -828,7 +830,13 @@ fn record_victim_streaks(core: &mut Core) {
     ) {
         return;
     }
+    if !core.config.co_resident {
+        return;
+    }
     let olds: Vec<ModelId> = core.swap.as_ref().map_or_else(Vec::new, |swap| swap.olds.clone());
+    if olds.is_empty() {
+        return;
+    }
     for resident in core.residents.clone() {
         if olds.contains(&resident) {
             let entry = core.victim_streak.entry(resident).or_insert(0);
