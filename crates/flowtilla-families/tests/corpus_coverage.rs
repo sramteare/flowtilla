@@ -50,7 +50,7 @@ const ROWS: &[Row] = &[
         ),
         parser: present(
             "crates/flowtilla-models/tests/data/deepseek41/parser_corpus.jsonl",
-            "flowtilla-models --test deepseek41_parser",
+            "flowtilla-families --test deepseek41_parser",
         ),
         tokenizer: present(
             "crates/flowtilla-models/tests/data/deepseek41/tokenizer_corpus.jsonl",

@@ -430,6 +430,21 @@ fn card_rows(core: &Core) -> Vec<CardRow> {
             reserved_by: held_by.get(&card).cloned(),
             residents: residents_by.get(&card).cloned().unwrap_or_default(),
             last_error: core.card_errors.get(&card).cloned(),
+            over_budget: if core.config.card_share {
+                core.over_budget
+                    .get(&card)
+                    .map(|over| {
+                        let mut names: Vec<String> = over
+                            .iter()
+                            .filter_map(|model| core.models.get(model).map(|entry| entry.name.clone()))
+                            .collect();
+                        names.sort();
+                        names
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
         })
         .collect()
 }

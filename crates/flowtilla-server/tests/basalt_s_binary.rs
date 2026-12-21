@@ -2128,7 +2128,7 @@ fn write_deepseek_pack(dir: &Path) {
     let read = |name: &str| {
         fs::read(tok_dir.join(name)).unwrap_or_else(|err| panic!("the tokenizer file {name} reads: {err}"))
     };
-    let eos = flowtilla_models::deepseek41_dialect::STOP_TEXTS[0];
+    let eos = flowtilla_families::deepseek41::dialect::STOP_TEXTS[0];
     let mut vocab: Value = serde_json::from_slice(&read("vocab.json")).expect("the vocab.json is JSON");
     vocab
         .as_object_mut()

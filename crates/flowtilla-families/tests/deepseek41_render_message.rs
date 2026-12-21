@@ -1,4 +1,4 @@
-//! Parity tests for `flowtilla_models::deepseek41_encoding::render_message`
+//! Parity tests for `flowtilla_families::deepseek41::encoding::render_message`
 //! (R2a) against the BASALT Python reference.
 //!
 //! Goldens: `tests/data/deepseek41/encoding_corpus.jsonl` (never edited;
@@ -21,7 +21,7 @@
 //! one message or with tools exercise `render_message` through the whole
 //! encoder and belong to the next round.
 
-use flowtilla_models::deepseek41_encoding::{render_message, EncodeError, Mode, BOS_TOKEN};
+use flowtilla_families::deepseek41::encoding::{render_message, EncodeError, Mode, BOS_TOKEN};
 use serde_json::{json, Value};
 use std::fs;
 
@@ -30,7 +30,11 @@ const RENDER_FN: &str = "render_message";
 const ENCODE_FN: &str = "encode_messages";
 
 fn data_path(rel: &str) -> String {
-    format!("{}/tests/data/deepseek41/{}", env!("CARGO_MANIFEST_DIR"), rel)
+    format!(
+        "{}/{}",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../flowtilla-models/tests/data/deepseek41"),
+        rel
+    )
 }
 
 /// Every case line of `encoding_corpus.jsonl`; the `{"header": ...}` line and

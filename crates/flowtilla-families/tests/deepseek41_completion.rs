@@ -1,4 +1,4 @@
-//! Parity tests for `flowtilla_models::deepseek41_completion` (the V4.1
+//! Parity tests for `flowtilla_families::deepseek41::completion` (the V4.1
 //! completion parser) against the BASALT Python reference.
 //!
 //! Golden: `tests/data/deepseek41/encoding_corpus.jsonl`, whose cases whose
@@ -8,12 +8,16 @@
 //! value, or, for an error case, to the exact `error.message` carried by
 //! `EncodeError`.
 
-use flowtilla_models::deepseek41_completion::{parse_message_from_completion_text, parse_tool_calls};
+use flowtilla_families::deepseek41::completion::{parse_message_from_completion_text, parse_tool_calls};
 use serde_json::{json, Value};
 use std::fs;
 
 fn data_path(rel: &str) -> String {
-    format!("{}/tests/data/deepseek41/{}", env!("CARGO_MANIFEST_DIR"), rel)
+    format!(
+        "{}/{}",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../flowtilla-models/tests/data/deepseek41"),
+        rel
+    )
 }
 
 /// Every case line of `encoding_corpus.jsonl`; the `{"header": ...}` line and

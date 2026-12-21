@@ -41,14 +41,14 @@ pub fn qwen4_texts() -> DialectTexts {
 
 /// The DeepSeek-V4.1 values (`BASALT/serve/models/deepseek41.py`
 /// L237-262) over the base class: the close `"\n</think>"` (L257,
-/// `flowtilla_models::deepseek41_dialect::REASONING_CLOSE`), and the
+/// `flowtilla_families::deepseek41::dialect::REASONING_CLOSE`), and the
 /// base class's own for the rest - no wrap-up (L21), no answer lead
 /// (L22), two call newlines (L26) and no thinking blocks (L35);
 /// DeepSeek sets none of them.
 #[must_use]
 pub fn deepseek41_texts() -> DialectTexts {
     DialectTexts {
-        reasoning_close: flowtilla_models::deepseek41_dialect::REASONING_CLOSE.to_string(),
+        reasoning_close: flowtilla_families::deepseek41::dialect::REASONING_CLOSE.to_string(),
         reasoning_wrap_up: String::new(),
         answer_lead: String::new(),
         call_newlines: 2,
@@ -106,8 +106,8 @@ pub fn deepseek41_dialect(stop_ids: Vec<u32>) -> ShapeDialect {
         texts: deepseek41_texts(),
         stop_ids,
         reasoning_ban: String::new(),
-        forced_call_ends_reply: flowtilla_models::deepseek41_dialect::FORCED_CALL_ENDS_REPLY,
-        no_think_lead: flowtilla_models::deepseek41_dialect::NOTHINK_LEAD.to_string(),
+        forced_call_ends_reply: flowtilla_families::deepseek41::dialect::FORCED_CALL_ENDS_REPLY,
+        no_think_lead: flowtilla_families::deepseek41::dialect::NOTHINK_LEAD.to_string(),
     }
 }
 
@@ -176,7 +176,7 @@ pub const QWEN4: MediaDialect = MediaDialect {
 /// 237-255: `video_pad` inherits the base "" ), and its image pad is the
 /// encoder's placeholder with every pad an image row (`image_start` "").
 pub const DEEPSEEK41: MediaDialect = MediaDialect {
-    image_pad: flowtilla_models::deepseek41_encoding::IMAGE_PLACEHOLDER,
+    image_pad: flowtilla_families::deepseek41::encoding::IMAGE_PLACEHOLDER,
     image_start: "",
     video_pad: "",
     video_marker: "",

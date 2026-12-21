@@ -436,6 +436,21 @@ step_paths() {
   return $rc
 }
 
+# cite -- citation-rule gate (EU9 step C): new and touched Rust code cites
+# the Basalt Python reference as serve/x.py::Symbol, not by line numbers.
+# tools/cite_check.py diffs crates/**/*.rs against the merge base and
+# reports every added line-number citation; the existing line citations
+# stay until their line is touched.
+step_cite() {
+  require python3 "install python3 >= 3.11 (https://www.python.org)" || return 1
+  local rc=0
+  python3 "$ROOT/tools/cite_check.py" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "cite: added Rust lines cite serve/*.py by line number - cite serve/x.py::Symbol instead"
+  fi
+  return $rc
+}
+
 step_taplo() {
   require taplo "cargo install taplo-cli --locked" || return 1
   taplo fmt --check
@@ -875,7 +890,7 @@ self_test_runner() {
 
 # ----------------------------------------------------------------- main ----
 
-FAST_STEPS=(fmt clippy deny deps cycles machete typos paths taplo allows owners dup pytools test doctest)
+FAST_STEPS=(fmt clippy deny deps cycles machete typos paths cite taplo allows owners dup pytools test doctest)
 SLOW_STEPS=(deny-fetch miri mutants fuzz loom coverage)
 ALL_STEPS=("${FAST_STEPS[@]}" "${SLOW_STEPS[@]}" versions)
 
@@ -883,7 +898,7 @@ usage() {
   cat <<'USAGE'
 usage: tools/check.sh [fast|slow|all|versions] [--only STEP]...
 
-  fast      fmt clippy deny deps cycles machete typos paths taplo allows owners dup pytools test doctest   (default)
+  fast      fmt clippy deny deps cycles machete typos paths cite taplo allows owners dup pytools test doctest   (default)
   slow      deny-fetch miri mutants fuzz loom coverage
   all       fast + slow
   versions  write tools/versions.txt with one version line per tool

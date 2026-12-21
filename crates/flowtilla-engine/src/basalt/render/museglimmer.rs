@@ -50,7 +50,7 @@ pub fn effort_hook(level: &str) -> Result<String, String> {
 /// 252-253) as the JSON object `/props` answers under `chat_template_caps`
 /// (`dict(dialect.caps)`), in Python's key order - the shared
 /// [`caps_json`](super::caps_json) build over [`museglimmer_dialect::CAPS`],
-/// the same build [`deepseek41::caps_json`](super::deepseek41::caps_json)
+/// the same build `deepseek41::caps_json`
 /// does for V4.1.
 #[must_use]
 pub fn caps_json() -> Map<String, Value> {
