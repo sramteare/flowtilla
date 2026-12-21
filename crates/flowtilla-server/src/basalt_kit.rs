@@ -11,7 +11,7 @@
 //! The kits over `Bpe` live in the families crate, as
 //! `flowtilla_families::<family>::engines::basalt::shape_model` - the qwen4
 //! kit over `Qwen4Parser` and the plain qwen kit over `OutputParser`
-//! (`serve/server.py` 495-498), the `DeepSeek41` kit over `DeepseekParser`
+//! (`serve/server.py::dialect_for`), the `DeepSeek41` kit over `DeepseekParser`
 //! (`PK3b`), the `Gemma4` kit over `Gemma4Parser` (P4), and the
 //! `MuseGlimmer` kit over `GlimmerParser` - and the server selects one
 //! through [`select_and_build`].
