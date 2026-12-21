@@ -74,9 +74,12 @@ const BTOverview = (() => {
   function modelRows(M) {
     const models = array(M && M.models).filter(model => model && model.id != null);
     const slots = array(M && M.slots);
+    const tagged = slots.some(slot => slot && typeof slot.resident === "string");
+    const loadedIds = array(M && M.loaded_models).map(String);
+    const soleLoaded = loadedIds.length === 1 ? loadedIds[0] : (models.filter(m => m.status && m.status.value === "loaded").length === 1 ? String(models.find(m => m.status && m.status.value === "loaded").id) : null);
     const entries = models.map((model, index) => {
       const id = String(model.id);
-      const own = slots.filter(slot => slot && slot.resident === id);
+      const own = tagged ? slots.filter(slot => slot && slot.resident === id) : (id === soleLoaded ? slots.filter(Boolean) : []);
       let lowest = Infinity;
       for (const slot of own) {
         if (!Array.isArray(slot.cards)) continue;
@@ -295,8 +298,7 @@ const BTOverview = (() => {
       if (!prev || prev.model !== model) continue;
       if (prev.kind === "load") return null;
       if (prev.kind === "unload" && sameCards(prev.cards, current.cards)) return null;
-      const gap = current.at - (prev.at + prev.duration_s);
-      if (prev.kind === "unload" && prev.result === "ok" && !sameCards(prev.cards, current.cards) && num(prev.duration_s) && num(current.duration_s) && gap >= 0 && gap <= 120) return prev;
+      if (prev.kind === "unload" && prev.result === "ok" && !sameCards(prev.cards, current.cards) && num(prev.duration_s) && num(current.duration_s)) { const gap = current.at - (prev.at + prev.duration_s); if (gap >= 0 && gap <= 120) return prev; }
     }
     return null;
   }
@@ -454,9 +456,16 @@ const BTOverview = (() => {
     }
   }
 
+  let inflight = false;
+
   function refresh() {
+    if (inflight) return;
+    inflight = true;
     const M = lastM || {};
     const ids = array(M.models).map(model => model && model.id != null ? String(model.id) : null).filter(id => id !== null);
+    for (const id of Object.keys(blocks)) {
+      if (!ids.includes(id)) delete blocks[id];
+    }
     const jobs = ids.map(id => fetchJSON(`metrics?model=${encodeURIComponent(id)}`).then(data => {
       if (data !== null && data !== undefined) blocks[id] = data;
     }));
@@ -467,8 +476,10 @@ const BTOverview = (() => {
       if (data && data.enabled === true && Array.isArray(data.events)) events = data.events;
     }));
     return Promise.all(jobs).then(() => {
-      draw(lastM);
-    }).catch(() => {});
+      if (running) draw(lastM);
+    }).catch(() => {}).finally(() => {
+      inflight = false;
+    });
   }
 
   function start() {

@@ -385,7 +385,7 @@ const onKey = e => {
 };
 $("#ticker").addEventListener("click", () => setTab("logs"));
 function drawTabs(live, reqs, slots, total, G) {
-  const n = live.queued || 0, active = slots.filter(s => s.is_processing).length;
+  const n = live.queued || 0;
   // while a slot runs, busy over all; otherwise the slot count, in grey
   const T = [["req", BTI18N.t('tabs.requests'), n ? BTI18N.t('tabs.queuedBadge', { n }) : reqs.length ? String(reqs.length) : "", n ? "hot" : ""],
     ["stats", BTI18N.t('tabs.stats'), "", ""],
