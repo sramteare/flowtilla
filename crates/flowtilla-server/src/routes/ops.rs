@@ -4,9 +4,8 @@
 //!
 //! A control route in the Python's own shape: the gates in `do_POST`'s
 //! order, the control body, the shown model, then the engine seam. The
-//! Basalt engine's own `TRACE` command is out of scope (wire/session pump,
-//! another lane), so the Basalt backend keeps the trait default and the
-//! route answers it as Python's engine-without-trace 409.
+//! Basalt backend now answers the engine's `TRACE` command through the
+//! session's side command, so `/v1/trace` uses the real backend dump path.
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;

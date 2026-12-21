@@ -162,6 +162,7 @@ impl Task {
             | Event::Encoded(_)
             | Event::Enc(_)
             | Event::Cache(_)
+            | Event::Trace(_)
             | Event::Media(..) => {}
         }
         self.on_event(event).await;

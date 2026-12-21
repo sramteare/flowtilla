@@ -1,3 +1,5 @@
+use crate::basalt::wire::EngineLine;
+
 use super::lines::RoutedLine;
 use super::owner_send;
 use super::session_run::Task;
@@ -12,17 +14,16 @@ impl Task {
             return;
         }
         let SideCommand { kind, line, reply } = command;
+        if !owner_send::request_write(&self.door, &format!("{line}\n")).await {
+            let what = line.split(' ').next().unwrap_or(line.as_str());
+            self.retired = true;
+            owner_send::stop_now(&self.door);
+            let _ = reply.send(SideOutcome::Dead(format!("the {what} command failed")));
+            return;
+        }
         match kind {
-            SideKind::Cache => {
-                if !owner_send::request_write(&self.door, &format!("{line}\n")).await {
-                    let what = line.split(' ').next().unwrap_or(line.as_str());
-                    self.retired = true;
-                    owner_send::stop_now(&self.door);
-                    let _ = reply.send(SideOutcome::Dead(format!("the {what} command failed")));
-                    return;
-                }
-                self.side_pending = Some(reply);
-            }
+            SideKind::Cache => self.side_pending = Some(reply),
+            SideKind::Trace => self.trace_pending = Some(reply),
         }
     }
 
@@ -32,9 +33,34 @@ impl Task {
         }
     }
 
-    pub(super) fn side_eof(&mut self) {
+    pub(super) fn trace_event(&mut self, line: RoutedLine) {
+        let text = line.text;
+        let text = text.trim().to_string();
+        if !matches!(
+            EngineLine::parse(&text),
+            EngineLine::TraceOk(_) | EngineLine::TraceErr(_)
+        ) {
+            return;
+        }
+        if let Some(reply) = self.trace_pending.take() {
+            let _ = reply.send(SideOutcome::Trace(text));
+        }
+    }
+
+    pub(super) fn cache_eof(&mut self) {
         if let Some(reply) = self.side_pending.take() {
             let _ = reply.send(SideOutcome::Dead("the engine ended".to_string()));
         }
+    }
+
+    pub(super) fn trace_eof(&mut self) {
+        if let Some(reply) = self.trace_pending.take() {
+            let _ = reply.send(SideOutcome::Dead("the engine ended".to_string()));
+        }
+    }
+
+    pub(super) fn side_eof(&mut self) {
+        self.cache_eof();
+        self.trace_eof();
     }
 }
