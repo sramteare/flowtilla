@@ -196,7 +196,7 @@ card 1 |==qwen4==|-|=====nemochonk=====|-|=glimmer=..                           
 | the event in progress | state stream `swap` |
 | card lanes | the same events, joined start to end per card |
 | kinds today | the swap log writes `load`, `unload`, `park`, `evict`, `sleep`, `wake` (`swap_kind_word` in the router's `core_task.rs`) |
-| kinds missing | shrink, grow, the card-share "cannot join" fallback and grow-evict are core `Effect::Log` text today, not swap lines. W3 adds a structured `Effect::SwapNote`, printed as `event: "note"` lines on `flowtilla::swap` (`kind` such as `shrink`, `grow`, `cannot_join`, `grow_evict`; `model`, `cards`, `for_model`, `message`), after the P6.10 and ds-grow-idle PRs merge. The Timeline already draws any `note` line as one row |
+| notes (W3, shipped) | the shrink, the grow, a grow-evict, a cancelled drain and the card-share "cannot join" fallback each emit a structured `Effect::SwapNote` beside their `[server]` text line. The actor prints it as an `event: "note"` line on `flowtilla::swap`: `kind` is `shrink`, `grow`, `grow_evict`, `drain_cancelled` or `cannot_join`; `model` is the model the note is about (the evictee for `grow_evict`, the newcomer for `cannot_join`); `cards` is the `", "`-joined cards (the target placement for `shrink`, `grow` and `grow_evict`, the card for `cannot_join`, empty for `drain_cancelled`); `for_model` is the grower for `grow_evict` and the resident for `cannot_join`, empty otherwise; `message` is the text line without `[server] `. The Timeline draws each `note` line as one row |
 | re-places | until the W3 lines exist, a re-place is derived from load and unload pairs exactly as the Overview's swap line does (llm-stats' `swap_replace_of`, 2.1), and drawn as one row: `[D] 0,1->1 for [G]` |
 
 ### 2.4 Engines `/engines` (P7.5)
@@ -330,7 +330,7 @@ same PR.
 | --- | --- | --- | --- |
 | W1 | the chat drawer's `api/docs/search` (and `api/salty/config`) calls: remove them, so no 404 shows in the console on load | P4.8 follow-up | a page load on :8000 logs no console error |
 | W2 | `/v1/cards` budget and hold fields per resident (`budget_mib`, `used_mib`, `hold`; exact shape in the P7.3 brief) | P7.3 | the route's tests and the Cards page show them |
-| W3 | swap log lines for shrink, grow, card-share fallback ("cannot join") and the DeepSeek boost, on the `flowtilla::swap` target | P7.4 | the lines land in the events file and the Timeline draws them |
+| W3 | swap notes for shrink, grow, grow-evict, a cancelled drain and the card-share fallback ("cannot join"), as `event: "note"` lines on the `flowtilla::swap` target (shipped, §2.3) | P7.4 | the lines land in the events file and the Timeline draws them |
 | W4 | the Requests view is empty on :8000: expected until #354 is live in checkpoint 14; re-check after that checkpoint | P7.7 | requests made after checkpoint 14 show in `/api-monitor` |
 | W5 | a summed `total` key (decode and prefill tok/s, busy, slots, queued) in the state-stream frame only (not `/metrics`), so the page and llm-stats share one definition of the grand totals | P7.7 | a server test: it equals the sum of `live.models[]` |
 | W6 | optional: `experts_map` per MoE model in the state stream, so the Overview needs no extra `/metrics?model=` fetch for a pinned model | P7.7 | the stream carries one map per loaded MoE model |
