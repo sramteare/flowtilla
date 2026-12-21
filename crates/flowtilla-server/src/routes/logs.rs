@@ -15,7 +15,7 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
@@ -27,6 +27,7 @@ use super::body::{json_response, msg_body, py_dumps};
 use super::gates;
 use super::unquote_plus;
 use super::{ServerConfig, Shared};
+use crate::conn::ConnInfo;
 use crate::telemetry::logs::{py_isspace, LogRing, SnapshotReply, LOG_FIRST_LINES, LOG_MAX_LINES, MAX_LOG_STREAMS};
 
 /// How often the stream asks the ring for news (api/logs.py 41:
@@ -36,6 +37,12 @@ pub const LOG_STREAM_POLL: Duration = Duration::from_millis(200);
 /// How long an idle stream waits before its `: heartbeat` comment
 /// (api/logs.py 35: `>= 10`).
 pub const LOG_STREAM_HEARTBEAT: Duration = Duration::from_secs(10);
+
+/// The socket timeout armed on the stream's own socket before the loop:
+/// `serve/api/logs.py` sets `handler.connection.settimeout(5)` first, so a
+/// client that stops reading is disconnected (the kernel resets the
+/// connection once unsent data has waited this long, `TCP_USER_TIMEOUT`).
+pub const LOG_STREAM_SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The bound on one frame's hand-off to its client: the Python puts the same
 /// 5 s on the connection before the SSE loop (basalt @ 0db0a4faa
@@ -292,6 +299,13 @@ async fn stream_get(State(routes): State<LogsRoutes>, req: Request) -> Response 
             &msg_body("Too many log streams (maximum 8)"),
         );
     };
+    // The 5 s socket timeout (`serve/api/logs.py` sets
+    // `handler.connection.settimeout(5)` before its loop): arm it on this
+    // stream's own socket now that the slot is taken, so a client that
+    // stops reading is disconnected.
+    if let Some(info) = req.extensions().get::<ConnectInfo<ConnInfo>>() {
+        info.0.set_stream_timeout(LOG_STREAM_SOCKET_TIMEOUT);
+    }
     // The frames are produced by a task, not by the body: the body only
     // reads them, and the producer's write bound is what a stalled client
     // can trip.

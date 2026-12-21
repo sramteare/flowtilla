@@ -16,7 +16,7 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
@@ -28,6 +28,7 @@ use tokio::time::Instant;
 use super::body::{json_response, msg_body};
 use super::gates;
 use super::{status, ServerConfig, Shared};
+use crate::conn::ConnInfo;
 
 /// How many UI streams may run at once: Python's `BoundedSemaphore(8)`
 /// (`serve/util/ui_state.py` 12).
@@ -43,6 +44,12 @@ pub const UI_STATE_REFRESH: Duration = Duration::from_secs(1);
 /// How long an idle stream waits before its `: heartbeat` comment
 /// (`timeout=10`, `serve/util/ui_state.py` 64).
 pub const UI_STATE_HEARTBEAT: Duration = Duration::from_secs(10);
+
+/// The socket timeout armed on the stream's own socket before the loop:
+/// `serve/util/ui_state.py::stream_state` sets `handler.connection.settimeout(5)`
+/// first, so a client that stops reading is disconnected (the kernel resets
+/// the connection once unsent data has waited this long, `TCP_USER_TIMEOUT`).
+pub const UI_STATE_SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The bound on one frame's hand-off to its client: Python puts the same 5 s
 /// on the connection before the loop (`serve/util/ui_state.py::stream_state`),
@@ -453,6 +460,13 @@ async fn stream_get(State(routes): State<UiStateRoutes>, req: Request) -> Respon
             &msg_body("Too many UI streams (maximum 8)"),
         );
     };
+    // The 5 s socket timeout (`serve/util/ui_state.py::stream_state` sets
+    // `handler.connection.settimeout(5)` before its loop): arm it on this
+    // stream's own socket now that the slot is taken, so a client that
+    // stops reading is disconnected.
+    if let Some(info) = req.extensions().get::<ConnectInfo<ConnInfo>>() {
+        info.0.set_stream_timeout(UI_STATE_SOCKET_TIMEOUT);
+    }
     state.start();
     let (frames_tx, frames_rx) = mpsc::channel(1);
     tokio::spawn(ui_stream_task(StreamJob {

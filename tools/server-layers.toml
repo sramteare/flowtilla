@@ -71,6 +71,12 @@
 # tests/layers.rs checks acyclicity for this table with NO cycle waivers.
 
 [layers]
+# `conn` is the connection's peer + duplicate socket (`ConnInfo`): a leaf over
+# this table, reached by the stream handlers (`routes::ui_state`, `routes::logs`)
+# that arm its socket timeout, by `routes::turn` for the peer, and by `testing`
+# for the served listener's connect info. It reaches no server module.
+conn = []
+
 # The `routes` root owns the `Shared` handle, `ServerConfig`, the `app` router
 # builder and the model-name helpers every handler reads. Its table edges are to
 # `security`, where `ServerConfig::default` computes the start-up Host names, to
@@ -198,6 +204,7 @@ routes = [
 # ends - helper -> telemetry, the table's direction, and the same edge the
 # `routes` root already carries.
 "routes::turn" = [
+  "conn",
   "routes::body",
   "routes::live",
   "routes::media",
@@ -274,7 +281,7 @@ telemetry = ["telemetry::hw", "telemetry::registry", "telemetry::monitor"]
 
 # The lane F handlers (logs, monitor, pricing): handlers as the ones above -
 # the shared `routes::body`/`routes::gates` plus their telemetry part.
-"routes::logs" = ["routes::body", "routes::gates", "telemetry::logs"]
+"routes::logs" = ["conn", "routes::body", "routes::gates", "telemetry::logs"]
 "routes::monitor" = ["routes::body", "routes::gates", "telemetry::monitor"]
 "routes::pricing" = [
   "routes::body",
@@ -293,7 +300,7 @@ telemetry = ["telemetry::hw", "telemetry::registry", "telemetry::monitor"]
 # The stats page's live state stream (`/api/state/stream`): the key gate and
 # the stream body are the shared helpers, and the metrics frame is the same
 # live snapshot and assembly `routes::status` answers (`ui_state_frame`).
-"routes::ui_state" = ["routes::body", "routes::gates", "routes::status"]
+"routes::ui_state" = ["conn", "routes::body", "routes::gates", "routes::status"]
 
 # `startup` is the start-up settings (`serve/server.py:637-668`, LC5): it
 # builds the `ServerConfig` that lives in the `routes` root from the parsed
@@ -313,7 +320,7 @@ startup = ["routes", "security", "startup::hooks", "startup::telemetry"]
 # Reaching `routes` (the root, not a specific handler) keeps it a single edge and
 # the graph acyclic. `testing`'s ancestor is the crate root, so this is NOT an
 # ancestor edge and must be listed.
-testing = ["routes"]
+testing = ["conn", "routes"]
 # RC1b: the in-server HTTP recorder. `routes` mounts its middleware and holds
 # the `ServerConfig.recorder` handle; the recorder root owns the writer and the
 # record shape, and its submodules only reach the leave helpers below.

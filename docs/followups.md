@@ -2,6 +2,16 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Python's other per-route socket timeouts are not ported (2026-12-21, STABILITY)
+
+- The two UI streams now arm Python's 5 s `handler.connection.settimeout(5)`
+  (`serve/util/ui_state.py::stream_state`, `serve/api/logs.py`) as
+  `TCP_USER_TIMEOUT` on the stream's own socket. Python's other per-route
+  socket timeouts are not ported: the 2 s control-body read
+  (`serve/handler_pages.py`, the control routes' body read) and the body
+  drain (`serve/handler.py`, `DRAIN_BODY_S`); they bound reads, and a slow
+  body sender holds a handler task until the client gives up.
+
 ## swap_log task id under plain cargo test (2026-12-21, found while testing #319)
 
 - `crates/flowtilla-router/tests/swap_log.rs` `a_dead_effect_task_leaves_its_start_saying_the_lost_end` (line 1045) asserts the tokio task id in the text (`task 2`, lines 1077 and 1109); tokio task ids come from one process-wide counter, so under plain `cargo test` (all tests in one process) it reads `task 12`-`task 27` and fails; it passes only under nextest (one process per test). Match the id as any number, or read it from the panicking task's `JoinError::id()`.
