@@ -78,6 +78,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
         max_payload,
         co_resident: settings.args.co_resident,
         card_share: settings.args.card_share,
+        placed_holds: settings.args.placed_holds,
         stop_drain: std::time::Duration::from_secs(settings.args.stop_drain_s),
         ..ServerConfig::default()
     })

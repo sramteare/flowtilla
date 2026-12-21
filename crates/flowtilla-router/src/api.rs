@@ -58,8 +58,8 @@ pub use crate::bounds::{QUEUE_BEAT_S, RAM_FLOOR_DEFAULT_MIB, REGISTER_WAIT_S, RE
 pub use crate::core::state::Config;
 pub use crate::core::types::{
     Card, Cards, Generation, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, OpResult, Outcome, Place,
-    PlacementId, QueuedTurn, RamNeeds, ReplicaId, ReplicaView, Reply, RequestRecord, ReserveAnswer, SleepResult,
-    SwapHalf, SwapPhase, SwapView, TelemetryView, TurnId, Views, VramAnswer, VramStatus,
+    PlaceView, PlacementId, QueuedTurn, RamNeeds, ReplicaId, ReplicaView, Reply, RequestRecord, ReserveAnswer,
+    SleepResult, SwapHalf, SwapPhase, SwapView, TelemetryView, TurnId, Views, VramAnswer, VramStatus,
 };
 pub use crate::core::types::{LiveTurn, RateRing, TurnFigures, TurnStart};
 pub use crate::ram_store::serialize_ledger;

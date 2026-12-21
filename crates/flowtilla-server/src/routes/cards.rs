@@ -36,6 +36,51 @@ pub(crate) async fn cards_get(State(shared): State<Shared>, req: Request) -> Res
     cards_state(&shared).await
 }
 
+async fn placed_cards_state(shared: &Shared, rows: &[String]) -> Response {
+    let reply = match shared.handle.views(Views::Telemetry) {
+        Ok(waiter) => match await_reply(shared, waiter).await {
+            Ok(reply) => reply,
+            Err(answer) => return answer,
+        },
+        Err(err) => return router_error_response(err),
+    };
+    let Reply::Telemetry(telemetry) = reply else {
+        return confused_reply("telemetry view", &reply);
+    };
+    let places = telemetry
+        .places
+        .iter()
+        .map(|place| {
+            format!(
+                "{{\"holder\": {}, \"cards\": {}, \"waited_s\": {}, \"wait_left_s\": {}}}",
+                super::body::q(&place.holder),
+                place.cards,
+                place.waited_s,
+                place.wait_left_s
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let place_errors = format!(
+        "{{{}}}",
+        telemetry
+            .place_errors
+            .iter()
+            .map(|(holder, reason)| format!("{}: {}", super::body::q(holder), super::body::q(reason)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    json_response(
+        StatusCode::OK,
+        &format!(
+            "{{\"cards\": [{}], \"places\": [{}], \"place_errors\": {}}}",
+            rows.join(", "),
+            places,
+            place_errors
+        ),
+    )
+}
+
 /// The `card_state()` answer: `{"cards": [...]}` with each R2.9 row, in the
 /// rule's key order.
 async fn cards_state(shared: &Shared) -> Response {
@@ -79,6 +124,9 @@ async fn cards_state(shared: &Shared) -> Response {
                     )
                 })
                 .collect();
+            if shared.cfg.placed_holds {
+                return placed_cards_state(shared, &rows).await;
+            }
             json_response(StatusCode::OK, &format!("{{\"cards\": [{}]}}", rows.join(", ")))
         }
         Reply::Granted { .. }

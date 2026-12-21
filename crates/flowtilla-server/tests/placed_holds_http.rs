@@ -15,6 +15,7 @@ async fn placed_server(placed_holds: bool) -> TestServer {
     let Ok(server) = TestServer::start_with_router(&[], backends, Some(router), |cfg| {
         cfg.card_count = 2;
         cfg.co_resident = true;
+        cfg.placed_holds = placed_holds;
         cfg.control_wait = Duration::from_secs(5);
     })
     .await
@@ -97,4 +98,36 @@ async fn place_requires_the_server_option_but_reserve_does_not() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["status"], "ok", "{body}");
+}
+
+#[tokio::test]
+async fn cards_show_waiting_places_when_option_is_on() {
+    let server = placed_server(true).await;
+    let (_status, body) = server
+        .post("/v1/cards", json!({"place": {"cards": 3}, "holder": "job"}))
+        .await;
+    let (status, state) = server.get_json("/v1/cards").await;
+    assert!(
+        body["error"].is_null()
+            && status == 200
+            && state["places"].as_array().is_some_and(|places| {
+                places.len() == 1
+                    && places[0]["holder"] == "job"
+                    && places[0]["cards"].as_u64() == Some(3)
+                    && places[0]["waited_s"].is_number()
+                    && places[0]["wait_left_s"].is_number()
+            })
+            && state["place_errors"].is_object(),
+        "body={body}; state={state}"
+    );
+}
+
+#[tokio::test]
+async fn cards_hide_places_when_option_is_off() {
+    let server = placed_server(false).await;
+    let (status, state) = server.get_json("/v1/cards").await;
+    assert!(
+        status == 200 && state.get("places").is_none() && state.get("place_errors").is_none(),
+        "{state}"
+    );
 }

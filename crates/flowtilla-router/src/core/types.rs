@@ -1135,6 +1135,19 @@ pub enum Views {
     Telemetry,
 }
 
+/// A placed hold waiting for cards (P6.10 slice 1, beyond parity).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlaceView {
+    /// The holder named by the placed reserve.
+    pub holder: String,
+    /// The number of cards the placed reserve needs.
+    pub cards: u32,
+    /// Seconds the place has waited, measured against the view's `now`.
+    pub waited_s: f64,
+    /// Seconds left before the place's wait bound, saturated at zero.
+    pub wait_left_s: f64,
+}
+
 /// The router's own `/metrics` figures (TM10b-1, G2): what `Router.metrics`
 /// reads off the router beside each service (basalt @ 0db0a4faa
 /// serve/router.py 784-817). Built by the `views` module from the core's books.
@@ -1161,6 +1174,10 @@ pub struct TelemetryView {
     /// front ([`crate::core::state::Core::front`]). Its name, as the HTTP layer
     /// keys the totals books and the routes by name; `None` with no model.
     pub shown: Option<String>,
+    /// Placed reserves waiting for cards, in FIFO queue order.
+    pub places: Vec<PlaceView>,
+    /// Refused or expired placed reserves, sorted by holder.
+    pub place_errors: Vec<(String, String)>,
 }
 
 /// One model and every replica it has, the primary first (`Model::replicas`;

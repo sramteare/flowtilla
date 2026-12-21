@@ -123,7 +123,32 @@ pub(crate) fn place_step(core: &mut Core, now: Instant) -> Vec<Effect> {
             pid: front.place.pid,
             turn: front.place.turn,
         };
-        effects.extend(super::booking::reserve(core, &reserve, now));
+        let booking_effects = super::booking::reserve(core, &reserve, now);
+        let refusal = booking_effects.iter().find_map(|effect| match effect {
+            Effect::Reply(Reply::Reserved { answer, .. }) => match answer {
+                ReserveAnswer::ModelBusy { message } | ReserveAnswer::Invalid { message } => Some(message.clone()),
+                ReserveAnswer::Failed(message) | ReserveAnswer::Released(message) | ReserveAnswer::Held(message) => {
+                    Some(message.clone())
+                }
+                ReserveAnswer::Stuck(models) => Some(format!("models that cannot be ended: {}", models.join(", "))),
+                ReserveAnswer::HeldPid(pid) => Some(format!("held by pid {pid}")),
+                ReserveAnswer::Ok | ReserveAnswer::Pending => None,
+            },
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
+            | Effect::RequestAccounted { .. }
+            | Effect::TotalsReset { .. }
+            | Effect::Log { .. } => None,
+        });
+        effects.extend(booking_effects);
+        if let Some(message) = refusal {
+            core.place_errors.insert(holder.clone(), message);
+        }
         if let Some(max) = front.place.max {
             if let Some(id) = booked_hold(core, &before, &holder, &cards) {
                 let until = now + max;

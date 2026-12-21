@@ -17,7 +17,7 @@ use flowtilla_hw::hardware::{CardReading, PidIdentity, Snapshot};
 use flowtilla_router::core::state::{Config, Model, Placement, Replica};
 use flowtilla_router::core::types::{
     Card, Cards, Effect, Event, Generation, HoldId, HoldState, ModelId, Need, OpId, OpKind, OpResult, Place, ReplicaId,
-    ReplicaState, Reply, Reserve, ReserveAnswer, Turn, TurnId, TurnKind, TurnState,
+    ReplicaState, Reply, Reserve, ReserveAnswer, Turn, TurnId, TurnKind, TurnState, Views,
 };
 use flowtilla_router::driver::Driver;
 
@@ -46,6 +46,22 @@ fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::Log { .. } => None,
         })
         .collect()
+}
+
+fn telemetry(driver: &mut Driver) -> flowtilla_router::api::TelemetryView {
+    let effects = driver.step(Event::Views(Views::Telemetry));
+    effects
+        .iter()
+        .find_map(|effect| {
+            let Effect::Reply(reply) = effect else {
+                return None;
+            };
+            let Reply::Telemetry(view) = reply else {
+                return None;
+            };
+            Some((**view).clone())
+        })
+        .expect("telemetry view")
 }
 
 fn sample(driver: &mut Driver, free: &[(u32, u64)]) {
@@ -232,6 +248,67 @@ fn both_free_takes_most_free_vram_then_the_other_card() {
         "the second place takes the other card"
     );
     assert!(driver.core().pending_places.is_empty());
+}
+
+#[test]
+fn telemetry_shows_waiting_places_and_sorted_expiry_errors() {
+    let mut waiting = driver_placed();
+    sample(&mut waiting, &[(0, 32768), (1, 8192)]);
+    place(&mut waiting, 3, "waiting", None, Some(Duration::from_secs(60)), None);
+    place(&mut waiting, 3, "second", None, Some(Duration::from_secs(60)), None);
+    let waiting_view = telemetry(&mut waiting);
+
+    let now = waiting.now();
+    {
+        let front = waiting.core_mut().pending_places.front_mut().expect("waiting place");
+        front.since = now.checked_sub(Duration::from_secs(5)).expect("recent instant");
+        front.wait_until = now.checked_sub(Duration::from_secs(1)).expect("recent instant");
+    }
+    let saturated_view = telemetry(&mut waiting);
+
+    let mut expired = driver_placed();
+    sample(&mut expired, &[(0, 32768), (1, 8192)]);
+    place(&mut expired, 3, "zeta", None, Some(Duration::from_secs(0)), None);
+    place(&mut expired, 3, "alpha", None, Some(Duration::from_secs(0)), None);
+    let expired_view = telemetry(&mut expired);
+
+    assert!(
+        waiting_view.places.len() == 2
+            && waiting_view.places[0].holder == "waiting"
+            && waiting_view.places[0].cards == 3
+            && waiting_view.places[1].holder == "second"
+            && waiting_view.places[1].cards == 3
+            && waiting_view.place_errors.is_empty()
+            && saturated_view.places.len() == 2
+            && saturated_view.places[0].waited_s >= 5.0
+            && saturated_view.places[0].wait_left_s == 0.0
+            && expired_view.places.is_empty()
+            && expired_view.place_errors
+                == vec![
+                    ("alpha".to_string(), "no free or idle card within wait-s".to_string()),
+                    ("zeta".to_string(), "no free or idle card within wait-s".to_string()),
+                ],
+        "waiting={waiting_view:?}; saturated={saturated_view:?}; expired={expired_view:?}"
+    );
+}
+
+#[test]
+fn a_refused_placed_booking_records_the_model_busy_message() {
+    let mut driver = driver_placed();
+    sample(&mut driver, &[(0, 32768), (1, 8192)]);
+    driver.core_mut().sleep.op = Some(OpId(0));
+    let named = reserve(&mut driver, &[0], "blocked", None);
+    let message = reserved(&named)
+        .into_iter()
+        .find_map(|(_, answer)| {
+            let ReserveAnswer::ModelBusy { message } = answer else {
+                return None;
+            };
+            Some(message)
+        })
+        .expect("the GPU control is held");
+    place(&mut driver, 1, "blocked", None, Some(Duration::from_secs(60)), None);
+    assert_eq!(driver.core().place_errors.get("blocked"), Some(&message));
 }
 
 /// Pins: a free card beats a card with an idle resident, and the idle

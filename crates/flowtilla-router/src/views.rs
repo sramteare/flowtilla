@@ -23,8 +23,9 @@ use flowtilla_config::placements::GpuMode;
 use crate::core::state::Core;
 use crate::core::transitions::replica_generation;
 use crate::core::types::{
-    Card, CardRow, Cards, Effect, LiveTurn, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, QueuedTurn,
-    ReplicaId, ReplicaState, ReplicaView, Reply, RequestRecord, SlotTarget, SwapView, TelemetryView, TurnState, Views,
+    Card, CardRow, Cards, Effect, LiveTurn, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, PlaceView,
+    QueuedTurn, ReplicaId, ReplicaState, ReplicaView, Reply, RequestRecord, SlotTarget, SwapView, TelemetryView,
+    TurnState, Views,
 };
 
 /// A read-only view (rules R2.9, R5): the rows the core can answer with, in one
@@ -136,6 +137,21 @@ fn telemetry_of(core: &Core, now: Instant) -> TelemetryView {
         shown: shown(core)
             .and_then(|model| core.models.get(&model))
             .map(|entry| entry.name.clone()),
+        places: core
+            .pending_places
+            .iter()
+            .map(|pending| PlaceView {
+                holder: pending.place.holder.clone(),
+                cards: pending.place.count,
+                waited_s: now.saturating_duration_since(pending.since).as_secs_f64(),
+                wait_left_s: pending.wait_until.saturating_duration_since(now).as_secs_f64(),
+            })
+            .collect(),
+        place_errors: core
+            .place_errors
+            .iter()
+            .map(|(holder, reason)| (holder.clone(), reason.clone()))
+            .collect(),
     }
 }
 

@@ -2,6 +2,14 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Placed holds (2026-12-21)
+
+- Beyond parity (P6.10 slice 1): Python has no placed reserve. A placed hold takes only free or idle cards, never
+  evicts a busy model, waits FIFO (`wait-s`; 3600 s by default when no pid is given), and `max-s` releases a granted
+  hold without killing its holder.
+- LOW: a `"place"` that is not an object (e.g. `"place": 5`) is read as
+  the defaults instead of a 400.
+
 ## Divergences from Python: graceful-stop drain (2026-12-21)
 
 - The graceful-stop drain goes beyond basalt v0.10.0: on the first SIGTERM/SIGINT the server enters a `Settling` phase, stops admitting turn requests and waits up to `--stop-drain-s` seconds (default 300) for admitted ones to finish before the router stop. Python (`serve/server.py::main`) runs `serve/router.py::Router.stop` at once on the first signal, which cuts running replies. The bound is new (no Python option); a second signal during `Settling` skips the wait. While draining, `/health` reports `"draining": true` (with `draining_active`).
