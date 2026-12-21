@@ -190,10 +190,12 @@ async fn drain_signal_ends_open_streams() {
     let setup = Setup::new(Config::default());
     let handle = setup.spawn(BTreeMap::new(), None, Hooks::logging());
     let (drain_tx, drain_rx) = watch::channel(false);
-    let mut cfg = ServerConfig::default();
-    cfg.live = LiveRoutes {
-        drain: Some(drain_rx),
-        ..LiveRoutes::default()
+    let cfg = ServerConfig {
+        live: LiveRoutes {
+            drain: Some(drain_rx),
+            ..LiveRoutes::default()
+        },
+        ..ServerConfig::default()
     };
     let app = routes_app(handle, cfg);
     let mut frames = Frames::new(get_stream(app).await);
@@ -204,8 +206,10 @@ async fn drain_signal_ends_open_streams() {
 
 #[tokio::test]
 async fn key_is_asked_before_the_client_limit_and_starts_no_worker() {
-    let mut cfg = ServerConfig::default();
-    cfg.api_key = "secret".to_string();
+    let cfg = ServerConfig {
+        api_key: "secret".to_string(),
+        ..ServerConfig::default()
+    };
     let (app, routes) = make_app(intervals(), cfg);
     // Take all eight slots directly.
     let mut held: Vec<OwnedSemaphorePermit> = Vec::new();
@@ -249,5 +253,5 @@ async fn reconnect_gets_the_latest_published_frame() {
     let mut again = Frames::new(get_stream(app).await);
     let frame = again.next().await;
     assert!(frame.starts_with("event: state\ndata: "));
-    assert_eq!(Some(frame), latest.as_deref().map(|text: &String| text.clone()));
+    assert_eq!(Some(frame), latest.as_deref().cloned());
 }
