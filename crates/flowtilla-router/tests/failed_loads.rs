@@ -1097,8 +1097,11 @@ fn stopping_answers_the_waiting() {
 /// Python: tests/test_router.py::Turns::test_a_stop_ends_the_running_request_with_the_stopping_error
 ///
 /// adapted: the 503 the running request gets is the handler's (task 6), reached
-/// when the engine's process ends; what the router owes the stop is that it asks
-/// the actor to end every engine and that no new swap starts while it does.
+/// when the engine's process ends; what the router owes the stop is that it
+/// leaves the running turn to that engine end and starts no new swap while
+/// it does. Python's `serve/router.py::Router.stop` kills nothing: the
+/// actor closes the `Resident` engine through its backend (`QUIT` and wait,
+/// then terminate, then kill), so `Event::Stop` kills no pid of it.
 #[test]
 fn a_stop_ends_the_running_request_with_the_stopping_error() {
     let mut driver = driver();
@@ -1108,7 +1111,11 @@ fn a_stop_ends_the_running_request_with_the_stopping_error() {
 
     let effects = driver.step(Event::Stop);
 
-    assert_eq!(kills(&effects), vec![4242], "the actor is asked to end it");
+    assert!(
+        !kills(&effects).contains(&4242),
+        "the stop kills no pid of the Resident engine; the actor closes it through its backend: {:?}",
+        kills(&effects)
+    );
     assert!(
         matches!(
             driver.core().turns.get(&first).map(|turn| &turn.state),
@@ -1123,8 +1130,10 @@ fn a_stop_ends_the_running_request_with_the_stopping_error() {
 /// Python: tests/test_router.py::Turns::test_a_stop_ends_a_running_stream_with_the_stopping_error
 ///
 /// adapted: the stream's framing is the handler's (task 6); the router's half is
-/// the same one - a stream that is running is ended through its engine, which the
-/// stop asks the actor to end, and no engine operation is started for the stop.
+/// the same one - a stream that is running is ended through its engine, which
+/// the actor closes through its backend on the stop, and no engine operation
+/// is started for the stop. Python's `serve/router.py::Router.stop` kills
+/// nothing, so `Event::Stop` kills no pid of the `Resident` engine.
 #[test]
 fn a_stop_ends_a_running_stream_with_the_stopping_error() {
     let mut driver = driver();
@@ -1134,7 +1143,11 @@ fn a_stop_ends_a_running_stream_with_the_stopping_error() {
 
     let effects = driver.step(Event::Stop);
 
-    assert_eq!(kills(&effects), vec![9001]);
+    assert!(
+        !kills(&effects).contains(&9001),
+        "the stop kills no pid of the Resident engine: {:?}",
+        kills(&effects)
+    );
     assert!(ops(&effects).is_empty(), "no engine operation is started for a stop");
     assert!(driver.core().stopping);
     driver.assert_invariants();
@@ -1144,7 +1157,9 @@ fn a_stop_ends_a_running_stream_with_the_stopping_error() {
 ///
 /// adapted: `finish_reason` is the reply's own (task 6); what the router owes is
 /// that a stop does not end a reply that already reached its cap - the running
-/// turn is left alone and only the engines are asked to end.
+/// turn is left alone, and the engines are ended by the actor through their
+/// backends. Python's `serve/router.py::Router.stop` kills nothing, so
+/// `Event::Stop` kills no pid of the `Resident` engine.
 #[test]
 fn a_reply_that_reaches_its_cap_during_a_stop_keeps_length() {
     let mut driver = driver();
@@ -1161,7 +1176,11 @@ fn a_reply_that_reaches_its_cap_during_a_stop_keeps_length() {
         ),
         "a running request is not ended by the stop itself"
     );
-    assert_eq!(kills(&effects), vec![5150]);
+    assert!(
+        !kills(&effects).contains(&5150),
+        "the stop kills no pid of the Resident engine: {:?}",
+        kills(&effects)
+    );
     driver.assert_invariants();
 }
 

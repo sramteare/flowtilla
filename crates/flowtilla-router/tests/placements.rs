@@ -1350,9 +1350,12 @@ fn a_blocked_wake_leaves_a_parked_model_without_placements_alone() {
 }
 
 /// Python: tests/test_router.py::Placements::test_stop_closes_the_active_placement
-/// adapted: the engine's `close` is the `Effect::Kill` F11 names; the split
-/// placement's second engine is the same replica's other placement, which
-/// never loaded - `loads` counts the starts, as the Python's untouched mock.
+/// adapted: Python's `serve/router.py::Router.stop` kills nothing - the actor
+/// closes each engine through its backend, so `Event::Stop` kills neither
+/// resident's pid. The split placement's second engine is the same replica's
+/// other placement, which never loaded - `loads` counts the starts, as the
+/// Python's untouched mock. That every resident is in fact closed is pinned
+/// at the actor level.
 #[test]
 fn stop_closes_the_active_placement() {
     let (mut driver, t) = table_cache();
@@ -1371,10 +1374,10 @@ fn stop_closes_the_active_placement() {
     let effects = driver.step(Event::Stop);
     let killed = kills(&effects);
     assert!(
-        killed.contains(&(MAIN_PID + 1)),
-        "the stop closes C's active placement: {killed:?}"
+        !killed.contains(&(MAIN_PID + 1)),
+        "the stop kills no pid of C's active placement; the actor closes it through its backend: {killed:?}"
     );
-    assert!(killed.contains(&MAIN_PID), "and A's engine: {killed:?}");
+    assert!(!killed.contains(&MAIN_PID), "and no pid of A's engine: {killed:?}");
     driver.assert_invariants();
 }
 
@@ -1772,10 +1775,13 @@ fn a_fresh_load_takes_the_placements_cards() {
     driver.assert_invariants();
 }
 
-/// PL1a done-when: `use_placement` then a reload gives the other - the model
-/// the router moved to a placement reloads THERE, on the placement's cards,
-/// and says no placement line again (it stands where the `use` put it, so
-/// `_placement_of` answers `(active, None)` and `place` moves nothing).
+/// PL1a done-when: `use_placement` then a reload re-picks under R1.7 -
+/// the graceful end leaves the model `Cold` and not resident, with no
+/// binding pick, and its first placement is free again, so the next load
+/// picks placement 0 again instead of staying on the placement the
+/// `serve/service.py::Service.use` of the card-choice tree moved it to.
+/// The old expectation, staying on the second placement, only held
+/// because the kill path left a dead engine counted as resident.
 #[test]
 fn use_placement_then_a_reload_starts_on_the_other_placement() {
     let (mut driver, t) = table();
@@ -1819,18 +1825,22 @@ fn use_placement_then_a_reload_starts_on_the_other_placement() {
     let op = *op;
     driver.complete_op(op, Ok(OpResult::Done));
     assert_eq!(driver.core().replicas[&engine(&driver, t.d)].state, ReplicaState::Cold);
-    // the reload: no placement line (D stands where the `use` put it), and the
-    // load starts on the other placement's cards.
+    // the reload: R1.7 re-picks - the model is Cold and not resident, has
+    // no binding pick, and placement 0 is free again, so the load says
+    // the placement line for placement 0 and starts there.
     let effects = driver.step(Event::Load(Load {
         turn: driver.core().next_turn(),
         model: t.d,
     }));
-    assert_eq!(placed_lines_named(&effects, "D"), Vec::<String>::new());
+    assert_eq!(
+        placed_lines_named(&effects, "D"),
+        vec!["[server] D on cards [0] (placement 1 of 2, free)".to_string()]
+    );
     assert_eq!(started_kinds(&effects), vec![OpKind::Load]);
-    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[1]));
+    assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[0]));
     assert_eq!(
         driver.core().replicas[&engine(&driver, t.d)].cards,
-        Some(BTreeSet::from([1]))
+        Some(BTreeSet::from([0]))
     );
     driver.assert_invariants();
 }

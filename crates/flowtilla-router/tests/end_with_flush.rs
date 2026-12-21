@@ -31,7 +31,9 @@ use flowtilla_hw::hardware::Snapshot;
 use flowtilla_router::actor::{Hooks, KillHook, ReplicaBackend, Router};
 use flowtilla_router::api::Setup;
 use flowtilla_router::core::state::{Config, Core, Placement};
-use flowtilla_router::core::types::{Card, Effect, ModelId, OpKind, PlacementId, ReplicaId, ReplicaState, Reply};
+use flowtilla_router::core::types::{
+    Card, Effect, ModelId, OpKind, Outcome, PlacementId, ReplicaId, ReplicaState, Reply, TurnState,
+};
 use flowtilla_router::driver::Driver;
 
 mod common;
@@ -775,6 +777,92 @@ async fn ram_guard_evict_of_a_parked_not_asleep_engine_waits_before_any_kill() {
         "the evicted replica is Cold: {:?}",
         stopped.replicas.get(&replica).map(|entry| &entry.state)
     );
+}
+
+/// A running request on a `Resident` engine, then the router stop: the
+/// actor closes the engine through its backend's `unload` (the `QUIT`
+/// end) and the stop does not kill it, and a request still queued at the
+/// stop is answered with the stopping error. The core does not fail a
+/// running turn itself - it stays `Running` in the stopped core, for the
+/// engine's end to answer it (task 6) - so the running turn is observed
+/// here through the stopped core and the queued turn through its waiter,
+/// as `failed_loads.rs` and `actor_supervision.rs` observe a request's
+/// end.
+#[tokio::test(start_paused = true)]
+async fn stop_unloads_a_resident_and_answers_a_queued_request_with_the_stopping_error() {
+    let seq = Arc::new(Seq::default());
+    let resident_record = Arc::new(EngineRecord::default());
+    let cold_record = Arc::new(EngineRecord::default());
+    let kill = Arc::new(KillRecord::new(Arc::clone(&seq)));
+    let mut core = Core::new(Config::default());
+    let (resident, resident_replica) = resident_model(&mut core, "A", 4242);
+    let (cold, cold_replica) = cold_model(&mut core, "B");
+    let resident_engine: Arc<dyn ReplicaBackend> = Arc::new(
+        SlowEngine::new(4242, Arc::clone(&seq), Arc::clone(&resident_record)).quick_unload(Duration::from_secs(5)),
+    );
+    let cold_engine: Arc<dyn ReplicaBackend> = Arc::new(
+        SlowEngine::new(4343, Arc::clone(&seq), Arc::clone(&cold_record)).quick_unload(Duration::from_secs(5)),
+    );
+    let handle = Router::spawn(
+        core,
+        backends(vec![(resident_replica, resident_engine), (cold_replica, cold_engine)]),
+        None,
+        hooks(&kill),
+    );
+    // The running request: granted at once on the resident engine.
+    let running_turn = handle.ids().next_turn();
+    let reply = settle(
+        handle
+            .join(running_turn, resident, true, false, None, String::new())
+            .expect("room on the bounded channel"),
+    )
+    .await
+    .expect("the request is granted");
+    assert!(
+        matches!(reply, Reply::Granted { turn, replica } if turn == running_turn && replica == resident_replica),
+        "the request runs on the resident engine: {reply:?}"
+    );
+    // A second request, for a cold model, queues behind the running
+    // turn: the resident cannot be swapped out under a running turn, so
+    // no `unload` has been opened for it before the stop.
+    let queued_turn = handle.ids().next_turn();
+    let queued_waiter = handle
+        .join(queued_turn, cold, true, false, None, String::new())
+        .expect("room on the bounded channel");
+    drive().await;
+    assert_eq!(resident_record.unload(), 0, "no unload was opened before the stop");
+    let stopped = handle.stop().await.expect("the actor stops");
+    let queued = settle(queued_waiter).await.expect("the queued request is answered");
+    assert!(
+        matches!(
+            queued,
+            Reply::Failed {
+                turn,
+                error: Outcome::EngineDied { ref message },
+            } if turn == queued_turn && message == "the server is stopping"
+        ),
+        "the queued request is answered with the stopping error: {queued:?}"
+    );
+    assert_ne!(
+        resident_record.unload_done(),
+        0,
+        "the stop unloaded the resident through its backend"
+    );
+    assert_eq!(
+        cold_record.unload(),
+        0,
+        "the cold model never loaded, so its backend was never unloaded"
+    );
+    kill.assert_none();
+    assert!(
+        matches!(
+            stopped.turns.get(&running_turn).map(|turn| &turn.state),
+            Some(TurnState::Running { replica, .. }) if *replica == resident_replica
+        ),
+        "the running turn is left Running for the engine's end: {:?}",
+        stopped.turns.get(&running_turn).map(|turn| &turn.state)
+    );
+    assert!(stopped.stopping, "the stopped core is stopping");
 }
 
 // ------------------------------------------------------------ use_placement
