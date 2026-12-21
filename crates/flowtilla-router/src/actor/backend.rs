@@ -123,11 +123,9 @@ pub trait ReplicaBackend: Send + Sync + 'static {
         None
     }
 
-    /// The replica's engine log's path, for the death lines that name it.
-    /// The `Backend` trait carries no log path (the Basalt and generic
-    /// backends keep one as an inherent method), so the seam answers `None`
-    /// until a backend can supply it, and the death lines omit `, log
-    /// {path}` while it is unknown.
+    /// [`Backend::log_path`]: the replica's engine log's path, for the
+    /// death lines that name it. Synchronous, like the trait's own: no op,
+    /// no deadline. The death lines omit `, log {path}` while it is unknown.
     fn log_path(&self) -> Option<std::path::PathBuf> {
         None
     }
@@ -217,6 +215,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn backend_death_note(&self) -> Option<String> {
         Backend::death_note(self)
+    }
+
+    fn log_path(&self) -> Option<std::path::PathBuf> {
+        Backend::log_path(self)
     }
 }
 

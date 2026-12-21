@@ -13,6 +13,7 @@
 )]
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::to_bytes;
@@ -23,7 +24,7 @@ use flowtilla_engine::backend::{
 use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::generate::{channel, Delta, GenRequest, GenStream, Lease as EngineLease};
-use flowtilla_engine::outcome::EngineResult;
+use flowtilla_engine::outcome::{EngineError, EngineResult};
 use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::testing::TestServer;
 use serde_json::{json, Value};
@@ -90,9 +91,14 @@ fn captured_messages(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<String> {
 }
 
 /// The engine of the case: the lifecycle rides the fake behind it, and
-/// `generate` writes one token and then goes away with no `Done`.
+/// `generate` writes one token and then goes away with no `Done`. With
+/// `error_with_note`, `generate` instead errors with a death whose note
+/// the backend's `death_note` also answers, so the client error already
+/// contains the note.
 struct Gone {
     inner: Arc<FakeBackend>,
+    log_path: Option<PathBuf>,
+    error_with_note: bool,
 }
 
 impl Backend for Gone {
@@ -142,14 +148,19 @@ impl Backend for Gone {
         _lease: EngineLease,
         _request: GenRequest,
     ) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        let error_with_note = self.error_with_note;
         std::future::ready({
             let (stream, producer) = channel();
             tokio::spawn(async move {
-                let _ = producer.delta(&Delta {
-                    content: "o".to_string(),
-                    ..Delta::default()
-                });
-                producer.end();
+                if error_with_note {
+                    producer.error(EngineError::Died { note: NOTE.to_string() });
+                } else {
+                    let _ = producer.delta(&Delta {
+                        content: "o".to_string(),
+                        ..Delta::default()
+                    });
+                    producer.end();
+                }
             });
             Ok(stream)
         })
@@ -170,6 +181,51 @@ impl Backend for Gone {
     fn launch_fingerprint(&self) -> String {
         self.inner.launch_fingerprint()
     }
+
+    fn log_path(&self) -> Option<PathBuf> {
+        self.log_path.clone()
+    }
+}
+
+/// An error that already contains the note still gets the restart
+/// suffix: only the `: {note}` part is dropped.
+#[tokio::test]
+async fn a_mid_request_death_with_the_note_in_the_error_still_logs_the_suffix() {
+    let (_guard, buffer) = capture();
+    let engine = Arc::new(Gone {
+        inner: Arc::new(FakeBackend::builder(MODEL).death_note(NOTE).build()),
+        log_path: None,
+        error_with_note: true,
+    });
+    let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
+        .await
+        .expect("the server starts");
+    server.raise().await.expect("the engines start");
+
+    let request = server.build_post(
+        "/v1/chat/completions",
+        json!({"model": MODEL, "messages": [{"role": "user", "content": "Hi"}]})
+            .to_string()
+            .into_bytes(),
+        &[],
+    );
+    let answer: Response = server.response(request).await;
+    assert_eq!(answer.status().as_u16(), 503, "a died error is not a 200");
+
+    let death_lines: Vec<String> = captured_messages(&buffer)
+        .into_iter()
+        .filter(|line| line.contains(NOTE))
+        .collect();
+    assert_eq!(
+        death_lines.len(),
+        1,
+        "one death line for the one death: {death_lines:?}"
+    );
+    assert_eq!(
+        death_lines[0],
+        format!("[server] warning: {NOTE}; the next request restarts it (the next request restarts it)"),
+        "the suffix is printed even though the error already carries the note"
+    );
 }
 
 /// A collected request whose engine dies mid-request logs the death
@@ -178,8 +234,11 @@ impl Backend for Gone {
 #[tokio::test]
 async fn a_mid_request_death_logs_the_error_and_the_note() {
     let (_guard, buffer) = capture();
+    let log_path = PathBuf::from("/logs/basalt.log");
     let engine = Arc::new(Gone {
         inner: Arc::new(FakeBackend::builder(MODEL).death_note(NOTE).build()),
+        log_path: Some(log_path.clone()),
+        error_with_note: false,
     });
     let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
         .await
@@ -211,14 +270,90 @@ async fn a_mid_request_death_logs_the_error_and_the_note() {
         1,
         "one death line for the one death: {death_lines:?}"
     );
-    assert!(
-        death_lines[0].contains(LOST),
-        "the line carries the client error: {}",
-        death_lines[0]
+    assert_eq!(
+        death_lines[0],
+        format!(
+            "[server] warning: {LOST}; the next request restarts it: {NOTE} (the next request restarts it, log {})",
+            log_path.display()
+        ),
+        "the mid-request line is exact: prefix, error, note and log path"
     );
-    assert!(
-        death_lines[0].contains("(the next request restarts it)"),
-        "the line carries the restart hint: {}",
-        death_lines[0]
+}
+
+/// The contains-note case with a known log path: the suffix still
+/// carries `, log {path}` inside the parentheses.
+#[tokio::test]
+async fn a_mid_request_death_with_the_note_in_the_error_and_a_log_path() {
+    let (_guard, buffer) = capture();
+    let log_path = PathBuf::from("/logs/basalt.log");
+    let engine = Arc::new(Gone {
+        inner: Arc::new(FakeBackend::builder(MODEL).death_note(NOTE).build()),
+        log_path: Some(log_path.clone()),
+        error_with_note: true,
+    });
+    let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
+        .await
+        .expect("the server starts");
+    server.raise().await.expect("the engines start");
+
+    let request = server.build_post(
+        "/v1/chat/completions",
+        json!({"model": MODEL, "messages": [{"role": "user", "content": "Hi"}]})
+            .to_string()
+            .into_bytes(),
+        &[],
+    );
+    let answer: Response = server.response(request).await;
+    assert_eq!(answer.status().as_u16(), 503, "a died error is not a 200");
+
+    let death_lines: Vec<String> = captured_messages(&buffer)
+        .into_iter()
+        .filter(|line| line.contains(NOTE))
+        .collect();
+    assert_eq!(death_lines.len(), 1, "one death line: {death_lines:?}");
+    assert_eq!(
+        death_lines[0],
+        format!(
+            "[server] warning: {NOTE}; the next request restarts it (the next request restarts it, log {})",
+            log_path.display()
+        ),
+        "the suffix and the log path are printed inside the parentheses"
+    );
+}
+
+/// The non-contains case with no known log path: the line omits
+/// `, log {path}` entirely.
+#[tokio::test]
+async fn a_mid_request_death_without_a_log_path_omits_it() {
+    let (_guard, buffer) = capture();
+    let engine = Arc::new(Gone {
+        inner: Arc::new(FakeBackend::builder(MODEL).death_note(NOTE).build()),
+        log_path: None,
+        error_with_note: false,
+    });
+    let server = TestServer::start(&[MODEL], vec![engine as Arc<dyn ReplicaBackend>])
+        .await
+        .expect("the server starts");
+    server.raise().await.expect("the engines start");
+
+    let request = server.build_post(
+        "/v1/chat/completions",
+        json!({"model": MODEL, "messages": [{"role": "user", "content": "Hi"}]})
+            .to_string()
+            .into_bytes(),
+        &[],
+    );
+    let answer: Response = server.response(request).await;
+    assert_eq!(answer.status().as_u16(), 503, "a cut reply is not a 200");
+
+    let death_lines: Vec<String> = captured_messages(&buffer)
+        .into_iter()
+        .filter(|line| line.contains(NOTE))
+        .collect();
+    assert_eq!(death_lines.len(), 1, "one death line: {death_lines:?}");
+    assert_eq!(
+        death_lines[0],
+        format!("[server] warning: {LOST}; the next request restarts it: {NOTE} (the next request restarts it)"),
+        "no log path is named when none is known"
     );
 }

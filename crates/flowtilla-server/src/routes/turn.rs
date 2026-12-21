@@ -2315,13 +2315,24 @@ fn log_engine_death(guard: &TurnGuard, error: &str) {
         return;
     };
     if error.contains(&note) {
-        tracing::warn!("{error}");
+        // The suffix is always printed; only the `: {note}` part is dropped.
+        if let Some(path) = backend.log_path() {
+            tracing::warn!(
+                "[server] warning: {error} (the next request restarts it, log {})",
+                path.display()
+            );
+        } else {
+            tracing::warn!("[server] warning: {error} (the next request restarts it)");
+        }
         return;
     }
     if let Some(path) = backend.log_path() {
-        tracing::warn!("{error}: {note} (the next request restarts it, log {})", path.display());
+        tracing::warn!(
+            "[server] warning: {error}: {note} (the next request restarts it, log {})",
+            path.display()
+        );
     } else {
-        tracing::warn!("{error}: {note} (the next request restarts it)");
+        tracing::warn!("[server] warning: {error}: {note} (the next request restarts it)");
     }
 }
 

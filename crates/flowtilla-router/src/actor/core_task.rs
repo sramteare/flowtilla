@@ -109,6 +109,9 @@ pub(crate) struct SwapLogEntry {
     model: String,
     /// The replica the op runs on.
     replica: ReplicaId,
+    /// The replica's generation at the op's start, as booked in `asked_end`
+    /// for an `Unload`/`Evict` (see [`Actor::end_reported_op`]).
+    generation: Generation,
     /// The cards both lines list, `[0, 1]` style, `[]` where unknown.
     cards: String,
     /// The swap target both lines say, `-` where no swap under way names
@@ -324,7 +327,9 @@ pub(crate) struct Actor {
     /// or `Evict` op: the process's `Event::ProcessExited` may land after
     /// the op's `OpDone` moved the replica to `Cold`, past the state check
     /// that suppresses it while the op runs, so the pair suppresses it
-    /// whenever it arrives and leaves with it. Actor-local like `died`.
+    /// whenever it arrives and leaves with it. A failed op drops its pair
+    /// instead: the engine kept running, so a later exit is unasked.
+    /// Actor-local like `died`.
     pub asked_end: std::collections::BTreeSet<(ReplicaId, Generation)>,
 }
 
@@ -571,11 +576,11 @@ impl Actor {
         let note = death_note_text(note);
         if let Some(path) = path {
             tracing::warn!(
-                "{model}: its engine ended: {note} (the next request restarts it, log {})",
+                "[server] warning: {model}: its engine ended: {note} (the next request restarts it, log {})",
                 path.display()
             );
         } else {
-            tracing::warn!("{model}: its engine ended: {note} (the next request restarts it)");
+            tracing::warn!("[server] warning: {model}: its engine ended: {note} (the next request restarts it)");
         }
     }
 
@@ -592,9 +597,9 @@ impl Actor {
         let path = backend.and_then(|backend| backend.log_path());
         let note = death_note_text(note);
         if let Some(path) = path {
-            tracing::warn!("{note}, restarting it, log {}", path.display());
+            tracing::warn!("[server] warning: {note}, restarting it, log {}", path.display());
         } else {
-            tracing::warn!("{note}, restarting it");
+            tracing::warn!("[server] warning: {note}, restarting it");
         }
     }
 
@@ -708,6 +713,14 @@ impl Actor {
     /// mapping, which is a no-op: the map went with the record.
     fn end_reported_op(&mut self, op: OpId, result: &Result<OpResult, Outcome>, now: Instant) {
         if let Some(entry) = self.swap_log.remove(&op) {
+            if matches!(entry.kind, OpKind::Unload | OpKind::Evict)
+                && !matches!(result, Ok(OpResult::Done | OpResult::NotLoaded | OpResult::Already))
+            {
+                // A failed end left the engine running, so its later exit is
+                // unasked: drop the `asked_end` booking, or that exit would
+                // be silenced as planned forever.
+                self.asked_end.remove(&(entry.replica, entry.generation));
+            }
             let after = now.saturating_duration_since(entry.started).as_secs_f64();
             match result {
                 Ok(_) => tracing::info!(
@@ -1292,12 +1305,19 @@ impl Actor {
             swap_kind_word(kind),
             replica.0,
         );
+        let generation = self
+            .core
+            .replicas
+            .get(&replica)
+            .and_then(|entry| replica_generation(&entry.state))
+            .unwrap_or_default();
         self.swap_log.insert(
             op,
             SwapLogEntry {
                 kind,
                 model: name,
                 replica,
+                generation,
                 cards,
                 target,
                 started: now,
@@ -1321,12 +1341,6 @@ impl Actor {
             .ops
             .get(&op)
             .map_or(now + OP_DEADLINE, |record| record.deadline);
-        let generation = self
-            .core
-            .replicas
-            .get(&replica)
-            .and_then(|entry| replica_generation(&entry.state))
-            .unwrap_or_default();
         if matches!(kind, OpKind::Unload | OpKind::Evict) {
             self.asked_end.insert((replica, generation));
         }

@@ -16,10 +16,17 @@
 )]
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flowtilla_engine::backend::{
+    Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport,
+};
+use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
+use flowtilla_engine::outcome::EngineResult;
 
 use flowtilla_router::actor::{Hooks, ReplicaBackend, Router};
 use flowtilla_router::core::state::{Config, Core};
@@ -168,7 +175,9 @@ async fn an_unexpected_exit_logs_the_immediate_line_once() {
         .collect();
     assert_eq!(
         lines,
-        vec![format!("A: its engine ended: {NOTE} (the next request restarts it)")],
+        vec![format!(
+            "[server] warning: A: its engine ended: {NOTE} (the next request restarts it)"
+        )],
         "one immediate line, with the model name and the note"
     );
     handle.stop().await.expect("the actor stops");
@@ -221,10 +230,10 @@ async fn the_next_load_logs_the_restart_line_before_starting() {
         restarts[0] < starts[1],
         "the restart line precedes the reload's start: {all:?}"
     );
-    assert!(
-        all[restarts[0]].contains(NOTE),
-        "the restart line carries the note: {}",
-        all[restarts[0]]
+    assert_eq!(
+        all[restarts[0]],
+        format!("[server] warning: {NOTE}, restarting it"),
+        "the restart line is exact, with the note and no log path"
     );
     handle.stop().await.expect("the actor stops");
 }
@@ -375,6 +384,172 @@ async fn a_replace_grow_logs_no_death_line() {
         Some(m_placements[0]),
         "the grow landed M on its preferred placement"
     );
+}
+
+/// A `FakeBackend` whose log path is known: the lifecycle rides the fake,
+/// `log_path` answers the path.
+struct LoggedEngine {
+    inner: Arc<FakeBackend>,
+    log_path: PathBuf,
+}
+
+impl Backend for LoggedEngine {
+    fn start(
+        &self,
+        spec: &LaunchSpec,
+        generation: EngineGeneration,
+        on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        self.inner.start(spec, generation, on_spawn)
+    }
+
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.unload()
+    }
+
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.park(fits)
+    }
+
+    fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake(free_mib)
+    }
+
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.evict()
+    }
+
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.sleep(fits)
+    }
+
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake_from_sleep()
+    }
+
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        self.inner.exited()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn death_note(&self) -> Option<String> {
+        self.inner.death_note()
+    }
+
+    fn weights_bytes(&self) -> Option<u64> {
+        self.inner.weights_bytes()
+    }
+
+    fn launch_fingerprint(&self) -> String {
+        self.inner.launch_fingerprint()
+    }
+
+    fn log_path(&self) -> Option<PathBuf> {
+        Some(self.log_path.clone())
+    }
+}
+
+/// (e) A backend that reports a log path: the immediate line ends with
+/// `, log {path})` inside the parentheses, and the restart line names the
+/// path after a comma.
+#[tokio::test(start_paused = true)]
+async fn a_known_log_path_names_it_in_the_death_lines() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let inner = dying_engine();
+    let path = PathBuf::from("/logs/A.log");
+    let engine = Arc::new(LoggedEngine {
+        inner: Arc::clone(&inner),
+        log_path: path.clone(),
+    });
+    let handle = Router::spawn(
+        core,
+        BTreeMap::from([(replica, engine as Arc<dyn ReplicaBackend>)]),
+        None,
+        Hooks::logging(),
+    );
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+    settle(waiter).await.expect("the load is answered");
+
+    inner.kill_now();
+    wait_for(&mut rx, "its engine ended").await;
+
+    let lines: Vec<String> = messages(&rx.text())
+        .into_iter()
+        .filter(|line| line.contains("its engine ended"))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![format!(
+            "[server] warning: A: its engine ended: {NOTE} (the next request restarts it, log {})",
+            path.display()
+        )],
+        "the immediate line names the log path"
+    );
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the reload is accepted");
+    drive().await;
+    settle(waiter).await.expect("the reload is answered");
+
+    let restarts: Vec<String> = messages(&rx.text())
+        .into_iter()
+        .filter(|line| line.contains("restarting it"))
+        .collect();
+    assert_eq!(
+        restarts,
+        vec![format!(
+            "[server] warning: {NOTE}, restarting it, log {}",
+            path.display()
+        )],
+        "the restart line names the log path"
+    );
+    handle.stop().await.expect("the actor stops");
+}
+
+/// (f) An unload that fails leaves the engine running, so its later death
+/// by itself is unasked: the immediate line IS logged.
+#[tokio::test(start_paused = true)]
+async fn a_failed_unload_then_a_death_still_logs_the_immediate_line() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = Arc::new(FakeBackend::builder("A").death_note(NOTE).unload_stuck().build());
+    let handle = Router::spawn(core, one_backend(replica, Arc::clone(&engine)), None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+    settle(waiter).await.expect("the load is answered");
+
+    let waiter = handle.unload(model, None, None, None).expect("the unload is accepted");
+    drive().await;
+    // A failed ending is not answered with `Unloaded`: the waiter closes.
+    let _ = settle(waiter).await;
+    drive().await;
+
+    engine.kill_now();
+    wait_for(&mut rx, "its engine ended").await;
+
+    let lines: Vec<String> = messages(&rx.text())
+        .into_iter()
+        .filter(|line| line.contains("its engine ended"))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![format!(
+            "[server] warning: A: its engine ended: {NOTE} (the next request restarts it)"
+        )],
+        "the death after a failed unload is logged, not silenced"
+    );
+    handle.stop().await.expect("the actor stops");
 }
 
 /// (d) A first load, which never ran, logs no restart line.

@@ -340,6 +340,11 @@ impl Backend for ServedBasalt {
     fn launch_fingerprint(&self) -> String {
         self.backend.launch_fingerprint()
     }
+
+    /// Delegates to [`BasaltBackend`]'s inherent `log_path`: the child's log file.
+    fn log_path(&self) -> Option<std::path::PathBuf> {
+        Some(self.backend.log_path())
+    }
 }
 
 /// The bound of [`InboxKeeper::take`]'s wait - the bound of the keeper round trip (LE2 r3 finding
