@@ -213,6 +213,16 @@ enum Sub {
     Invoke,
     /// `"value"`: inside a parameter value.
     Value,
+    /// `"orphan"`: a DSML parameter with no enclosing invoke, discarded up to
+    /// the call block's close (v0.10.0,
+    /// `serve/models/deepseek41.py::DeepseekParser._call`).
+    Orphan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamTools {
+    Enabled,
+    Disabled,
 }
 
 /// The parameter value as Python's `_value` reads it (basalt @ 0db0a4faa
@@ -268,14 +278,16 @@ fn scan_param_head(s: &str) -> Option<(String, bool, usize)> {
     Some((rest[..quote].to_string(), is_string, end))
 }
 
-/// Incremental parser of the model's text (basalt @ 0db0a4faa
-/// serve/models/deepseek41.py 71-233): `state` is reasoning, content or call;
-/// text is held back while it may still be the start of a marker.
+/// Incremental parser of the model's text
+/// (`serve/models/deepseek41.py::DeepseekParser`, v0.10.0): `state` is
+/// reasoning, content or call; text is held back while it may still be the
+/// start of a marker.
 #[derive(Debug, Clone)]
 pub struct DeepseekParser {
     state: ParserState,
     buf: String,
-    stream_tools: bool,
+    stream_tools: StreamTools,
+    tools_offered: bool,
     sub: Sub,
     call: Option<ToolCall>,
     args: Map<String, Value>,
@@ -290,12 +302,19 @@ pub struct DeepseekParser {
 }
 
 impl DeepseekParser {
-    /// `DeepseekParser(thinking=..., tools=..., stream_tools=...)` (basalt @
-    /// 0db0a4faa serve/models/deepseek41.py 75-84); the Python class never
-    /// reads `tools`, so the argument only keeps the surface.
+    /// `DeepseekParser(thinking=..., tools=..., stream_tools=...)`
+    /// (`serve/models/deepseek41.py::DeepseekParser`, v0.10.0); the class now
+    /// reads `tools` as `tools_offered = bool(tools)`.
     #[must_use]
     pub fn new(thinking: bool, tools: Option<&Value>, stream_tools: bool) -> Self {
-        let _ = tools;
+        let tools_offered = match tools {
+            None | Some(Value::Null) => false,
+            Some(Value::Array(a)) => !a.is_empty(),
+            Some(Value::Bool(b)) => *b,
+            Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+            Some(Value::String(s)) => !s.is_empty(),
+            Some(Value::Object(o)) => !o.is_empty(),
+        };
         Self {
             state: if thinking {
                 ParserState::Reasoning
@@ -303,7 +322,12 @@ impl DeepseekParser {
                 ParserState::Content
             },
             buf: String::new(),
-            stream_tools,
+            stream_tools: if stream_tools {
+                StreamTools::Enabled
+            } else {
+                StreamTools::Disabled
+            },
+            tools_offered,
             sub: Sub::Between,
             call: None,
             args: Map::new(),
@@ -328,9 +352,10 @@ impl DeepseekParser {
         })
     }
 
-    /// Python `finish` (basalt @ 0db0a4faa serve/models/deepseek41.py 215-233):
-    /// the events of the end of generation. A call cut off mid-way is closed
-    /// without a `tool_call`; text that was only the start of a marker is text.
+    /// Python `finish` (`serve/models/deepseek41.py::DeepseekParser.finish`,
+    /// v0.10.0): the events of the end of generation. A call cut off mid-way is
+    /// closed without a `tool_call`; text that was only the start of a marker
+    /// is text.
     pub fn finish(&mut self) -> Vec<Event> {
         let mut out: Vec<Event> = Vec::new();
         match self.state {
@@ -346,7 +371,7 @@ impl DeepseekParser {
                     }
                     self.emit_args(&mut out, "}");
                     self.call = None;
-                } else if !self.block_called {
+                } else if !self.block_called && self.sub != Sub::Orphan {
                     out.push(flowtilla_models::dialect_shared::opener_text_event(
                         CALLS_START,
                         &self.buf,
@@ -380,7 +405,7 @@ impl DeepseekParser {
     /// one streamed piece of the current call's JSON, when there is a piece
     /// and the call streams.
     fn emit_args(&self, out: &mut Vec<Event>, piece: &str) {
-        if !piece.is_empty() && self.stream_tools {
+        if !piece.is_empty() && self.stream_tools == StreamTools::Enabled {
             let call = self.call.clone();
             out.push(Event {
                 kind: EventKind::ToolArgs,
@@ -481,26 +506,36 @@ impl DeepseekParser {
         false
     }
 
-    /// Python `_call` (basalt @ 0db0a4faa serve/models/deepseek41.py 132-199):
-    /// advance inside the call block; `true` when more may follow in the
-    /// buffer.
+    /// Python `_call` (`serve/models/deepseek41.py::DeepseekParser._call`,
+    /// v0.10.0): advance inside the call block; `true` when more may follow in
+    /// the buffer.
     fn call_block(&mut self, out: &mut Vec<Event>) -> bool {
         match self.sub {
             Sub::Between => self.between(out),
             Sub::Invoke => self.invoke(out),
             Sub::Value => self.value(out),
+            Sub::Orphan => self.orphan(out),
         }
     }
 
-    /// The `"between"` sub-state (basalt @ 0db0a4faa
-    /// serve/models/deepseek41.py 133-157): the call block's close, the next
-    /// invoke head, or text that is not a call block at all.
+    /// The `"between"` sub-state (`serve/models/deepseek41.py::DeepseekParser._call`,
+    /// v0.10.0): the call block's close, the next invoke head, or text that is
+    /// not a call block at all.
     fn between(&mut self, out: &mut Vec<Event>) -> bool {
         let s = py_lstrip(&self.buf).to_string();
         if let Some(rest) = s.strip_prefix(CALLS_END) {
             self.buf = rest.to_string();
             self.state = ParserState::Content;
             return true;
+        }
+        if self.tools_offered && !s.is_empty() {
+            if s.starts_with(PARAM_PREFIX) {
+                self.sub = Sub::Orphan;
+                return true;
+            }
+            if PARAM_PREFIX.starts_with(s.as_str()) {
+                return false;
+            }
         }
         if let Some((name, end)) = scan_invoke_head(&s) {
             self.call = Some(ToolCall {
@@ -513,7 +548,7 @@ impl DeepseekParser {
             self.sub = Sub::Invoke;
             self.block_called = true;
             self.buf = s[end..].to_string();
-            if self.stream_tools {
+            if self.stream_tools == StreamTools::Enabled {
                 let call = self.call.clone();
                 out.push(Event {
                     kind: EventKind::ToolStart,
@@ -543,6 +578,21 @@ impl DeepseekParser {
             self.sub = Sub::Between;
             return true;
         }
+        false
+    }
+
+    /// Python's `"orphan"` branch
+    /// (`serve/models/deepseek41.py::DeepseekParser._call`, v0.10.0): discard
+    /// a parameter outside an invoke through the call block's close.
+    fn orphan(&mut self, _out: &mut Vec<Event>) -> bool {
+        if let Some(end) = self.buf.find(CALLS_END) {
+            self.buf = self.buf[end + CALLS_END.len()..].to_string();
+            self.state = ParserState::Content;
+            return true;
+        }
+        let keep = hold_back(&self.buf, &[CALLS_END]);
+        let cut = self.buf.len() - keep;
+        self.buf = self.buf[cut..].to_string();
         false
     }
 
