@@ -1,0 +1,398 @@
+//! Engine-death lines: an engine that ends on its own is said so at once
+//! (beyond Python, which notices only at the next request or load), the
+//! next load says why it restarts, and a planned end says nothing.
+//!
+//! The engine is `flowtilla_engine`'s `FakeBackend` with a death note: a
+//! `kill_now` ends its process unasked, so the actor's `exited()` watcher
+//! reports `Event::ProcessExited` the way a SIGKILLed engine would, and
+//! the note the actor reads is the one the builder was given.
+
+#![allow(
+    clippy::doc_markdown,
+    clippy::expect_used,
+    clippy::manual_async_fn,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use flowtilla_engine::fake::FakeBackend;
+
+use flowtilla_router::actor::{Hooks, ReplicaBackend, Router};
+use flowtilla_router::core::state::{Config, Core};
+use flowtilla_router::core::types::{ModelId, ReplicaId, Reply};
+
+mod common;
+
+use common::{cold_replica, drive, registered_model, settle};
+
+/// The note every death in this file reads: an OOM kill, as the live
+/// DeepSeek engine's was.
+const NOTE: &str = "the engine was killed by SIGKILL, last log line: basalt: out of memory";
+
+/// A `tracing_subscriber::fmt` writer that forwards every slice over a sync
+/// channel, so a test reads the actor's lines back (the `swap_log.rs`
+/// pattern).
+#[derive(Clone)]
+struct Capture(std::sync::mpsc::SyncSender<Vec<u8>>);
+
+impl std::io::Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .try_send(buf.to_vec())
+            .map_err(|_| std::io::Error::other("the capture channel is full or closed"))?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Capture {
+    type Writer = Capture;
+
+    fn make_writer(&self) -> Capture {
+        self.clone()
+    }
+}
+
+/// The capture subscriber installed as this thread's default, and the
+/// accumulating reader that reads the lines back. The guard must outlive
+/// the test.
+fn capture() -> (tracing::subscriber::DefaultGuard, Captured) {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4096);
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_ansi(false)
+        .with_writer(Capture(tx))
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    (
+        guard,
+        Captured {
+            rx,
+            text: String::new(),
+        },
+    )
+}
+
+/// The lines captured so far, accumulated: each read drains the channel
+/// into the held text, so a wait that polls never loses a line.
+struct Captured {
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    text: String,
+}
+
+impl Captured {
+    /// Everything captured so far, as text.
+    fn text(&mut self) -> String {
+        while let Ok(buf) = self.rx.try_recv() {
+            self.text.push_str(&String::from_utf8_lossy(&buf));
+        }
+        self.text.clone()
+    }
+}
+
+/// Wait, on the paused clock, until `needle` appears in the captured
+/// lines: the `exited()` watcher polls on a 10 ms timeout, so the actor
+/// needs a few virtual passes, never a real wait.
+async fn wait_for(captured: &mut Captured, needle: &str) {
+    for _ in 0..200 {
+        if captured.text().contains(needle) {
+            return;
+        }
+        tokio::time::advance(Duration::from_millis(20)).await;
+        drive().await;
+    }
+    panic!("the captured lines never carried {needle:?}: {}", captured.text());
+}
+
+/// The captured messages, in order, each as its JSON `fields.message`.
+fn messages(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|event| event["fields"]["message"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// A core with one cold model named `A`.
+fn cold_model(core: &mut Core) -> (ModelId, ReplicaId) {
+    let model = core.next_model();
+    let replica = cold_replica(core, model, None);
+    registered_model(core, "A", model, vec![replica], Vec::new());
+    (model, replica)
+}
+
+/// One backend map, over the one engine.
+fn one_backend(replica: ReplicaId, engine: Arc<FakeBackend>) -> BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> {
+    BTreeMap::from([(replica, engine as Arc<dyn ReplicaBackend>)])
+}
+
+/// An engine with the death note, ready to be killed unasked.
+fn dying_engine() -> Arc<FakeBackend> {
+    Arc::new(FakeBackend::builder("A").death_note(NOTE).build())
+}
+
+/// (a) An unexpected exit of a resident engine logs the immediate line
+/// once, with the model name and the note.
+#[tokio::test(start_paused = true)]
+async fn an_unexpected_exit_logs_the_immediate_line_once() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = dying_engine();
+    let handle = Router::spawn(core, one_backend(replica, Arc::clone(&engine)), None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+    let reply = settle(waiter).await.expect("the load is answered");
+    assert!(
+        matches!(reply, Reply::Turn { .. }),
+        "the load answered with a turn: {reply:?}"
+    );
+
+    engine.kill_now();
+    wait_for(&mut rx, "its engine ended").await;
+    drive().await;
+    tokio::time::advance(Duration::from_millis(50)).await;
+    drive().await;
+
+    let lines: Vec<String> = messages(&rx.text())
+        .into_iter()
+        .filter(|line| line.contains("its engine ended"))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![format!("A: its engine ended: {NOTE} (the next request restarts it)")],
+        "one immediate line, with the model name and the note"
+    );
+    handle.stop().await.expect("the actor stops");
+}
+
+/// (b) The next load after a death logs the restart line with the note
+/// before the load's start, and the reload follows at once.
+#[tokio::test(start_paused = true)]
+async fn the_next_load_logs_the_restart_line_before_starting() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = dying_engine();
+    let handle = Router::spawn(core, one_backend(replica, Arc::clone(&engine)), None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+    settle(waiter).await.expect("the first load is answered");
+
+    engine.kill_now();
+    wait_for(&mut rx, "its engine ended").await;
+
+    // No extra wait: the load is asked for and answered on the next pass.
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the reload is accepted");
+    drive().await;
+    let reply = settle(waiter).await.expect("the reload is answered");
+    assert!(
+        matches!(reply, Reply::Turn { .. }),
+        "the reload answered with a turn: {reply:?}"
+    );
+
+    let all = messages(&rx.text());
+    let starts: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("swap start: load"))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(starts.len(), 2, "two loads, two starts: {all:?}");
+    let restarts: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains("restarting it"))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(restarts.len(), 1, "one restart line: {all:?}");
+    assert!(
+        restarts[0] < starts[1],
+        "the restart line precedes the reload's start: {all:?}"
+    );
+    assert!(
+        all[restarts[0]].contains(NOTE),
+        "the restart line carries the note: {}",
+        all[restarts[0]]
+    );
+    handle.stop().await.expect("the actor stops");
+}
+
+/// (c) A planned unload logs no death line, and neither does the load
+/// after it - even though the fake's death note would answer.
+#[tokio::test(start_paused = true)]
+async fn a_planned_unload_logs_no_death_line() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = dying_engine();
+    let handle = Router::spawn(core, one_backend(replica, Arc::clone(&engine)), None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+    settle(waiter).await.expect("the load is answered");
+
+    let waiter = handle.unload(model, None, None, None).expect("the unload is accepted");
+    drive().await;
+    let reply = settle(waiter).await.expect("the unload is answered");
+    assert!(
+        matches!(reply, Reply::Unloaded { .. }),
+        "the unload answered: {reply:?}"
+    );
+    // Let the exit report land wherever it lands: the unload asked for it.
+    tokio::time::advance(Duration::from_millis(50)).await;
+    drive().await;
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the reload is accepted");
+    drive().await;
+    settle(waiter).await.expect("the reload is answered");
+
+    let text = rx.text();
+    assert!(!text.contains("its engine ended"), "no immediate line: {text}");
+    assert!(!text.contains("restarting it"), "no restart line: {text}");
+    handle.stop().await.expect("the actor stops");
+}
+
+/// (c) A router stop ends the engine on the shutdown's word and logs no
+/// death line.
+#[tokio::test(start_paused = true)]
+async fn a_router_stop_logs_no_death_line() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = dying_engine();
+    let handle = Router::spawn(core, one_backend(replica, Arc::clone(&engine)), None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+    settle(waiter).await.expect("the load is answered");
+
+    handle.stop().await.expect("the actor stops");
+    let text = rx.text();
+    assert!(!text.contains("its engine ended"), "no immediate line: {text}");
+    assert!(!text.contains("restarting it"), "no restart line: {text}");
+}
+
+/// (c) A re-place grow ends the engine on the router's word: no death
+/// line for the planned unload, and no restart line for the reload.
+/// X stands on card 0, M on the fallback `[1]` because `[0, 1]` clashes
+/// with X; once X unloads, M moves to its preferred `[0, 1]` after the
+/// grace, ending and reloading its engine.
+#[tokio::test(start_paused = true)]
+async fn a_replace_grow_logs_no_death_line() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config {
+        co_resident: true,
+        replace_grace: Some(Duration::from_secs(60)),
+        ..Config::default()
+    });
+    // X on card 0 alone; M split over `[0, 1]` (group 0) and `[1]` (group 1).
+    let x_model = core.next_model();
+    let x_replica = cold_replica(&mut core, x_model, Some(std::collections::BTreeSet::from([0_u32])));
+    registered_model(&mut core, "X", x_model, vec![x_replica], Vec::new());
+    let m_model = core.next_model();
+    let m_replica = cold_replica(&mut core, m_model, None);
+    let mut m_placements = Vec::new();
+    for set in [&[0_u32, 1][..], &[1_u32][..]] {
+        let placement = core.next_placement();
+        core.placements.insert(
+            placement,
+            flowtilla_router::core::state::Placement {
+                group: m_placements.len(),
+                cards: Some(set.iter().copied().collect()),
+                gpu_mode: None,
+            },
+        );
+        m_placements.push(placement);
+    }
+    registered_model(&mut core, "M", m_model, vec![m_replica], m_placements.clone());
+    // One shared log: the pids come from one counter, so the two engines
+    // never claim the same pid.
+    let shared_log = flowtilla_engine::fake_api::FakeLog::new();
+    let mut backends = BTreeMap::new();
+    backends.insert(
+        x_replica,
+        Arc::new(
+            FakeBackend::builder("X")
+                .death_note(NOTE)
+                .log(Arc::clone(&shared_log))
+                .build(),
+        ) as Arc<dyn ReplicaBackend>,
+    );
+    backends.insert(
+        m_replica,
+        Arc::new(FakeBackend::builder("M").death_note(NOTE).log(shared_log).build()) as Arc<dyn ReplicaBackend>,
+    );
+    let handle = Router::spawn(core, backends, None, Hooks::logging());
+
+    for model in [x_model, m_model] {
+        let turn = handle.ids().next_turn();
+        let waiter = handle.load(turn, model).expect("the load is accepted");
+        drive().await;
+        settle(waiter).await.expect("the load is answered");
+    }
+    let waiter = handle
+        .unload(x_model, None, None, None)
+        .expect("the unload is accepted");
+    drive().await;
+    settle(waiter).await.expect("the unload is answered");
+
+    tokio::time::advance(Duration::from_secs(61)).await;
+    for _ in 0..200 {
+        let starts = rx.text().matches("swap start:").count();
+        if starts >= 5 {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(20)).await;
+        drive().await;
+    }
+    let stopped = handle.stop().await.expect("the actor stops");
+    let text = rx.text();
+    assert_eq!(
+        text.matches("swap start:").count(),
+        5,
+        "X load, M load, X unload, M unload, M reload: {text}"
+    );
+    assert!(!text.contains("its engine ended"), "no immediate line: {text}");
+    assert!(!text.contains("restarting it"), "no restart line: {text}");
+    assert!(stopped.residents.contains(&m_model), "M is resident again");
+    assert_eq!(
+        stopped.models.get(&m_model).and_then(|entry| entry.active),
+        Some(m_placements[0]),
+        "the grow landed M on its preferred placement"
+    );
+}
+
+/// (d) A first load, which never ran, logs no restart line.
+#[tokio::test(start_paused = true)]
+async fn a_first_load_logs_no_restart_line() {
+    let (_guard, mut rx) = capture();
+    let mut core = Core::new(Config::default());
+    let (model, replica) = cold_model(&mut core);
+    let engine = dying_engine();
+    let handle = Router::spawn(core, one_backend(replica, engine), None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle.load(turn, model).expect("the load is accepted");
+    drive().await;
+    settle(waiter).await.expect("the load is answered");
+
+    let text = rx.text();
+    assert!(!text.contains("its engine ended"), "no immediate line: {text}");
+    assert!(!text.contains("restarting it"), "no restart line: {text}");
+    handle.stop().await.expect("the actor stops");
+}

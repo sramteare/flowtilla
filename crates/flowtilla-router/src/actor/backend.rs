@@ -112,6 +112,25 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// asks before it commands - Python's `hasattr(engine, "vram")`).
     /// Synchronous, like the trait's own: no op, no deadline.
     fn can_vram(&self) -> bool;
+
+    /// [`Backend::death_note`]: why the replica's engine last ended on its
+    /// own, if it ever died. Synchronous, like the trait's own: no op, no
+    /// deadline. The actor reads it when a process exit arrives unasked and
+    /// when a load restarts an engine that ended by itself. Named apart
+    /// from [`Backend::death_note`] so a wrapper implementing both traits
+    /// reads either one unambiguously.
+    fn backend_death_note(&self) -> Option<String> {
+        None
+    }
+
+    /// The replica's engine log's path, for the death lines that name it.
+    /// The `Backend` trait carries no log path (the Basalt and generic
+    /// backends keep one as an inherent method), so the seam answers `None`
+    /// until a backend can supply it, and the death lines omit `, log
+    /// {path}` while it is unknown.
+    fn log_path(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 impl<B: Backend> ReplicaBackend for B {
@@ -194,6 +213,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn can_vram(&self) -> bool {
         Backend::capabilities(self).can_vram
+    }
+
+    fn backend_death_note(&self) -> Option<String> {
+        Backend::death_note(self)
     }
 }
 

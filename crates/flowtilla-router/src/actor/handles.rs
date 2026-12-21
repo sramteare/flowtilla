@@ -146,6 +146,12 @@ impl Router {
             // No op task has been spawned yet (SWAPLOG r4): the first op with a
             // backend stores its task's id here, dropped with the op's `OpDone`.
             swap_task: BTreeMap::new(),
+            // No engine has ended on its own yet: the first unasked
+            // `Event::ProcessExited` records its replica here.
+            died: BTreeMap::new(),
+            // No end has been asked for yet: the first `Unload` or `Evict`
+            // op records its `(replica, generation)` here.
+            asked_end: std::collections::BTreeSet::new(),
         };
         tokio::spawn(actor.run());
         RouterHandle {

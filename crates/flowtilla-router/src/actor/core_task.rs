@@ -38,7 +38,7 @@ use crate::bounds::{
     end_wait, HOLDER_BEAT, MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, PERSIST_WAIT, PID_PROBE_WAIT,
 };
 use crate::core::state::Core;
-use crate::core::transitions::{carried_placement, replica_generation};
+use crate::core::transitions::{carried_placement, replica_generation, replica_pid};
 use crate::core::types::{
     Card, Effect, Event, Generation, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState,
     Reply, TurnId,
@@ -174,6 +174,15 @@ fn swap_model_name(core: &Core, replica: ReplicaId) -> String {
         .map_or_else(|| "-".to_string(), |entry| entry.name.clone())
 }
 
+/// The death note a death line says, or the fallback where the backend
+/// knew none. Neither `Event::ProcessExited` nor the seam's `death_note`
+/// carries an exit code separately (the backend's note is the rendering of
+/// it), so the fallback cannot name one: it says the engine stopped, and
+/// the note read at the exit is the one that carries the status in practice.
+fn death_note_text(note: Option<String>) -> String {
+    note.unwrap_or_else(|| "the engine stopped (exit code unknown)".to_string())
+}
+
 /// The router actor: the only writer of the [`Core`] (design.md §3.1). Built
 /// by [`crate::actor::handles::Router::spawn`] and consumed by
 /// [`Actor::run`].
@@ -302,6 +311,21 @@ pub(crate) struct Actor {
     /// it has no id here and needs none (its `OpDone` comes through the Report).
     /// Actor-local like `swap_log`: the core stays pure and never sees the log.
     pub swap_task: BTreeMap<tokio::task::Id, OpId>,
+    /// Replicas whose engine last ended on its own: the `Event::ProcessExited`
+    /// the router did not ask for, with the death note read then (`None`
+    /// where the backend knew none). The immediate death line is written
+    /// once, when the exit arrives; the next `Load` of the replica reads this
+    /// and writes the restart line before it starts. A planned end (an
+    /// unload, stop, re-place, park or sleep the router asked for) never
+    /// enters here, so it logs no death line. Actor-local like `swap_log`:
+    /// the core stays pure and never sees the log.
+    pub died: BTreeMap<ReplicaId, Option<String>>,
+    /// `(replica, generation)` pairs the actor asked to end with an `Unload`
+    /// or `Evict` op: the process's `Event::ProcessExited` may land after
+    /// the op's `OpDone` moved the replica to `Cold`, past the state check
+    /// that suppresses it while the op runs, so the pair suppresses it
+    /// whenever it arrives and leaves with it. Actor-local like `died`.
+    pub asked_end: std::collections::BTreeSet<(ReplicaId, Generation)>,
 }
 
 impl Actor {
@@ -490,9 +514,96 @@ impl Actor {
         self.finish().await;
     }
 
+    /// An engine process ended on its own: say so at once, before the core
+    /// moves the replica on (Python notices a death only at the next request
+    /// or load, so this line is beyond Python; the restart line of the next
+    /// `Load` is the Python one). A planned end - the replica is `Unloading`,
+    /// `Exiting`, `Killing`, `Parking` or `Sleeping`, or a stop is under way -
+    /// logs nothing: the router asked for it. The replica is recorded once,
+    /// so a second report of the same exit stays silent too.
+    fn log_unplanned_exit(&mut self, pid: u32, generation: Generation) {
+        if self.draining || self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(replica) = self
+            .core
+            .replicas
+            .iter()
+            .find_map(|(id, entry)| {
+                (replica_pid(&entry.state) == Some(pid) && replica_generation(&entry.state) == Some(generation))
+                    .then_some(*id)
+            })
+            .or_else(|| {
+                self.core
+                    .pids
+                    .iter()
+                    .find(|(_, tree)| tree.contains(&pid))
+                    .map(|(id, _)| *id)
+            })
+        else {
+            return;
+        };
+        if self.died.contains_key(&replica) {
+            return;
+        }
+        if self.asked_end.remove(&(replica, generation)) {
+            // Asked for with an `Unload` or `Evict`: planned, however late
+            // the exit report lands.
+            return;
+        }
+        if matches!(
+            self.core.replicas.get(&replica).map(|entry| &entry.state),
+            Some(
+                ReplicaState::Unloading { .. }
+                    | ReplicaState::Exiting { .. }
+                    | ReplicaState::Killing { .. }
+                    | ReplicaState::Parking { .. }
+                    | ReplicaState::Sleeping { .. }
+            )
+        ) {
+            return;
+        }
+        let backend = self.backends.get(&replica).cloned();
+        let note = backend.as_deref().and_then(ReplicaBackend::backend_death_note);
+        let path = backend.as_deref().and_then(ReplicaBackend::log_path);
+        self.died.insert(replica, note.clone());
+        let model = swap_model_name(&self.core, replica);
+        let note = death_note_text(note);
+        if let Some(path) = path {
+            tracing::warn!(
+                "{model}: its engine ended: {note} (the next request restarts it, log {})",
+                path.display()
+            );
+        } else {
+            tracing::warn!("{model}: its engine ended: {note} (the next request restarts it)");
+        }
+    }
+
+    /// A load of an engine that ended by itself: Python's restart branch
+    /// (`serve/service_load.py::ServiceLoad.load`) says why before it
+    /// restarts, and the restart follows at once. A replica with no
+    /// recorded death - a first load, or a planned end - says nothing.
+    fn log_restart_if_died(&mut self, replica: ReplicaId) {
+        let Some(note) = self.died.remove(&replica) else {
+            return;
+        };
+        let backend = self.backends.get(&replica);
+        let note = note.or_else(|| backend.and_then(|backend| backend.backend_death_note()));
+        let path = backend.and_then(|backend| backend.log_path());
+        let note = death_note_text(note);
+        if let Some(path) = path {
+            tracing::warn!("{note}, restarting it, log {}", path.display());
+        } else {
+            tracing::warn!("{note}, restarting it");
+        }
+    }
+
     /// One event through the core, then its effects (design.md §3.1: "a
     /// check and the action it guards are one step").
     fn on_event(&mut self, event: Event, waiter: Option<oneshot::Sender<Reply>>, owner: Option<ReplyOwner>) {
+        if let Event::ProcessExited { pid, generation } = &event {
+            self.log_unplanned_exit(*pid, *generation);
+        }
         let now = self.clock.now();
         // SWAPLOG r1: the one place every op's end is seen. The normal end,
         // the engine's error, the panic, the overrun and the no-backend early
@@ -1151,6 +1262,9 @@ impl Actor {
     /// deadline timer; the task is aborted"). A `Load` also arms the
     /// `exited()` watcher that reports `Event::ProcessExited`.
     fn spawn_op(&mut self, op: OpId, replica: ReplicaId, kind: OpKind, now: Instant) {
+        if kind == OpKind::Load {
+            self.log_restart_if_died(replica);
+        }
         // SWAPLOG r1: one line for every engine op the router runs. The start
         // is written here, before anything can fail - the no-backend report
         // below comes back as this op's `Event::OpDone` through the same
@@ -1213,6 +1327,9 @@ impl Actor {
             .get(&replica)
             .and_then(|entry| replica_generation(&entry.state))
             .unwrap_or_default();
+        if matches!(kind, OpKind::Unload | OpKind::Evict) {
+            self.asked_end.insert((replica, generation));
+        }
         let what = format!("op {op:?} on replica {replica:?} ({kind:?})");
         let run = build_op(OpEnv {
             backend: Arc::clone(&backend),

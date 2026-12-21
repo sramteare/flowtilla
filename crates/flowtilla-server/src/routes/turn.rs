@@ -2301,6 +2301,30 @@ impl Drop for PreGrantGuard {
     }
 }
 
+/// The mid-request death line (Python's `serve/service_load.py::ServiceLoad._say_died`):
+/// the client error, then the engine's death note and the next request's
+/// restart - the note is dropped when the error already carries it, and
+/// `, log {path}` only when the replica's backend knows its log path. A
+/// backend with no death note yet has nothing to add to the error the
+/// client already gets, so nothing is logged.
+fn log_engine_death(guard: &TurnGuard, error: &str) {
+    let Some(backend) = guard.handle.backend(guard.replica) else {
+        return;
+    };
+    let Some(note) = backend.backend_death_note() else {
+        return;
+    };
+    if error.contains(&note) {
+        tracing::warn!("{error}");
+        return;
+    }
+    if let Some(path) = backend.log_path() {
+        tracing::warn!("{error}: {note} (the next request restarts it, log {})", path.display());
+    } else {
+        tracing::warn!("{error}: {note} (the next request restarts it)");
+    }
+}
+
 /// Read the whole generation, then answer it as one JSON object.
 ///
 /// The loop runs to the engine's own end and waits for the engine's silence:
@@ -2334,6 +2358,17 @@ pub(super) async fn collect_response(answer: Answer, mut guard: TurnGuard, forma
     // `OpenAI` formats read to take the shared table's hint off a death, and
     // this handle is the app's own.
     let stopping = guard.handle.stopping();
+    // A death, worded as the client error below carries it: say why, with
+    // the engine's own note, before the answer goes out (Python's
+    // `serve/service_load.py::ServiceLoad._say_died`). A live engine's
+    // failure and a cancel are not deaths and log nothing here.
+    match &read {
+        Read::Failed(error) if engine_cause(error) == EngineCause::Died => {
+            log_engine_death(&guard, &engine_error(error).message);
+        }
+        Read::Lost => log_engine_death(&guard, &died(LOST_REPLY, stopping)),
+        Read::Failed(_) | Read::Done(_) => {}
+    }
     let (status, body) = collected_answer(format, writer.as_mut(), read, stopping);
     with_request_id(json_response(status, &body), &request_id)
 }
