@@ -294,15 +294,35 @@ pub(crate) struct Shared {
     startup: Option<watch::Receiver<StartupView>>,
 }
 
+/// The `OWN_PAGE_ROUTES` sentence of the load routes
+/// (`serve/handler.py::OWN_PAGE_ROUTES`), as `control::LOAD_WHAT`: the
+/// `what` `gates::post_gates` names in the own-page 403.
+const LOAD_WHAT: &str = "the model can be loaded or unloaded";
+
 /// The drain-gated form of a `post` mount: `gated_post!(handler, kind, drain)`
 /// layers [`drain::gate`] with this mount's kind, one line per gated route.
+/// The gate's pre-check is built here, where `gates` and `Shared` are in
+/// reach: the load routes run `gates::post_gates`, every other gated
+/// mount runs `gates::api_gates`, each on the path and headers the
+/// handler would use.
 macro_rules! gated_post {
-    ($handler:expr, $kind:expr, $drain:expr, $shared:expr) => {
+    ($handler:expr, $kind:expr, $drain:expr, $shared:expr) => {{
+        let precheck = {
+            let shared = $shared.clone();
+            if $kind.is_load() {
+                Arc::new(move |path: &str, headers: &axum::http::HeaderMap| {
+                    gates::post_gates(&shared, path, LOAD_WHAT, headers)
+                }) as drain::Precheck
+            } else {
+                Arc::new(move |path: &str, headers: &axum::http::HeaderMap| gates::api_gates(&shared, path, headers))
+                    as drain::Precheck
+            }
+        };
         $handler.layer(axum::middleware::from_fn_with_state(
-            ($drain.clone(), $kind, $shared.clone()),
+            ($drain.clone(), $kind, precheck),
             drain::gate,
         ))
-    };
+    }};
 }
 
 /// The start-up live routers, built before `Shared` takes the handle.
@@ -330,8 +350,12 @@ fn build_live(handle: &RouterHandle, cfg: &ServerConfig) -> LiveBuilt {
     }
 }
 
-fn mount_responses(router: Router<Shared>, drain: &drain::DrainState, shared: &Shared) -> Router<Shared> {
-    let drain = drain::DrainState::clone(drain);
+fn mount_responses(router: Router<Shared>, shared: &Shared) -> Router<Shared> {
+    // The drain comes from the config the `Shared` carries, so this
+    // signature names no `drain::` type: a `drain::DrainState` parameter
+    // would be a `routes -> routes::drain` uses edge, closing a module
+    // cycle through `drain -> body -> routes`.
+    let drain = (*shared.cfg.drain).clone();
     let shared = Shared::clone(shared);
     router
         .route(
@@ -421,7 +445,6 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
                 "/v1/completions",
                 gated_post!(post(util::completions), drain::DrainKind::Completions, drain, shared),
             ),
-        &drain,
         &shared,
     )
     .route("/tokenize", post(util::tokenize))

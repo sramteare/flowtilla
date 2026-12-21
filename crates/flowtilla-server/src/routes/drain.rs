@@ -37,13 +37,15 @@
 //!   hinted as the shared table alone would.
 //!
 //! Gate order: while draining, the gate runs the same first gate the
-//! route itself runs - `super::gates::api_gates` for the turn routes and
-//! `super::gates::post_gates` for the load routes, with the same
-//! arguments - before answering the stopping 503. Python's `do_POST`
-//! runs the auth (401) and page/own-page (403) checks before the router
-//! refuses with `EngineDied`, so an unauthenticated or foreign-page
-//! request still gets Python's 401/403, not the 503. The request body
-//! is then read (and thrown away, see below) before the 503 goes out.
+//! route itself runs, supplied by the caller as a [`Precheck`] (the
+//! `gated_post!` macro in `super` builds it: the turn routes' gate for
+//! turn routes, the load routes' gate for load routes, with the same
+//! path and headers the handler would use), before answering the
+//! stopping 503. Python's `do_POST` runs the auth (401) and
+//! page/own-page (403) checks before the router refuses with
+//! `EngineDied`, so an unauthenticated or foreign-page request still
+//! gets Python's 401/403, not the 503. The request body is then read
+//! (and thrown away, see below) before the 503 goes out.
 //! DEVIATION: body checks (400/413) and the model lookup (404) still
 //! come after the 503 - the drain answers before a body is parsed, so
 //! an oversize or malformed body and an unknown model on a draining
@@ -80,9 +82,7 @@ use http_body::{Body as HttpBody, Frame, SizeHint};
 
 use super::body::{err_body, json_response, refusal_answer};
 use super::error_map::{self, Body as CellBody, Code, Phase, Route, Shape};
-use super::gates::{api_gates, post_gates};
 use super::turn::{Cause, RefusalCause};
-use super::Shared;
 
 /// The words the router answers a turn with while it is stopping.
 pub(crate) const STOPPING: &str = "the server is stopping";
@@ -100,6 +100,15 @@ pub(crate) enum DrainKind {
     Responses,
     /// `/load`, `/v1/load`, `/models/load`: the shared table, stopping strip.
     Load,
+}
+
+impl DrainKind {
+    /// Whether this mount is a load route: the caller builds its
+    /// pre-check from `post_gates` for those and `api_gates` for the rest.
+    #[must_use]
+    pub(crate) const fn is_load(self) -> bool {
+        matches!(self, Self::Load)
+    }
 }
 
 /// The shared drain state: an admission flag and an active count, behind
@@ -213,27 +222,28 @@ impl Drop for DrainGuard {
     }
 }
 
-/// The `OWN_PAGE_ROUTES` sentence of the load routes
-/// (`serve/handler.py::OWN_PAGE_ROUTES`), as `super::control::LOAD_WHAT`:
-/// the `what` `post_gates` names in the own-page 403.
-const LOAD_WHAT: &str = "the model can be loaded or unloaded";
+/// The route's own first gate, supplied by the caller (`gated_post!` in
+/// `super`): called with the request path and headers while draining,
+/// before the stopping 503, so a wrong key or a foreign page still gets
+/// its 401/403. This module names no gate or server state - only the
+/// axum types the closure takes and answers.
+pub(crate) type Precheck = Arc<dyn Fn(&str, &axum::http::HeaderMap) -> Result<(), Response> + Send + Sync>;
 
 /// The gate middleware for one gated mount: refuse while draining, else
 /// count the request until its response body ends.
 ///
-/// While draining, the route's own first gate runs before the refusal:
-/// `api_gates` for the turn routes and `post_gates` for the load routes,
-/// with the same path and headers the handler would use, so a draining
-/// request with a wrong key still gets 401 and a foreign page still
-/// gets 403. The body is then read and thrown away before the 503, so a
-/// client still sending its body receives the 503 rather than a reset
-/// (Python's `_drain_body` avoids the same reset).
-pub(crate) async fn gate(State(state): State<(DrainState, DrainKind, Shared)>, req: Request, next: Next) -> Response {
-    let (drain, kind, shared) = state;
+/// While draining, the `precheck` supplied by the caller runs before
+/// the refusal, with the same path and headers the handler would use,
+/// so a draining request with a wrong key still gets 401 and a foreign
+/// page still gets 403. The body is then read and thrown away before
+/// the 503, so a client still sending its body receives the 503 rather
+/// than a reset (Python's `_drain_body` avoids the same reset).
+pub(crate) async fn gate(State(state): State<(DrainState, DrainKind, Precheck)>, req: Request, next: Next) -> Response {
+    let (drain, kind, precheck) = state;
     let Some(guard) = drain.try_enter() else {
         let (parts, body) = req.into_parts();
         let path = parts.uri.path().to_string();
-        if let Err(deny) = drain_gate_check(&shared, kind, &path, &parts.headers) {
+        if let Err(deny) = precheck(&path, &parts.headers) {
             return deny;
         }
         let req = Request::from_parts(parts, body);
@@ -242,25 +252,6 @@ pub(crate) async fn gate(State(state): State<(DrainState, DrainKind, Shared)>, r
     };
     let response = next.run(req).await;
     wrap_body(response, guard)
-}
-
-/// The first gate of the route `kind` mounts: the turn routes run
-/// `api_gates` first (`super::chat`, `super::messages`,
-/// `super::responses`, `super::util::completions`) and the load routes
-/// run `post_gates` first (`super::control::load_route`,
-/// `super::control::control_json`), each with the request path.
-fn drain_gate_check(
-    shared: &Shared,
-    kind: DrainKind,
-    path: &str,
-    headers: &axum::http::HeaderMap,
-) -> Result<(), Response> {
-    match kind {
-        DrainKind::Load => post_gates(shared, path, LOAD_WHAT, headers),
-        DrainKind::Chat | DrainKind::Completions | DrainKind::Messages | DrainKind::Responses => {
-            api_gates(shared, path, headers)
-        }
-    }
 }
 
 /// Read the request body and throw it away, bounded per chunk like
