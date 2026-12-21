@@ -157,6 +157,37 @@ fn test_the_exact_shape() {
     assert_eq!(ss(&cfg.server_argv), ["--host", "0.0.0.0", "--port", "8080"]);
 }
 
+/// Python: serve/tests/test_config.py::test_disk_write_queue_is_independent_of_disk_budget
+#[test]
+fn test_disk_write_queue_is_independent_of_disk_budget() {
+    let cfg = load(
+        "disk_write_queue",
+        json!({"engine": {"conversation-cache-disk-mib": 32768, "conversation-cache-disk-queue-mib": 16384},
+               "models": [{"model": "a.basalt"}, {"model": "b.basalt", "conversation-cache-disk-queue-mib": 0}]}),
+    );
+    let words = |entry: &schema::ModelEntry| {
+        entry
+            .shared_words
+            .iter()
+            .chain(entry.own_words.iter())
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let inherited = words(&cfg.models[0]);
+    let overridden = words(&cfg.models[1]);
+    for words in [&inherited, &overridden] {
+        assert_eq!(flag_value(words, "--conversation-cache-disk-mib"), Some("32768"));
+    }
+    assert_eq!(
+        flag_value(&inherited, "--conversation-cache-disk-queue-mib"),
+        Some("16384")
+    );
+    assert_eq!(
+        flag_value(&overridden, "--conversation-cache-disk-queue-mib"),
+        Some("0")
+    );
+}
+
 /// Python: tests/test_config.py::ConfigFile::test_model_entry_boolean_false_overrides_engine_true
 /// adapted: checked as word lists instead of the typed settings `model_settings` parses.
 #[test]
