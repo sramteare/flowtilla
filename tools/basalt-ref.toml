@@ -1221,3 +1221,33 @@ rust = [
   "crates/flowtilla-engine/src/basalt/sampling.rs",
   "prototype/basalt-engine/src/sampling.rs",
 ]
+
+[goldens.p41_documents_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-api/tests/data/documents/p41_documents.json"]
+args = []
+family = "api"
+python = [
+  "serve/api/documents.py::_archive",
+  "serve/api/documents.py::_anthropic",
+  "serve/api/documents.py::_b64",
+  "serve/api/documents.py::_clean",
+  "serve/api/documents.py::_data_url",
+  "serve/api/documents.py::_document_items",
+  "serve/api/documents.py::_fetch",
+  "serve/api/documents.py::_given",
+  "serve/api/documents.py::_header",
+  "serve/api/documents.py::_office_kind",
+  "serve/api/documents.py::_quoted",
+  "serve/api/documents.py::_read",
+  "serve/api/documents.py::_text_item",
+  "serve/api/documents.py::_url_name",
+  "serve/api/documents.py::_wrap",
+  "serve/api/documents.py::expand_documents",
+  "serve/api/documents.py::has_document",
+  "serve/api/documents.py::is_document",
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::openai_to_messages",
+  "serve/api/responses.py::input_messages",
+]
+rust = ["crates/flowtilla-api/src/documents.rs"]

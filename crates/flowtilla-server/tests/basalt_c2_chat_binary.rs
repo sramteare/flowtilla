@@ -1597,49 +1597,44 @@ fn a_boot_whose_first_candidate_port_is_taken_retries_on_the_next() {
     );
 }
 
-/// (F2)'s gate: a chat whose messages carry a `document` part stays unrendered
-/// until OpenAI document parts are ported (expand_documents, serve/frontend.py
-/// 220-226): `chat_request` answers `render_ok: false` for it, the session's
-/// `spec_of` refuses the message list, and the route answers the same **501**
-/// (b)'s body - with NO PROMPT and NO run line, as before this slice's gate.
+/// A text `document` part renders: `parts_of` expands it
+/// (`serve/frontend.py`::`_parts_of` -> `documents::expand_documents`), so
+/// `chat_request` answers `render_ok: true` and the route answers **200**,
+/// with one PROMPT whose body carries the `<document>` frame beside the
+/// question.
 #[test]
-fn a_document_part_chat_stays_refused_501_with_no_prompt() {
+fn a_text_document_part_chat_renders_200_with_the_document_frame() {
     let body = json!({
         "model": ALIAS,
         "messages": [{"role": "user", "content": [
             {"type": "text", "text": "what is in it?"},
-            {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "aGk="}}]}],
+            {"type": "document", "source": {"type": "text", "data": "DOC"}}]}],
     });
     let raw = serde_json::to_vec(&body).expect("the body serializes");
-    let mut rig = Rig::new("document_part_refusal", pack_a);
+    let mut rig = Rig::new("document_part_renders", pack_a);
     let reply = rig.chat(&raw);
     assert_eq!(
         reply.status,
-        501,
-        "the document part's chat refusal is 501, body {}",
+        200,
+        "the text document part's chat renders, body {}",
         String::from_utf8_lossy(&reply.body)
     );
-    assert_eq!(
-        reply.content_type, "application/json",
-        "the refusal is JSON, got {:?}",
-        reply.content_type
-    );
-    assert!(!reply.chunked, "the refusal is a collected answer, not a stream");
-    assert_eq!(
-        String::from_utf8_lossy(&reply.body),
-        r#"{"error": {"type": "server_error", "message": "generate from a message list is unsupported by this engine"}}"#,
-        "the refusal body, pinned from one read"
-    );
     let bytes = recording_of(&rig);
+    let prompts = prompt_bodies(&bytes);
+    assert_eq!(
+        prompts.len(),
+        1,
+        "one PROMPT reached the engine: {:?}",
+        commands(&bytes)
+    );
+    let prompt = String::from_utf8_lossy(&prompts[0].1).into_owned();
     assert!(
-        !bytes.windows(b"PROMPT".len()).any(|window| window == b"PROMPT"),
-        "the recording holds NO PROMPT: {}",
-        String::from_utf8_lossy(&bytes)
+        prompt.contains("what is in it?"),
+        "the PROMPT carries the question: {prompt}"
     );
     assert!(
-        runs(&bytes).is_empty(),
-        "NO run line went to the engine: {:?}",
-        commands(&bytes)
+        prompt.contains("<document name=\"document\">\nDOC\n</document>"),
+        "the PROMPT carries the document's frame: {prompt}"
     );
     rig.ended();
 }

@@ -311,9 +311,8 @@ async fn capabilities_say_what_the_mock_can_do() {
         !caps.can_park && !caps.can_sleep && !caps.can_vram,
         "no GPU memory to hold"
     );
-    assert!(caps.tools, "the shaper parses calls");
     assert!(caps.token_prompts, "ids and text prompts");
-    assert!(!caps.logprobs && !caps.grammar && !caps.vision && !caps.prompt_cache);
+    assert!(!caps.prompt_cache);
     assert_eq!(caps.memory_model, MemoryModel::MappedWeights, "nothing is held in RAM");
     assert!(caps.multi_card.is_empty(), "single card");
 

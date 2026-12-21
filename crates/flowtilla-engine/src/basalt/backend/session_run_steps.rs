@@ -826,12 +826,12 @@ enum MessagePrompt {
 ///
 /// The gate (C): [`GenRequest::render_ok`] is the route's word that its translation carries
 /// everything Python's render reads. Anthropic has earned it (LD-R slice b: `anthropic/request.rs`'s
-/// `render_ok` is true) and Responses has too (LD-R slice c1: `responses/request.rs`'s `render_ok`
-/// is true), so their message lists render. The one message list a route has still not earned is an
-/// `OpenAI` one carrying a document part (`openai/request.rs`'s `has_document_part`), and the
-/// test/fake defaults; those are untouched here too, so the request keeps today's refusal:
-/// `spec_of`'s `Unsupported`, which the chat route answers through its own error table - a 501 on
-/// `/v1/chat/completions`.
+/// `render_ok` is true), Responses has too (LD-R slice c1: `responses/request.rs`'s `render_ok`
+/// is true), and `OpenAI` chat has as well (P4.1 W1: `openai/request.rs`'s `render_ok` is true,
+/// a document part being expanded by `parts_of`), so their message lists render. The remaining
+/// `false` producers are the test/fake defaults; those are untouched here too, so the request
+/// keeps today's refusal: `spec_of`'s `Unsupported`, which the chat route answers through its
+/// own error table - a 501 on `/v1/chat/completions`.
 ///
 /// # Errors
 ///
@@ -850,7 +850,7 @@ fn resolve_message_prompt(
     // `text_prompt` fact guards the TEXT path alone - `if not media and
     // takes_text`), because the media path tokenizes adapter-side and the
     // engine is handed ids. The `render_ok` gate stands (a route that has not
-    // earned it keeps its message list refused - documents stay refused), and
+    // earned it keeps its message list refused), and
     // so does the no-render refusal: without a render the list stays
     // `spec_of`'s `Unsupported`.
     if carries_media(&request) {
