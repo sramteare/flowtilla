@@ -329,6 +329,7 @@ window.BASALT_LOCALES.fr = {
   "ov.in": "in",
   "ov.out": "out",
   "ov.ttft": "ttft",
+  "ov.pinTitle": "Show this model's experts (click again for the busiest)",
   "topbar.timeline": "Timeline",
   "tl.title": "Timeline",
   "tl.allModels": "All models",

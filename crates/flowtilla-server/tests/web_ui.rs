@@ -92,8 +92,28 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
         Some("text/html; charset=utf-8")
     );
     assert_eq!(timeline_body, disk, "/timeline answers index.html's bytes");
-    let (status, _, _) = web_get("/timeline/").await;
-    assert_eq!(status, StatusCode::OK);
+    for path in ["/api-monitor/", "/timeline/"] {
+        let (status, _, body) = web_get(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(body, disk, "{path} answers index.html's bytes");
+    }
+
+    let normalizer = "history.replaceState(null, \"\", q + location.search + location.hash)";
+    assert!(text.contains(normalizer));
+    assert!(
+        text.contains(r"/^\/(api-monitor|timeline)$/"),
+        "only the two top-level view paths are normalized"
+    );
+    let normalizer_offset = text.find(normalizer).expect("path normalizer");
+    let first_asset_offset = ["web/", "fonts/", "api/"]
+        .iter()
+        .filter_map(|needle| text.find(needle))
+        .min()
+        .expect("first relative asset URL");
+    assert!(
+        normalizer_offset < first_asset_offset,
+        "path normalizer must run before relative URLs are resolved"
+    );
 
     let (status, _, _) = web_get("/web/index.html").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the page is only at /");

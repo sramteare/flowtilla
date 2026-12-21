@@ -1110,3 +1110,8 @@ html[dir="rtl"] #chat .st { unicode-bidi: plaintext; text-align: right; }
   .tl-lanes .lane { grid-template-columns: 44px minmax(0, 1fr); }
   .tlr .msg { padding-left: 0; }
 }
+
+/* the Overview table's tags pin the Experts map to that model */
+.ovt .pin { cursor: pointer; border-radius: 4px; }
+.ovt .pin:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.ovr.pinned td:nth-child(2) { text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; }
