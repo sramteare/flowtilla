@@ -313,10 +313,12 @@ function legend(tiers, ram, value, unit, extra) {
   html($("#exp-leg"), [...rest.map(t => swatch(t, ram, `${esc(t[0])} <b>${t[2] == null || t[4] ? "-" : esc(value(t[2]) + (unit ? ` ${unit}` : ""))}</b>`)),
     ...(extra ? [`<span>${esc(extra)}</span>`] : [])].join(""));   // the entries are spaced by the legend's gap, no separator
 }
-function drawExperts(eng, r, peers) {
+function drawExperts(eng, r, peers, src) {
+  const XM = src ? src.experts_map : M.experts_map;
+  if (src) { eng = src.engine || eng; r = src.requests[0] || null; }
   // a dense model has no experts: the column says where its weights live, and flags any that are off the GPU
-  const wmap = M.experts_map && M.experts_map.kind === "weights" ? M.experts_map : null, dense = wmap || num(eng.host_weight_bytes);
-  html($("#exp-h"), `${esc(dense ? BTI18N.t('experts.weights') : BTI18N.t('experts.experts'))}${!dense && r ? `<span>${esc(BTI18N.t('hero.decodeLastRequest'))}</span>` : ""}`);
+  const wmap = XM && XM.kind === "weights" ? XM : null, dense = wmap || num(eng.host_weight_bytes);
+  html($("#exp-h"), `${esc(dense ? BTI18N.t('experts.weights') : BTI18N.t('experts.experts'))}${!dense && r ? `<span>${esc(BTI18N.t('hero.decodeLastRequest'))}</span>` : ""}${src && typeof BTOverview !== "undefined" ? ` ${BTOverview.chip(src.id)}` : ""}`);
   if (dense) { actFeed(null); return drawWeights(eng, wmap); }
   // the tier split of the last request's routed lookups; the peer tier shows only when the engine reports it, the SSD tier and
   // the warning only while experts are read from the SSD. Every expert in VRAM: no lookup ledger exists, and the split is all VRAM
@@ -330,8 +332,8 @@ function drawExperts(eng, r, peers) {
   $(".exp").classList.toggle("spill", !!spill);
   const held = num(eng.expert_slots) && num(eng.expert_total) ? BTI18N.t('experts.heldLine', { slots: fmt(Math.min(eng.expert_slots, eng.expert_total)), total: fmt(eng.expert_total) }) : "";
   $("#exp-leg").title = [spill ? BTI18N.t('experts.ssdInUse') : resident ? BTI18N.t('experts.allInVram') : BTI18N.t('experts.whereLastRequestLookupsServed'), held].filter(Boolean).join("\n");
-  legend(tiers, !!M.experts_map, x => `${(x * 100).toFixed(1)}%`, "", "");
-  const map = M.experts_map;
+  legend(tiers, !!XM, x => `${(x * 100).toFixed(1)}%`, "", "");
+  const map = XM;
   const gb = spill ? (spill.bytes / 1024 ** 3).toFixed(1) : "";
   html($("#exp-key"), spill ? `<span class="warn"><b>${esc(BTI18N.t('experts.ssdLine', { n: spill.experts, gib: gb }))}</b></span>`
     : map ? `<span>${esc(BTI18N.t('experts.shownLine', { shown: fmt(map.tier.length), total: fmt(map.total), per: fmt(Math.max(1, Math.round(map.total / map.tier.length))) }))}</span>`
@@ -616,7 +618,8 @@ function draw() {
   if (none && !$("#ss")) html($("#none"), `<canvas id="ss" aria-hidden="true"></canvas>`);
   saver(none);
   drawHero(live, hist, reqs, M.best || {}, slots, total);
-  if (!none) drawExperts(eng, reqs[0], Math.max(0, ((M.hardware || {}).gpus || []).length - 1));
+  const xsrc = typeof BTOverview !== "undefined" && BTOverview.expertsSource ? BTOverview.expertsSource(M) : null;
+  if (!none) drawExperts(eng, reqs[0], Math.max(0, ((M.hardware || {}).gpus || []).length - 1), xsrc);
   drawTabs(live, listed, slots, total, (M.hardware || {}).gpus || []);
   // only the open pane is drawn; the others are drawn when opened
   if (tab === "req") drawReq(live, listed, total);
