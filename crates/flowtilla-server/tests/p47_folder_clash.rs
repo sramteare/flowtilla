@@ -13,13 +13,17 @@ use serde_json::{json, Value};
 
 /// Boot one config with the rig's synthetic HOME and engine binary.
 fn boot_models(tag: &str, models: &Value) -> (PathBuf, Option<i32>, String) {
+    boot_config(tag, &json!({"models": models}))
+}
+
+/// Boot a complete config, including engine words or profiles when a test needs them.
+fn boot_config(tag: &str, config_value: &Value) -> (PathBuf, Option<i32>, String) {
     let dir = support::worktree_root().join("logs/tmp/pk2").join(tag);
     assert!(dir.is_dir(), "the test's scratch dir {} exists first", dir.display());
     let home = support::safe_home(tag);
     let decoy = support::xdg_decoy(tag);
     let config = dir.join("config.json");
-    std::fs::write(&config, json!({"models": models}).to_string())
-        .unwrap_or_else(|why| panic!("the config writes: {why}"));
+    std::fs::write(&config, config_value.to_string()).unwrap_or_else(|why| panic!("the config writes: {why}"));
     let (code, err) = support::Boot::start(&dir, &config, &home, &decoy).wait();
     (home, code, err)
 }
@@ -185,5 +189,108 @@ fn a_held_folder_with_a_zero_budget_is_not_refused() {
     assert!(
         err.contains("the eager start-up load failed for model lf"),
         "the start reaches the rig's eager-load failure: {err}"
+    );
+}
+
+/// A generic adapter has no Basalt spawn, so its engine words do not claim a
+/// conversation folder before a later Basalt model is checked.
+#[test]
+fn a_generic_model_first_does_not_claim_the_conversation_folder() {
+    let dir = support::scratch("clash-generic-first");
+    let (pack_b, _meta_b) = write_pack_at(&dir, "b.basalt");
+    std::fs::write(dir.join("generic.gguf"), b"generic").unwrap();
+    let shared = dir.join("shared");
+    let config = json!({
+        "version": 2,
+        "server": {},
+        "engine": {
+            "conversation-cache-disk-mib": 100,
+            "conversation-cache-dir": shared.display().to_string()
+        },
+        "profiles": [{
+            "name": "nowhere-child",
+            "argv": ["/nowhere/child"],
+            "env": [],
+            "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+            "stop": "signals",
+            "caps": {"tools": false, "grammar": false, "logprobs": false,
+                     "vision": false, "prompt_cache": false, "multi_card": "one"}
+        }],
+        "models": [
+            {"model": "generic.gguf", "alias": "G", "backend": "openai_child", "profile": "nowhere-child"},
+            entry(&pack_b, "B", json!({}))
+        ]
+    });
+    let (_home, _code, err) = boot_config("clash-generic-first", &config);
+    assert!(
+        !err.contains("share the conversation folder"),
+        "a generic model without a Basalt spawn must not hold the folder: {err}"
+    );
+}
+
+/// A pool renders one launch per card, including its conversation-folder suffix.
+#[test]
+fn a_pool_claims_each_card_folder_and_refuses_the_later_model() {
+    let dir = support::scratch("clash-pool-replicas");
+    let (pack_a, _meta_a) = write_pack_at(&dir, "a.basalt");
+    let (pack_b, _meta_b) = write_pack_at(&dir, "b.basalt");
+    let shared = dir.join("shared");
+    let later = shared.join("gpu-1");
+    let models = json!([
+        entry(
+            &pack_a,
+            "A",
+            json!({
+                "gpu": "0,1",
+                "gpu-mode": "pool",
+                "conversation-cache-disk-mib": 100,
+                "conversation-cache-dir": shared.display().to_string()
+            })
+        ),
+        entry(
+            &pack_b,
+            "B",
+            json!({
+                "conversation-cache-disk-mib": 100,
+                "conversation-cache-dir": later.display().to_string()
+            })
+        )
+    ]);
+    let (_home, _code, err) = boot_models("clash-pool-replicas", &models);
+    let expected = format!(
+        "--config: B and A share the conversation folder {}: give each its own",
+        later.display()
+    );
+    assert_eq!(
+        server_refusal(&err, "B"),
+        format!("[server] error: model 'B': {expected}")
+    );
+}
+
+/// Placements are alternative launch plans for one model, not competing models.
+#[test]
+fn placements_sharing_one_folder_do_not_refuse_the_model() {
+    let dir = support::scratch("clash-placements");
+    let (pack, _meta) = write_pack_at(&dir, "p.basalt");
+    let shared = dir.join("shared");
+    let config = json!({
+        "server": {"co-resident": true},
+        "models": [
+            entry(&pack, "B", json!({})),
+            entry(&pack, "P", json!({
+                "placements": [{"gpu": "0"}, {"gpu": "1"}],
+                "conversation-cache-disk-mib": 100,
+                "conversation-cache-dir": shared.display().to_string()
+            }))
+        ]
+    });
+    let (_home, _code, err) = boot_config("clash-placements", &config);
+    assert!(
+        err.contains("the eager start-up load failed for model B"),
+        "the plain first model reaches the rig's expected eager-load failure: {err}"
+    );
+    assert!(
+        !err.contains("share the conversation folder"),
+        "two placements of one model do not compete for the folder: {err}"
     );
 }

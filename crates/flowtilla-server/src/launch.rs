@@ -183,7 +183,10 @@ pub(crate) fn check_model(
                 known: None,
                 launches: ModelLaunches {
                     alias: spec.name.clone(),
-                    replicas: vec![spec.launch.engine_words.clone()],
+                    // Python's check reads `getattr(replica.engine, "spawn", (None, []))[1]`
+                    // (`serve/server.py::check_models`): without a Basalt spawn this is `[]`,
+                    // so a generic adapter never holds a conversation folder.
+                    replicas: Vec::new(),
                 },
             }
         }
