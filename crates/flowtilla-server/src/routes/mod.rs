@@ -330,6 +330,29 @@ fn build_live(handle: &RouterHandle, cfg: &ServerConfig) -> LiveBuilt {
     }
 }
 
+fn mount_responses(router: Router<Shared>, drain: &drain::DrainState, shared: &Shared) -> Router<Shared> {
+    let drain = drain::DrainState::clone(drain);
+    let shared = Shared::clone(shared);
+    router
+        .route(
+            "/v1/responses",
+            gated_post!(post(responses::responses), drain::DrainKind::Responses, drain, shared),
+        )
+        .route(
+            "/v1/responses/",
+            gated_post!(post(responses::responses), drain::DrainKind::Responses, drain, shared),
+        )
+        .route(
+            "/v1/responses/{*rest}",
+            gated_post!(
+                post(responses::responses_nested),
+                drain::DrainKind::Responses,
+                drain,
+                shared
+            ),
+        )
+}
+
 /// The app: every route task 6b-1 owns (`docs/plan.md` §6). A GET on a POST
 /// route is answered by [`fallback`], which gives the Python's `POST_ONLY_PATHS`
 /// 405 with `Allow: POST` - both the unmounted paths (through `.fallback`) and
@@ -348,78 +371,65 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         cfg: Arc::new(cfg),
         startup,
     };
-    let app = Router::new()
-        .route("/health", get(status::health))
-        .route("/api/health", get(status::health))
-        .route("/v1/models", get(status::models))
-        .route("/models", get(status::models))
-        .route("/slots", get(status::slots))
-        .route("/v1/rollback_signals", get(status::rollback_signals_route))
-        .route("/metrics", get(status::metrics))
-        .route("/v1/status", get(status::v1_status))
-        .route("/props", get(status::props))
-        .route("/v1/cards", get(cards::cards_get).post(cards::cards_post))
-        .route("/sleep", post(control::sleep_route))
-        .route("/wake", post(control::wake_route))
-        .route(
-            "/load",
-            gated_post!(post(control::load_route), drain::DrainKind::Load, drain, shared),
-        )
-        .route("/unload", post(control::unload_route))
-        .route("/v1/vram", post(ops::vram_route))
-        .route("/v1/trace", post(ops::trace_route))
-        .route("/v1/answer_now", post(ops::answer_now_route))
-        .route(
-            "/v1/load",
-            gated_post!(post(control::v1_load), drain::DrainKind::Load, drain, shared),
-        )
-        .route("/v1/unload", post(control::v1_unload))
-        .route(
-            "/models/load",
-            gated_post!(post(control::v1_load), drain::DrainKind::Load, drain, shared),
-        )
-        .route("/models/unload", post(control::v1_unload))
-        .route(
-            "/v1/chat/completions",
-            gated_post!(post(chat::chat_completions), drain::DrainKind::Chat, drain, shared),
-        )
-        .route(
-            "/v1/messages",
-            gated_post!(post(messages::messages), drain::DrainKind::Messages, drain, shared),
-        )
-        .route("/v1/messages/count_tokens", post(messages::count_tokens))
-        .route(
-            "/v1/v1/messages",
-            gated_post!(post(messages::messages), drain::DrainKind::Messages, drain, shared),
-        )
-        .route("/v1/v1/messages/count_tokens", post(messages::count_tokens))
-        .route(
-            "/v1/completions",
-            gated_post!(post(util::completions), drain::DrainKind::Completions, drain, shared),
-        )
-        .route(
-            "/v1/responses",
-            gated_post!(post(responses::responses), drain::DrainKind::Responses, drain, shared),
-        )
-        .route(
-            "/v1/responses/",
-            gated_post!(post(responses::responses), drain::DrainKind::Responses, drain, shared),
-        )
-        .route(
-            "/v1/responses/{*rest}",
-            gated_post!(
-                post(responses::responses_nested),
-                drain::DrainKind::Responses,
-                drain,
-                shared
+    let app = mount_responses(
+        Router::new()
+            .route("/health", get(status::health))
+            .route("/api/health", get(status::health))
+            .route("/v1/models", get(status::models))
+            .route("/models", get(status::models))
+            .route("/slots", get(status::slots))
+            .route("/v1/rollback_signals", get(status::rollback_signals_route))
+            .route("/metrics", get(status::metrics))
+            .route("/v1/status", get(status::v1_status))
+            .route("/props", get(status::props))
+            .route("/v1/cards", get(cards::cards_get).post(cards::cards_post))
+            .route("/sleep", post(control::sleep_route))
+            .route("/wake", post(control::wake_route))
+            .route(
+                "/load",
+                gated_post!(post(control::load_route), drain::DrainKind::Load, drain, shared),
+            )
+            .route("/unload", post(control::unload_route))
+            .route("/v1/vram", post(ops::vram_route))
+            .route("/v1/trace", post(ops::trace_route))
+            .route("/v1/answer_now", post(ops::answer_now_route))
+            .route(
+                "/v1/load",
+                gated_post!(post(control::v1_load), drain::DrainKind::Load, drain, shared),
+            )
+            .route("/v1/unload", post(control::v1_unload))
+            .route(
+                "/models/load",
+                gated_post!(post(control::v1_load), drain::DrainKind::Load, drain, shared),
+            )
+            .route("/models/unload", post(control::v1_unload))
+            .route(
+                "/v1/chat/completions",
+                gated_post!(post(chat::chat_completions), drain::DrainKind::Chat, drain, shared),
+            )
+            .route(
+                "/v1/messages",
+                gated_post!(post(messages::messages), drain::DrainKind::Messages, drain, shared),
+            )
+            .route("/v1/messages/count_tokens", post(messages::count_tokens))
+            .route(
+                "/v1/v1/messages",
+                gated_post!(post(messages::messages), drain::DrainKind::Messages, drain, shared),
+            )
+            .route("/v1/v1/messages/count_tokens", post(messages::count_tokens))
+            .route(
+                "/v1/completions",
+                gated_post!(post(util::completions), drain::DrainKind::Completions, drain, shared),
             ),
-        )
-        .route("/tokenize", post(util::tokenize))
-        .route("/detokenize", post(util::detokenize))
-        .route("/apply-template", post(util::apply_template))
-        // TM5b: the web router, merged before the edge layer (Python's
-        // `parse_request` fronts the page); CSP from `trusted_origins`.
-        .merge(web::router_with(&shared.cfg.trusted_origins).with_state(()));
+        &drain,
+        &shared,
+    )
+    .route("/tokenize", post(util::tokenize))
+    .route("/detokenize", post(util::detokenize))
+    .route("/apply-template", post(util::apply_template))
+    // TM5b: the web router, merged before the edge layer (Python's
+    // `parse_request` fronts the page); CSP from `trusted_origins`.
+    .merge(web::router_with(&shared.cfg.trusted_origins).with_state(()));
 
     let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone(), live_drain);
     let mut app = app.merge(ui_state::router(ui_state_routes).with_state(()));

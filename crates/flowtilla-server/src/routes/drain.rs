@@ -134,20 +134,20 @@ impl DrainState {
 
     /// Stop admitting new turn requests. Idempotent.
     pub fn start(&self) {
-        self.inner.draining.store(true, Ordering::Release);
+        self.inner.draining.store(true, Ordering::SeqCst);
         self.inner.notify.notify_waiters();
     }
 
     /// Whether new turn requests are refused.
     #[must_use]
     pub fn is_draining(&self) -> bool {
-        self.inner.draining.load(Ordering::Acquire)
+        self.inner.draining.load(Ordering::SeqCst)
     }
 
     /// Turn requests admitted and not yet finished.
     #[must_use]
     pub fn active(&self) -> usize {
-        self.inner.active.load(Ordering::Acquire)
+        self.inner.active.load(Ordering::SeqCst)
     }
 
     /// Wait until no request is active, at most `bound`. Returns `0` as
@@ -186,9 +186,11 @@ impl DrainState {
         if self.is_draining() {
             return None;
         }
-        self.inner.active.fetch_add(1, Ordering::AcqRel);
+        // SeqCst: the increment-then-recheck here against `start`'s
+        // store-then-read is a Dekker pair and needs a single total order.
+        self.inner.active.fetch_add(1, Ordering::SeqCst);
         if self.is_draining() {
-            self.inner.active.fetch_sub(1, Ordering::AcqRel);
+            self.inner.active.fetch_sub(1, Ordering::SeqCst);
             self.inner.notify.notify_waiters();
             return None;
         }
@@ -206,7 +208,7 @@ struct DrainGuard {
 
 impl Drop for DrainGuard {
     fn drop(&mut self) {
-        self.inner.active.fetch_sub(1, Ordering::AcqRel);
+        self.inner.active.fetch_sub(1, Ordering::SeqCst);
         self.inner.notify.notify_waiters();
     }
 }
@@ -387,5 +389,75 @@ fn cell_answer(route: Route, cause: &Cause) -> Response {
         refusal_answer(cell.status, &body, Some(RETRY_AFTER_S))
     } else {
         json_response(cell.status, &body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DrainState, Duration, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::Arc;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn no_guard_after_drain_observed_idle() {
+        for round in 0..200 {
+            let drain = DrainState::new();
+            let zero_seen = Arc::new(AtomicBool::new(false));
+            let stop = Arc::new(AtomicBool::new(false));
+            let failures = Arc::new(AtomicUsize::new(0));
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let mut handles = Vec::new();
+            for _ in 0..32 {
+                let (drain, zero_seen, stop, failures, attempts) = (
+                    drain.clone(),
+                    Arc::clone(&zero_seen),
+                    Arc::clone(&stop),
+                    Arc::clone(&failures),
+                    Arc::clone(&attempts),
+                );
+                handles.push(tokio::spawn(async move {
+                    while !stop.load(Ordering::SeqCst) {
+                        attempts.fetch_add(1, Ordering::Relaxed);
+                        if let Some(guard) = drain.try_enter() {
+                            if zero_seen.load(Ordering::SeqCst) {
+                                failures.fetch_add(1, Ordering::SeqCst);
+                            }
+                            tokio::task::yield_now().await;
+                            drop(guard);
+                        } else {
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                }));
+            }
+            let warmed = tokio::time::timeout(Duration::from_secs(2), async {
+                while attempts.load(Ordering::Relaxed) < 128 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(warmed.is_ok(), "round {round}: tasks never became active");
+            drain.start();
+            let idle = tokio::time::timeout(Duration::from_secs(2), async {
+                while drain.active() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(idle.is_ok(), "round {round}: active never reached 0");
+            zero_seen.store(true, Ordering::SeqCst);
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            stop.store(true, Ordering::SeqCst);
+            for handle in handles {
+                assert!(handle.await.is_ok(), "round {round}: stress task panicked");
+            }
+            assert_eq!(
+                failures.load(Ordering::SeqCst),
+                0,
+                "round {round}: try_enter admitted after drain observed idle"
+            );
+        }
     }
 }
