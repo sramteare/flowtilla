@@ -669,3 +669,9 @@ Test dependencies
   are parsed but nothing reads them since T3.2 deleted the engine `Capabilities` fields they fed (production never read
   those). Config-schema lane: delete the keys (with a deprecation warning for files that set them), or give them a reader.
   — open
+
+## answer_now by /api/monitor id: beyond parity (2026-12-21, P7.6)
+
+- The web Cards page's Answer now names a request by the `id` it reads from `/api/monitor`. Basalt v0.10.0 (0db0a4faa) never does this: its console sends no answer_now, its monitor ids are `uuid4().hex[:12]`, and `LiveRequests._find` (`serve/live.py`) matches only the response id, then the newest client id.
+- Flowtilla's live registry also keeps the monitor row id (`LiveRegistry::set_monitor_id`, `routes/live.rs`). A lookup that matches a monitor id and more than one live request by any key answers 409 `ambiguous_request`. Lookups no monitor id matches keep Python's rule exactly.
+- Open: if Basalt adds a console answer_now, check which id it sends and align.
