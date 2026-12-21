@@ -6,6 +6,22 @@ LOW review findings that did not block a commit. Newest first.
 
 - With no API key, a control POST from a non-loopback socket peer now answers 403 before the route; a loopback peer is served as today, and setting an API key leaves the existing key gate unchanged. This goes beyond Basalt v0.10.0's `serve/handler.py::make_handler` `Handler._authorized`, which lets every peer through with no key. Behind a reverse proxy on the same host every peer is loopback, so set an API key in that setup. Live binds remain `127.0.0.1`, so no live bind changes.
 
+## Placed holds (2026-12-21)
+
+- Beyond parity (P6.10 slice 1): Python has no placed reserve. A placed hold takes only free or idle cards, never
+  evicts a busy model, waits FIFO (`wait-s`; 3600 s by default when no pid is given), and `max-s` releases a granted
+  hold without killing its holder.
+- LOW: a `"place"` that is not an object (e.g. `"place": 5`) is read as
+  the defaults instead of a 400.
+- LOW (P6.10 review): With `--placed-holds` off, a `POST /v1/cards` body that carries a `place` key beside `release` or
+  `reserve` is now a 400 ("give reserve or place, not both" / one-of), where before the `place` key was ignored.
+- LOW (P6.10 review): `place_errors` (shown in `GET /v1/cards`) is keyed by holder name and never pruned; a later
+  successful named reserve by the same holder does not clear it.
+- LOW (P6.10 review): A placed hold with no pid and no `max-s` keeps its card until it is released: a client that left
+  after its 202 leaves an orphan hold once the place books.
+- LOW (P6.10 review): No test covers `max-s` together with a pid (the provisional booking does get `until`, since
+  `booking::book` inserts the hold at once).
+
 ## Glimmer forced call after thinking: deliberate Python divergence (2026-12-21, T4.5)
 
 - With thinking on and a forced choice, Python's `serve/service_think.py::ServiceThink._continuation` writes the opening inside the reply message the model opened (for example ` to=user<|message|>`); the call comes back as content and the finish is `stop`.

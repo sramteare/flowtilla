@@ -51,14 +51,15 @@ pub use crate::actor::{
     AccountingHook, Hooks, KillHook, PersistHook, RegistryCtl, ReplicaBackend, ReplyWaiter, Router, RouterError,
     RouterHandle,
 };
+pub use crate::bounds::PLACE_WAIT_DEFAULT;
 /// The server's outer cap on a reset's route wait derives from this bound.
 pub use crate::bounds::TOTALS_RESET_DEADLINE;
 pub use crate::bounds::{QUEUE_BEAT_S, RAM_FLOOR_DEFAULT_MIB, REGISTER_WAIT_S, RETRY_AFTER_S};
 pub use crate::core::state::Config;
 pub use crate::core::types::{
-    Card, Cards, Generation, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, OpResult, Outcome, PlacementId,
-    QueuedTurn, RamNeeds, ReplicaId, ReplicaView, Reply, RequestRecord, ReserveAnswer, SleepResult, SwapHalf,
-    SwapPhase, SwapView, TelemetryView, TurnId, Views, VramAnswer, VramStatus,
+    Card, Cards, Generation, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, OpResult, Outcome, Place,
+    PlaceView, PlacementId, QueuedTurn, RamNeeds, ReplicaId, ReplicaView, Reply, RequestRecord, ReserveAnswer,
+    SleepResult, SwapHalf, SwapPhase, SwapView, TelemetryView, TurnId, Views, VramAnswer, VramStatus,
 };
 pub use crate::core::types::{LiveTurn, RateRing, TurnFigures, TurnStart};
 pub use crate::ram_store::serialize_ledger;

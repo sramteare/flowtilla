@@ -102,11 +102,6 @@ lints = ["clippy::too_many_arguments"]
 reason = "media_pipeline takes the parked request's eight distinct inputs: the request, its media, the shared cache, the session job channel, the resolved sidecar, the render model, and the two context figures"
 
 [[allow]]
-path = "crates/flowtilla-engine/src/basalt/backend/session_run_side.rs"
-lints = ["clippy::too_many_arguments"]
-reason = "side drains five independent queues beside the conversation, info and generation inputs"
-
-[[allow]]
 path = "crates/flowtilla-engine/src/basalt/backend/ready.rs"
 lints = ["clippy::too_many_arguments"]
 reason = "handshake takes the eight distinct inputs: the stdout pipe, the control channel pair, the ready bound, the video watch, the INFO words, the version gate, and the not-understood counters"
@@ -115,6 +110,11 @@ reason = "handshake takes the eight distinct inputs: the stdout pipe, the contro
 path = "crates/flowtilla-engine/src/basalt/backend/start.rs"
 lints = ["clippy::too_many_arguments", "clippy::too_many_lines"]
 reason = "after_ready takes the post-READY set-up's eight distinct inputs; start_engine is the one claim-through-handshake body"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/basalt/backend/life.rs"
+lints = ["clippy::disallowed_types"]
+reason = "Python's cache_lock is backend-wide state shared by concurrent CACHE CLEAR calls and deliberately survives session restarts; the tokio mutex is held only for one cache command wait, not used as router state"
 
 [[allow]]
 path = "crates/flowtilla-engine/src/basalt/backend/wire_tap.rs"
@@ -287,7 +287,7 @@ reason = "the shared proc_guard support module is included whole; this binary us
 [[allow]]
 path = "crates/flowtilla-server/src/routes/mod.rs"
 lints = ["clippy::struct_excessive_bools"]
-reason = "ServerConfig: card_share, co_resident, gbnf_grammar and monitor are four separate switches; they do not form states"
+reason = "ServerConfig: card_share, co_resident, gbnf_grammar, monitor and placed_holds are separate switches; they do not form states"
 
 [[allow]]
 path = "crates/flowtilla-server/src/routes/live.rs"

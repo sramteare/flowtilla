@@ -21,7 +21,7 @@ use flowtilla_hw::hardware::{GpuProcess, Snapshot};
 use crate::bounds::{BEST_STEP, NVML_PROCESSES_PER_CARD, VRAM_STEP_MIB};
 use crate::core::state::{Core, FreeReading, Model, OutsideReading};
 use crate::core::transitions::{hold_is_terminal, replica_pid};
-use crate::core::types::{Card, Cards, Effect, Hold, ModelId, PlacementId, ReplicaState};
+use crate::core::types::{Card, Cards, Effect, Hold, ModelId, PlacementId, ReplicaId, ReplicaState};
 use crate::swap_policy::{self, Candidate, ResidentFacts, SwapPolicy};
 
 /// Why the router chose a placement (rule R1.5): what the line it says names.
@@ -321,6 +321,193 @@ fn hold_on(core: &Core, card: Card) -> Option<&Hold> {
     core.holds
         .values()
         .find(|hold| !hold_is_terminal(&hold.state) && hold.cards.contains(&card))
+}
+
+/// Cards for a placed reserve (P6.10 slice 1, beyond parity), or `None` when
+/// no candidate set is eligible: for `count == 1` each single card the router
+/// knows, for `count >= 2` only the set of all known cards when `count`
+/// equals their number. A set is eligible when every card in it is not held
+/// (R1.1, as [`kept_from`] reads it), has no op in flight on a replica whose
+/// cards touch it, is touched by no swap's olds or target, has every touching
+/// resident idle (no running and no queued turn), and is not needed by every
+/// placement of a queued non-resident model. Rank: sets with no resident
+/// first, then sets with only idle residents; within each, the most free
+/// VRAM in the 8 GiB steps [`free_step`] uses, then the lowest card number.
+#[must_use]
+pub fn pick_for_hold(core: &Core, count: u32) -> Option<BTreeSet<Card>> {
+    fn stuck_resident_touches(core: &Core, set: &BTreeSet<Card>) -> bool {
+        core.replicas.iter().any(|(replica_id, replica)| {
+            core.residents.contains(&replica.model)
+                && crate::core::transitions::replica_cannot_end(replica)
+                && set.iter().any(|card| replica_touches(core, *replica_id, *card))
+        })
+    }
+    if count == 0 {
+        return None;
+    }
+    let known = known_cards(core);
+    if known.is_empty() {
+        return None;
+    }
+    let candidates: Vec<BTreeSet<Card>> = if count == 1 {
+        known.iter().map(|card| BTreeSet::from([*card])).collect()
+    } else if usize::try_from(count).is_ok_and(|n| n == known.len()) {
+        vec![known]
+    } else {
+        return None;
+    };
+    let mut eligible: Vec<(BTreeSet<Card>, bool, f64)> = Vec::new();
+    for set in candidates {
+        if stuck_resident_touches(core, &set) {
+            continue;
+        }
+        if let Some(has_resident) = eligible_has_resident(core, &set) {
+            let mut step = BEST_STEP;
+            for card in &set {
+                step = step.min(free_step(core, *card));
+            }
+            eligible.push((set, has_resident, step));
+        }
+    }
+    eligible.sort_by(|(a, a_resident, a_step), (b, b_resident, b_step)| {
+        a_resident
+            .cmp(b_resident)
+            .then_with(|| b_step.total_cmp(a_step))
+            .then_with(|| a.first().copied().cmp(&b.first().copied()))
+    });
+    eligible.into_iter().next().map(|(set, _, _)| set)
+}
+
+pub(crate) fn known_card_count(core: &Core) -> usize {
+    known_cards(core).len()
+}
+
+/// Whether `set` is eligible for a placed hold, and whether any resident
+/// touches it: `None` when any card blocks it.
+fn eligible_has_resident(core: &Core, set: &BTreeSet<Card>) -> Option<bool> {
+    let mut has_resident = false;
+    for card in set {
+        if kept_from(core, *card).is_some() {
+            return None;
+        }
+        if core.ops.values().any(|op| replica_touches(core, op.target, *card)) {
+            return None;
+        }
+        if let Some(swap) = &core.swap {
+            if swap
+                .olds
+                .iter()
+                .chain(std::iter::once(&swap.target))
+                .any(|model| model_touches(core, *model, *card))
+            {
+                return None;
+            }
+        }
+        for resident in &core.residents {
+            if resident_touches(core, *resident, *card) {
+                has_resident = true;
+                if core.running_by.get(resident).copied().unwrap_or(0) > 0 || queued_turns(core, *resident) > 0 {
+                    return None;
+                }
+            }
+        }
+        let mut queued: Vec<ModelId> = Vec::new();
+        for turn_id in &core.queue {
+            if let Some(model) = core.turns.get(turn_id).map(|turn| turn.model) {
+                if !core.residents.contains(&model) && !queued.contains(&model) && core.models.contains_key(&model) {
+                    queued.push(model);
+                }
+            }
+        }
+        if queued.iter().any(|model| placements_all_need(core, *model, *card)) {
+            return None;
+        }
+    }
+    Some(has_resident)
+}
+
+/// Every card the router knows: the cards its free and outside readings
+/// list, its placements and replicas stand on, and its holds stand for.
+fn known_cards(core: &Core) -> BTreeSet<Card> {
+    let mut known = BTreeSet::new();
+    known.extend(core.free.keys().copied());
+    known.extend(core.outside.keys().copied());
+    for placement in core.placements.values() {
+        if let Some(cards) = &placement.cards {
+            known.extend(cards.iter().copied());
+        }
+    }
+    for replica in core.replicas.values() {
+        if let Some(cards) = &replica.cards {
+            known.extend(cards.iter().copied());
+        }
+    }
+    for hold in core.holds.values() {
+        known.extend(hold.cards.iter().copied());
+    }
+    known
+}
+
+/// Whether a replica's cards touch `card`; unknown cards touch everything.
+fn replica_touches(core: &Core, replica: ReplicaId, card: Card) -> bool {
+    match core.replicas.get(&replica).and_then(|entry| entry.cards.as_ref()) {
+        Some(cards) => cards.contains(&card),
+        None => core.replicas.contains_key(&replica),
+    }
+}
+
+/// Whether a resident's standing cards touch `card`; unknown touches all.
+fn resident_touches(core: &Core, model: ModelId, card: Card) -> bool {
+    match standing_cards(core, model) {
+        Some(cards) => cards.contains(&card),
+        None => true,
+    }
+}
+
+/// Whether a model (swap old or target) touches `card`: residents read by
+/// their standing cards, others by any placement (or their replicas when
+/// they have no placements); unknown touches all.
+fn model_touches(core: &Core, model: ModelId, card: Card) -> bool {
+    if core.residents.contains(&model) {
+        return resident_touches(core, model, card);
+    }
+    let Some(entry) = core.models.get(&model) else {
+        return false;
+    };
+    if !entry.placements.is_empty() {
+        return entry
+            .placements
+            .iter()
+            .any(|placement| match placement_cards(core, *placement) {
+                Some(cards) => cards.contains(&card),
+                None => true,
+            });
+    }
+    match queued_cards(core, model) {
+        Some(cards) => cards.contains(&card),
+        None => true,
+    }
+}
+
+/// Whether every placement of `model` needs `card`; with no placements, its
+/// replicas' cards. Unknown cards need it.
+fn placements_all_need(core: &Core, model: ModelId, card: Card) -> bool {
+    let Some(entry) = core.models.get(&model) else {
+        return false;
+    };
+    if entry.placements.is_empty() {
+        return match queued_cards(core, model) {
+            Some(cards) => cards.contains(&card),
+            None => true,
+        };
+    }
+    entry
+        .placements
+        .iter()
+        .all(|placement| match placement_cards(core, *placement) {
+            Some(cards) => cards.contains(&card),
+            None => true,
+        })
 }
 
 /// The placement `svc` loads on now, and why (rule R1.5 `_pick`): of the first

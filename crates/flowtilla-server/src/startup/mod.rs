@@ -84,6 +84,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
         max_payload,
         co_resident: settings.args.co_resident,
         card_share: settings.args.card_share,
+        placed_holds: settings.args.placed_holds,
         stop_drain: std::time::Duration::from_secs(settings.args.stop_drain_s),
         monitor: !settings.args.no_monitor,
         ..ServerConfig::default()
@@ -145,6 +146,7 @@ pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config 
         idle_unload: idle_bound(settings.idle_unload()),
         replace_grace: replace_grace_of(settings.args.replace_grace),
         replace_drain: settings.args.replace_drain,
+        placed_holds: settings.args.placed_holds,
         replace_drain_wait: replace_drain_wait_of(settings.args.replace_drain_wait_s),
         grow_evict_idle: settings.args.grow_evict_idle,
         grow_evict_idle_for: grow_evict_idle_for_of(settings.args.grow_evict_idle_s),
@@ -1995,6 +1997,19 @@ mod tests {
             router_config(&settings).replace_drain,
             "the file key reaches the router"
         );
+    }
+
+    #[test]
+    fn placed_holds_reaches_router_config() {
+        assert!(router_from_words(&["--placed-holds"]).placed_holds);
+        assert!(!router_from_words(&[]).placed_holds);
+        let given = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"placed-holds": true}
+        });
+        let (_cli, settings) = file_settings(&[], &given, "placed-holds-server-section.json");
+        assert!(router_config(&settings).placed_holds, "the file key reaches the router");
     }
 
     #[test]

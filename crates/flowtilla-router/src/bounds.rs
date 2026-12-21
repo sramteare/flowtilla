@@ -53,6 +53,10 @@ pub const HOLD_BEAT_S: Duration = Duration::from_millis(50);
 /// Python: `HOLD_ANSWER_S = 1.0`, `serve/router.py` L43 (rule R2.5).
 pub const HOLD_ANSWER_S: Duration = Duration::from_secs(1);
 
+/// The queue bound of a placed reserve that gave neither a pid nor `wait-s`
+/// (P6.10 slice 1, beyond parity), so a vanished client leaves no orphan.
+pub const PLACE_WAIT_DEFAULT: Duration = Duration::from_secs(3600);
+
 /// How often the actor re-reads the pids the holds carry (rules R2.3, R2.7).
 ///
 /// Python: `HOLD_BEAT_S = 0.05`, `serve/router.py` L41 - "the worker's wait is

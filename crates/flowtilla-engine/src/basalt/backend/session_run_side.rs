@@ -17,12 +17,10 @@ use super::lines::RoutedLine;
 /// (TM9, P523-526) - [`feed_words`] guards them with the task's generation, Python's
 /// `if self.proc is proc` (process.py 525), so a respawn's cell never takes an old
 /// process's line.
-#[allow(clippy::too_many_arguments)] // tools/lint-allows.toml: five side queues and their shared inputs
 pub(super) async fn side(
     info: mpsc::UnboundedReceiver<RoutedLine>,
     conv: mpsc::UnboundedReceiver<RoutedLine>,
     trace: mpsc::UnboundedReceiver<RoutedLine>,
-    cache: mpsc::UnboundedReceiver<RoutedLine>,
     fatal: mpsc::UnboundedReceiver<RoutedLine>,
     figures: ConvFiguresCell,
     tm9: Tm9Cell,
@@ -32,7 +30,6 @@ pub(super) async fn side(
         feed_words(info, tm9, generation),
         feed(conv, figures),
         drain(trace),
-        drain(cache),
         drain(fatal)
     );
 }
