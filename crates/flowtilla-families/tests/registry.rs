@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use flowtilla_engine::basalt::pack::{dialect_for as engine_dialect_for, DialectKind, PackError};
+use flowtilla_engine::basalt::pack::PackError;
 use flowtilla_engine::family::Claim;
 use flowtilla_families::registry::{dialect_for, FAMILIES, NOT_PORTED};
 
@@ -13,11 +13,11 @@ const QWEN35_TEMPLATE: &str = "{% if enable_thinking %}reasoning{% else %}<think
 #[test]
 fn named_archs_select_their_family_by_name() {
     let cases = [
-        ("deepseek41", "deepseek41", DialectKind::DeepSeek41),
-        ("gemma4", "gemma4", DialectKind::Gemma4),
-        ("museglimmer", "museglimmer", DialectKind::MuseGlimmer),
+        ("deepseek41", "deepseek41"),
+        ("gemma4", "gemma4"),
+        ("museglimmer", "museglimmer"),
     ];
-    for (arch, name, kind) in cases {
+    for (arch, name) in cases {
         let Ok(selected) = dialect_for(Some(arch), None, None) else {
             panic!(
                 "named_archs_select_their_family_by_name: dialect_for(Some({arch:?}), None, None) returned an error, a family was expected"
@@ -25,11 +25,6 @@ fn named_archs_select_their_family_by_name() {
         };
         assert_eq!(selected.family.spec().name, name, "arch {arch}");
         assert_eq!(selected.claim, Claim::Named, "arch {arch}");
-        assert_eq!(
-            engine_dialect_for(Some(arch), None, None),
-            Ok(kind),
-            "engine agreement for arch {arch}"
-        );
     }
 }
 
@@ -46,17 +41,12 @@ fn not_ported_archs_refuse_and_mistral5_is_among_them() {
 }
 
 #[test]
-fn unknown_arch_gives_no_dialect_with_the_engine_message() {
-    let Err(families_err) = dialect_for(Some("nope"), None, None) else {
+fn unknown_arch_gives_no_dialect_with_pythons_message() {
+    let Err(err) = dialect_for(Some("nope"), None, None) else {
         panic!("dialect_for(\"nope\") answered a family, NoDialect was expected")
     };
-    let Err(engine_err) = engine_dialect_for(Some("nope"), None, None) else {
-        panic!(
-            "unknown_arch_gives_no_dialect_with_the_engine_message: engine_dialect_for(Some(\"nope\"), None, None) answered a dialect, NoDialect was expected"
-        )
-    };
-    assert_eq!(families_err, engine_err);
-    if let PackError::NoDialect { arch } = families_err {
+    assert_eq!(err.to_string(), "no dialect for architecture 'nope'");
+    if let PackError::NoDialect { arch } = err {
         assert_eq!(arch, "'nope'");
     } else {
         panic!("expected NoDialect");

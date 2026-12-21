@@ -207,6 +207,12 @@ pub struct Built {
 pub trait DynFamily: Send + Sync {
     fn spec(&self) -> &'static DialectSpec;
     fn claims(&self, arch: Option<&str>, template: Option<&str>, protocol: Option<&str>) -> Claim;
+    /// The family's render over the pack's tokenizer sections, on the
+    /// caller's already-leaked tokenizer. A `chat_template.jinja` section
+    /// that is present but not UTF-8 gives `None` for every family, as
+    /// today's `pack_dialect` refused the render in that case (design
+    /// section 7); families that ignore the template still refuse it.
+    fn render_model(&self, tok: &'static Bpe, sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel>;
     /// Build the model over the pack's tokenizer sections.
     ///
     /// # Errors
@@ -228,18 +234,19 @@ impl<F: Family> DynFamily for F {
     fn claims(&self, a: Option<&str>, t: Option<&str>, p: Option<&str>) -> Claim {
         Family::claims(self, a, t, p)
     }
+    fn render_model(&self, tok: &'static Bpe, sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
+        if sections
+            .get("chat_template.jinja")
+            .is_some_and(|bytes| std::str::from_utf8(bytes).is_err())
+        {
+            return None;
+        }
+        Family::render_model(self, tok, sections)
+    }
     fn build(&self, sections: &BTreeMap<String, Vec<u8>>, settings: KitSettings) -> Result<Built, KitError> {
         let kit = self.shape_model(sections, settings)?;
         let tok = kit.tok;
-        // Today's `pack_dialect` refuses the render for a template section that is not UTF-8 (section 7).
-        let template_ok = sections
-            .get("chat_template.jinja")
-            .is_none_or(|b| std::str::from_utf8(b).is_ok());
-        let render = if template_ok {
-            self.render_model(tok, sections).map(Arc::new)
-        } else {
-            None
-        };
+        let render = DynFamily::render_model(self, tok, sections).map(Arc::new);
         Ok(Built {
             sinks: shaper_sinks(Arc::new(kit)),
             tok,

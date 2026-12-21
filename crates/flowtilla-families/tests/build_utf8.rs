@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use flowtilla_engine::basalt::render::caps_json;
-use flowtilla_engine::family::KitSettings;
+use flowtilla_engine::family::{DynFamily, KitSettings};
 use flowtilla_engine::shaping::AnswerRoom;
 use flowtilla_families::registry::FAMILIES;
 
@@ -178,5 +178,25 @@ fn invalid_utf8_template_gives_no_render_and_valid_template_gives_the_right_caps
         "UTF-8 template rule / render caps fail in {} place(s):\n{}",
         failures.len(),
         failures.join("\n")
+    );
+}
+
+#[test]
+fn dyn_family_render_model_refuses_a_non_utf8_template_directly() {
+    // DeepSeek41's `Family::render_model` ignores the sections and always
+    // answers `Some`, so a `None` here is the `DynFamily::render_model`
+    // UTF-8 gate alone, not the family's own template handling.
+    let Some(family) = FAMILIES.iter().find(|family| family.spec().name == "deepseek41") else {
+        panic!("FAMILIES holds deepseek41");
+    };
+    let mut invalid = base_sections();
+    invalid.insert("chat_template.jinja".to_string(), vec![0xff, 0xfe]);
+    let built = match family.build(&base_sections(), settings()) {
+        Ok(built) => built,
+        Err(err) => panic!("deepseek41 builds the lc5b_tok sections: {err}"),
+    };
+    assert!(
+        DynFamily::render_model(*family, built.tok, &invalid).is_none(),
+        "a present non-UTF-8 chat_template.jinja gives DynFamily::render_model None"
     );
 }

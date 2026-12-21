@@ -98,6 +98,7 @@ schedule = [
   "schedule::fail",
   "schedule::pool",
   "schedule::vram",
+  "swap_policy",
 ]
 # `fail` reaches `holds` for R2.1's one setter: a failed hold (F1), a failed head
 # (F5) and a shutdown's release (F11) all move a hold through it. Round 2 added
@@ -128,7 +129,9 @@ schedule = [
 # `schedule::pool`: the swap's phases walk a pool's replicas (P1, S1 steps 3, 5
 # and 7) and a pool leaves `residents` only when every one of them is down.
 "schedule::vram" = ["core", "bounds", "choice", "schedule::fail"]
-choice = ["core", "bounds"]
+choice = ["core", "bounds", "swap_policy"]
+# P6.4: the pure swap victim choice.
+swap_policy = ["core"]
 # Task 8a-8b (plan §6): `placements` is the placement lifecycle around the
 # choice - the `/v1/load` place (F9, R1.10), the `use` that ends the placement
 # left (R1.8) and the death/failed-load steps of F7. It reads the choice (R1.8's

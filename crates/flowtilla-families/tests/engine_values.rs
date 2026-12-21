@@ -2,7 +2,6 @@
 //! `ShapeDialect::of`, `MediaDialect::of`) pinned to the old per-family
 //! values, written from the models crate's constants.
 
-use flowtilla_engine::basalt::pack::DialectKind;
 use flowtilla_engine::basalt::vision::prompt::{self, MediaDialect};
 use flowtilla_engine::shaping::{DialectTexts, ShapeDialect};
 use flowtilla_families::deepseek41::SPEC as DEEPSEEK41_SPEC;
@@ -103,8 +102,6 @@ fn qwen_engine_values_match_the_old_constructors() {
         image_wrap: None,
     };
     assert_media_eq(&flowtilla_families::qwen::engines::basalt::media(), &old_media);
-    assert_eq!(DialectKind::Qwen.video_pad(), QWEN_SPEC.video_pad);
-    assert_eq!(DialectKind::Qwen.video_max_tokens(), QWEN_SPEC.video_max_tokens);
 }
 
 #[test]
@@ -129,8 +126,6 @@ fn qwen4_engine_values_match_the_old_constructors() {
         image_wrap: None,
     };
     assert_media_eq(&flowtilla_families::qwen4::engines::basalt::media(), &old_media);
-    assert_eq!(DialectKind::Qwen4.video_pad(), QWEN4_SPEC.video_pad);
-    assert_eq!(DialectKind::Qwen4.video_max_tokens(), QWEN4_SPEC.video_max_tokens);
 }
 
 #[test]
@@ -155,11 +150,6 @@ fn deepseek41_engine_values_match_the_old_constructors() {
         image_wrap: None,
     };
     assert_media_eq(&flowtilla_families::deepseek41::engines::basalt::media(), &old_media);
-    assert_eq!(DialectKind::DeepSeek41.video_pad(), DEEPSEEK41_SPEC.video_pad);
-    assert_eq!(
-        DialectKind::DeepSeek41.video_max_tokens(),
-        DEEPSEEK41_SPEC.video_max_tokens
-    );
 }
 
 #[test]
@@ -184,8 +174,6 @@ fn gemma4_engine_values_match_the_old_constructors() {
         image_wrap: None,
     };
     assert_media_eq(&flowtilla_families::gemma4::engines::basalt::media(), &old_media);
-    assert_eq!(DialectKind::Gemma4.video_pad(), GEMMA4_SPEC.video_pad);
-    assert_eq!(DialectKind::Gemma4.video_max_tokens(), GEMMA4_SPEC.video_max_tokens);
 }
 
 #[test]
@@ -213,9 +201,4 @@ fn museglimmer_engine_values_match_the_old_constructors() {
         )),
     };
     assert_media_eq(&flowtilla_families::museglimmer::engines::basalt::media(), &old_media);
-    assert_eq!(DialectKind::MuseGlimmer.video_pad(), MUSEGLIMMER_SPEC.video_pad);
-    assert_eq!(
-        DialectKind::MuseGlimmer.video_max_tokens(),
-        MUSEGLIMMER_SPEC.video_max_tokens
-    );
 }

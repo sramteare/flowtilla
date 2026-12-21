@@ -2236,7 +2236,7 @@ fn a_deepseek41_pack_boots_and_generates_through_the_fake() {
     );
     let tails = boot.tails();
     assert!(
-        tails.contains("model fake: dialect DeepSeek41,"),
+        tails.contains("model fake: dialect deepseek41,"),
         "the start-up log names the DeepSeek41 dialect for the model: {tails}"
     );
     let bytes = recording(&dir);
