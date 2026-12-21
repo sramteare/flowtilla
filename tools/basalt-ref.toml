@@ -403,6 +403,7 @@ python = [
 rust = [
   "crates/flowtilla-engine/src/basalt/pack.rs",
   "crates/flowtilla-server/src/main.rs",
+  "crates/flowtilla-server/src/launch.rs",
 ]
 
 [goldens.literals_fixtures]
