@@ -95,8 +95,17 @@ async fn list_monitor(
         return deny;
     }
     let request_id = query_id(uri.query().unwrap_or(""));
+    let list = request_id.is_none();
     match state.hub.gather(request_id).await {
-        Some(data) => json_response(StatusCode::OK, &py_dumps(&data, None)),
+        Some(mut data) => {
+            if list {
+                let running = state.shared.cfg.live_requests.running();
+                if running > 0 || data["in_flight"] == 0 {
+                    data["in_flight"] = Value::from(running);
+                }
+            }
+            json_response(StatusCode::OK, &py_dumps(&data, None))
+        }
         None => json_response(
             StatusCode::NOT_FOUND,
             &py_dumps(&json!({"error": {"message": "request not found"}}), None),

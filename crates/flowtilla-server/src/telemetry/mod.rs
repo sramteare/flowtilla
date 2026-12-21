@@ -225,10 +225,10 @@ struct HubState {
     /// (`serve/server.py` 505 gives each model its own `LogBuffer`-shaped
     /// monitor; the rings are what `GET /api/monitor` reads).
     ///
-    /// Every ring answers `in_flight` 0 until the feed lands: the Python reads
-    /// `len(svc.live_reqs)` per model (`serve/monitor.py` 316), and this build
-    /// has no live-request feed into the hub yet (TM10b-2 wires it), so a
-    /// running request is not counted here.
+    /// Every ring keeps `in_flight` 0 here: the `GET /api/monitor` list route
+    /// fills its top-level value from the live registry instead. Python's
+    /// `serve/monitor.py::Monitor.snapshot` reads `len(svc.live_reqs)` per model,
+    /// and `serve/monitor.py::gather` sums it; the hub does not own that feed.
     monitors: Vec<MonitorRing>,
 }
 

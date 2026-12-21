@@ -698,6 +698,65 @@ fn streamed_chat_refused_after_grant_is_recorded_as_error() {
     );
 }
 
+#[test]
+fn monitor_list_reports_in_flight_while_a_stream_is_running() {
+    let rig = Rig::new("in_flight", &[], &[]);
+    let hold = rig
+        .boot
+        .out_log
+        .parent()
+        .expect("the boot log has a parent")
+        .join("hold");
+    fs::write(&hold, b"").expect("the hold file creates");
+    let port = rig.boot.port;
+    let body = serde_json::to_vec(&chat_body("hi")).expect("the body is JSON");
+    let reply = std::thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            exchange(
+                port,
+                &wire("POST", "/v1/chat/completions", &body),
+                Instant::now() + TEST_BUDGET,
+            )
+        });
+        let listed = loop {
+            let listed = rig.monitor();
+            if listed["in_flight"] == json!(1) {
+                break listed;
+            }
+            assert!(
+                Instant::now() < rig.deadline,
+                "GET /api/monitor never reported one request in flight: {listed} {}",
+                rig.boot.tails()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(listed["in_flight"], json!(1));
+        fs::remove_file(&hold).expect("the hold file is released");
+        let reply = handle.join().expect("the streamed client joins");
+        assert_eq!(
+            reply.status,
+            200,
+            "the stream answers 200: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        reply
+    });
+    assert!(String::from_utf8_lossy(&reply.body).contains("data: [DONE]"));
+    let listed = loop {
+        let listed = rig.monitor();
+        if listed["in_flight"] == json!(0) {
+            break listed;
+        }
+        assert!(
+            Instant::now() < rig.deadline,
+            "GET /api/monitor never reported zero requests in flight: {listed} {}",
+            rig.boot.tails()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(listed["in_flight"], json!(0));
+}
+
 /// (9) A client that disconnects mid-stream: the record still ends,
 /// with `finished_at` set and a state other than `queued`.
 #[test]
