@@ -64,8 +64,9 @@ pub(crate) struct RequestShape {
 /// thinking off, a forced call prefilled onto the prompt bans the block;
 /// without one, `none_effort` decides: a template with its own `none`
 /// level still opens a short block. One dialect rule is NOT applied here
-/// (an LE1 follow-up): `minimal_off` (`serve/service.py 1391-1395`:
-/// `minimal` is off for a template without that level).
+/// (an LE1 follow-up): `minimal_off`
+/// (`serve/service_prompt.py::ServicePrompt.minimal_off`: `minimal` is
+/// off for a template without that level).
 #[must_use]
 pub(crate) fn thinking_of(req: &GenRequest, none_effort: bool, force: Option<&str>) -> bool {
     if req.reasoning.raw {

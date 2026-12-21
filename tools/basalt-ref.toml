@@ -656,9 +656,7 @@ ref = "v0.10.0"
 outputs = ["crates/flowtilla-engine/tests/data/none_effort/thinking_on.json"]
 args = []
 family = "engine"
-python = [
-  "serve/service_prompt.py::ServicePrompt.thinking_on",
-]
+python = ["serve/service_prompt.py::ServicePrompt.thinking_on"]
 rust = [
   "crates/flowtilla-engine/src/shaping/sink/config.rs",
   "crates/flowtilla-engine/src/shaping/shaper.rs",
