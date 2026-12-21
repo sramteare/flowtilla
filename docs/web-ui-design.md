@@ -174,7 +174,7 @@ the Overview's GPU line: the same cards and residents, with VRAM detail, budgets
 | placement per resident (`single`, split, peer) and its cards | state stream `slots[].resident`, `slots[].cards`, `slots[].gpu_mode` |
 | util, temperature, PCIe, total VRAM | state stream `hardware`, `hardware_static` |
 | loaded / unloaded / loading / asleep | state stream `models[]` (or `/v1/models`) |
-| budgets and holds | **missing**: `/v1/cards` names who is over budget but not the budget figure or a hold. New field: per resident `budget_mib`, `used_mib`, `hold` on `/v1/cards` (work item W2; P7.3 names the exact shape) |
+| budgets, holds and waiting placements | `/v1/cards` with `--card-share`: each row's `usage` lists every resident on the card as `{"model", "budget_mib", "used_mib"}` (W2, shipped in P7.3; `budget_mib` is `vram-budget-mib` or null, `used_mib` what its engine pids hold on the card from the last reading, null when unknown). Holds stay the card's `reserved_by`; with `--placed-holds` the answer's `places` and `place_errors` (P6.10) list the placements still waiting, which Cards shows under the boxes |
 
 ### 2.3 Timeline `/timeline` (P7.4)
 
@@ -329,7 +329,7 @@ same PR.
 | id | item | row | done when |
 | --- | --- | --- | --- |
 | W1 | the chat drawer's `api/docs/search` (and `api/salty/config`) calls: remove them, so no 404 shows in the console on load | P4.8 follow-up | a page load on :8000 logs no console error |
-| W2 | `/v1/cards` budget and hold fields per resident (`budget_mib`, `used_mib`, `hold`; exact shape in the P7.3 brief) | P7.3 | the route's tests and the Cards page show them |
+| W2 | `/v1/cards` per-resident `usage` (`model`, `budget_mib`, `used_mib`), with card-share on (shipped, §2.2); holds are the existing `reserved_by` and `places` | P7.3 | the route's tests and the Cards page show them |
 | W3 | swap notes for shrink, grow, grow-evict, a cancelled drain and the card-share fallback ("cannot join"), as `event: "note"` lines on the `flowtilla::swap` target (shipped, §2.3) | P7.4 | the lines land in the events file and the Timeline draws them |
 | W4 | the Requests view is empty on :8000: expected until #354 is live in checkpoint 14; re-check after that checkpoint | P7.7 | requests made after checkpoint 14 show in `/api-monitor` |
 | W5 | a summed `total` key (decode and prefill tok/s, busy, slots, queued) in the state-stream frame only (not `/metrics`), so the page and llm-stats share one definition of the grand totals | P7.7 | a server test: it equals the sum of `live.models[]` |
