@@ -904,17 +904,19 @@ fn joined(parts: &[ContentPart]) -> String {
     text
 }
 
-// ---- the tools (serve/frontend.py 616-637) -----------------------------------------------------
+// ---- the tools (serve/frontend.py::_tool_list) -------------------------------------------------
 
-/// The request's `tools` in the Anthropic shape (basalt @ 0db0a4faa serve/frontend.py 817-818 with
-/// 616-637 `_tool_list`): `name`, `description` (or the empty string) and
-/// `parameters` from `input_schema` (or `{}`). A falsy `tools` offers none.
+/// The request's `tools` in the Anthropic shape (`serve/frontend.py::_tool_list`): `name`,
+/// `description` (or the empty string) and `parameters` from `input_schema` (or `{}`). A falsy
+/// `tools` offers none. MCP tools/list entries are normalized: `inputSchema` becomes
+/// `input_schema` only when `input_schema` is absent.
 ///
 /// # Errors
 ///
 /// `tools must be a list of tool objects, each {shape}`,
-/// `tools[i] has no name: each tool must be {shape}` and
-/// `tools[i] (name): "input_schema" must be an object ...`, the Python's own.
+/// `tools[i] has no name: each tool must be {shape}`,
+/// `tools[i] (name): "input_schema" must be an object ...` and
+/// `tools[i] (name): "input_schema.properties" must be an object ...`, the Python's own.
 fn tools_of_anthropic(fields: &Map<String, Value>) -> Result<Vec<ToolSpec>, String> {
     if !fields.get("tools").is_some_and(truthy) {
         return Ok(Vec::new());
@@ -927,11 +929,24 @@ fn tools_of_anthropic(fields: &Map<String, Value>) -> Result<Vec<ToolSpec>, Stri
         let Some(name) = name else {
             return Err(format!("tools[{index}] has no name: each tool must be {TOOLS_SHAPE}"));
         };
-        // 630-633: a schema that is there must be an object - a string or a list
-        // would otherwise fail on the model's first call of that tool.
-        let parameters = match tool.get("input_schema") {
+        // `serve/frontend.py::_tool_list`: MCP `inputSchema` fills `input_schema`
+        // only when that key is absent. A schema that is there must be an object;
+        // a string or a list would fail on the model's first call of that tool.
+        let schema = tool.get("input_schema").or_else(|| tool.get("inputSchema"));
+        let parameters = match schema {
             None | Some(Value::Null) => json!({}),
-            Some(Value::Object(schema)) => Value::Object(schema.clone()),
+            Some(Value::Object(fields)) => {
+                match fields.get("properties") {
+                    None | Some(Value::Null | Value::Object(_)) => {}
+                    Some(other) => {
+                        return Err(format!(
+                            "tools[{index}] ({name}): \"input_schema.properties\" must be an object, not {}",
+                            python_type(other)
+                        ));
+                    }
+                }
+                Value::Object(fields.clone())
+            }
             Some(other) => {
                 return Err(format!(
                     "tools[{index}] ({name}): \"input_schema\" must be an object (the JSON schema of its \
