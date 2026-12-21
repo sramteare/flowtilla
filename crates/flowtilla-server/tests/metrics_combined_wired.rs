@@ -3,11 +3,15 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, BodyDataStream};
 use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
+use flowtilla_engine::fake::FakeBackend;
+use flowtilla_engine::fake_api::Gate;
+use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::telemetry::assemble::{assemble_metrics, MetricsInput, MetricsQuery};
 use flowtilla_server::testing::{fake_backend, TestServer};
 use futures_util::TryStreamExt;
@@ -227,6 +231,93 @@ async fn metrics_route_lists_loaded_models_when_co_resident() {
     assert!(
         named["live"].get("models").is_none(),
         "named ?model= is not combined: {named}"
+    );
+}
+
+#[tokio::test]
+async fn combined_metrics_route_models_carry_running_and_queued_while_a_request_is_in_flight() {
+    // Reuse the co-resident setup of
+    // `metrics_route_lists_loaded_models_when_co_resident`, but hold A's
+    // generation on a gate so a request stays in flight deterministically:
+    // `engine.generating() == 1` proves the grant has landed, and the
+    // gate keeps it there until this test releases it.
+    let gate = Gate::new();
+    let a = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let server = TestServer::start_with(
+        &["A", "B"],
+        vec![Arc::clone(&a) as Arc<dyn ReplicaBackend>, fake_backend("B")],
+        |cfg| {
+            cfg.co_resident = true;
+            cfg.queue_beat = Duration::from_secs(1);
+        },
+    )
+    .await
+    .expect("server");
+    server.raise().await.expect("the engines start");
+    let driver = server.driver();
+    let held = tokio::spawn(async move {
+        driver
+            .post(
+                "/v1/chat/completions",
+                json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]}),
+            )
+            .await
+    });
+    let mut reached_engine = false;
+    for _ in 0..300 {
+        if a.generating() == 1 {
+            reached_engine = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(reached_engine, "the request never reached the engine");
+    let mut seen = false;
+    let mut last = Value::Null;
+    for _ in 0..50 {
+        let (status, body) = server.get_json("/metrics").await;
+        assert_eq!(status, 200, "{body}");
+        last = body.clone();
+        let Some(models) = body["models"].as_array() else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        if models.len() != 2 || body["live"]["models"].as_array().is_none_or(|m| m.len() != 2) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        }
+        let row = |name: &str| models.iter().find(|row| row["id"] == json!(name));
+        if row("A").is_some_and(|row| row["running"].as_i64().is_some_and(|n| n >= 1)) {
+            for row in models {
+                assert!(
+                    row.get("running").is_some_and(Value::is_number),
+                    "every models row has running: {body}"
+                );
+                assert!(
+                    row.get("queued").is_some_and(Value::is_number),
+                    "every models row has queued: {body}"
+                );
+            }
+            assert!(
+                row("A").expect("A row")["running"].as_i64().is_some_and(|n| n >= 1),
+                "the generating model is running: {body}"
+            );
+            assert_eq!(row("B").expect("B row")["running"], json!(0), "B is idle: {body}");
+            assert!(row("B").expect("B row")["queued"].is_number(), "{body}");
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    gate.release();
+    let (held_status, held_body) = tokio::time::timeout(Duration::from_secs(10), held)
+        .await
+        .expect("the held request finishes")
+        .expect("the held request task joins");
+    assert_eq!(held_status, 200, "{held_body}");
+    assert!(
+        seen,
+        "no /metrics read saw A running >= 1 while its request was in flight; last: {last}"
     );
 }
 

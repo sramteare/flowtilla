@@ -9,6 +9,12 @@ LOW review findings that did not block a commit. Newest first.
   order of the loaded models), because Flowtilla's router keeps `residents` in load order (design rule T12) and the
   server has no view of it. True parity needs a router last-granted view. Display only; equal-time ties in
   `loaded_requests` follow the same order.
+- Pool slot numbering (DeepSeek review of the same PR): v0.10.0 numbers a pool's slots across the pool
+  (`serve/router_status.py::RouterStatus._pool_slots` and `_slot_offsets`: a replica's request and slot rows get
+  the replica's offset added), in `requests`, `slots` and the combined `loaded_requests`. The Rust pool merge was
+  ported from basalt @ 0db0a4faa, before that renumbering, so pooled inputs keep each replica's own slot numbers.
+  The live input never builds pools (`router_object` writes `pools: {}`), so the live server is not affected;
+  port `_pool_slots`/`_slot_offsets` into the pool merge with a pooled golden when pools go live.
 
 ## swap_log task id under plain cargo test (2026-12-21, found while testing #319)
 

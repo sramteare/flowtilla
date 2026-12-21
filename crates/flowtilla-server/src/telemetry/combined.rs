@@ -117,13 +117,17 @@ fn pool_run_state(c: &CombinedModel, now: f64) -> Value {
     members.extend(c.replicas.iter());
     let mut best: Option<Value> = None;
     let mut best_rank = usize::MAX;
-    let mut rates: Vec<f64> = Vec::new();
+    // One running sum in lead-then-replicas order, as Python's
+    // `serve/router_status.py::RouterStatus._run_state` sums `rates`.
+    let mut rate_sum = 0.0;
+    let mut any_rate = false;
     for member in &members {
         let run = run_state(member, now);
         if let Value::Object(obj) = &run {
             if let Some(Value::Number(tok)) = obj.get("tok_s") {
                 if let Some(rate) = tok.as_f64() {
-                    rates.push(rate);
+                    rate_sum += rate;
+                    any_rate = true;
                 }
             }
             let rank = obj
@@ -143,10 +147,10 @@ fn pool_run_state(c: &CombinedModel, now: f64) -> Value {
     if let Value::Object(obj) = &mut best {
         obj.insert(
             "tok_s".to_owned(),
-            if rates.is_empty() {
-                Value::Null
+            if any_rate {
+                num_value(py_round1(rate_sum))
             } else {
-                num_value(py_round1(rates.iter().sum()))
+                Value::Null
             },
         );
     }
@@ -263,11 +267,18 @@ pub fn apply_combined(m: &mut Map<String, Value>, shown: &str, max_loaded: i64, 
     if max_loaded <= 1 {
         return;
     }
-    let rate: f64 = active
-        .iter()
-        .filter(|c| c.model != shown)
-        .map(|c| c.run.tok_s + c.replicas.iter().map(|rep| rep.tok_s).sum::<f64>())
-        .sum();
+    // One flat running sum, starting from 0.0, over every other active
+    // model in order: its lead's `tok_s`, then each replica's - as
+    // `serve/router_status.py::RouterStatus.metrics` sums the
+    // `telemetry_extra()` rates of `replicas_for` members. Grouping
+    // each model's subtotal first would round differently.
+    let mut rate = 0.0;
+    for c in active.iter().filter(|c| c.model != shown) {
+        rate += c.run.tok_s;
+        for rep in &c.replicas {
+            rate += rep.tok_s;
+        }
+    }
     if rate > 0.0 {
         if let Some(Value::Object(live)) = m.get("live").cloned() {
             let mut live = live;
@@ -459,6 +470,41 @@ mod tests {
             .filter_map(|r| r.get("id").and_then(Value::as_str))
             .collect();
         assert_eq!(ids, ["b_90", "a_50", "a_no_time", "b_no_time"]);
+    }
+
+    #[test]
+    fn others_rate_is_one_flat_sum_not_per_model_subtotals() {
+        // B (lead 0.1, replicas 0.2 and 0.3) then C (0.25), shown A idle.
+        // A flat sum reaches 0.8500000000000001 and rounds to 0.9; adding
+        // B's subtotal first gives 0.85 (binary 0.84999...) and rounds to
+        // 0.8. (The review's 0.65 for C gives 1.25 either way, so C is
+        // 0.25 here to make the order observable; B is as specified.)
+        let mut m = Map::new();
+        m.insert("live".to_owned(), json!({"state": "idle", "tok_s": 0.0}));
+        let idle = |tok_s: f64| input(json!({}), vec![], false, true, false, tok_s);
+        let active = vec![
+            CombinedModel {
+                model: "a".to_owned(),
+                run: idle(0.0),
+                replicas: Vec::new(),
+                history: Vec::new(),
+            },
+            CombinedModel {
+                model: "b".to_owned(),
+                run: idle(0.1),
+                replicas: vec![idle(0.2), idle(0.3)],
+                history: Vec::new(),
+            },
+            CombinedModel {
+                model: "c".to_owned(),
+                run: idle(0.25),
+                replicas: Vec::new(),
+                history: Vec::new(),
+            },
+        ];
+        apply_combined(&mut m, "a", 3, &active, 100.0);
+        assert_eq!(m["live"]["tok_s"], json!(0.9), "{m:?}");
+        assert_eq!(m["live"]["state"], json!("generating"), "{m:?}");
     }
 
     #[test]
