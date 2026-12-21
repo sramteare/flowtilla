@@ -2529,13 +2529,8 @@ fn basalt_backend(
     // and NEVER removed. `XDG_CACHE_HOME` is NOT read.
     let cache_dir = basalt_cache_dir(&|key| std::env::var(key).ok(), &info)
         .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
-    let selection = select_and_build(
-        Path::new(&spec.entry.path),
-        &info,
-        kit_settings(model),
-        basalt_vision_word(spec, model),
-    )
-    .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
+    let selection = select_and_build(&info, kit_settings(model), basalt_vision_word(spec, model))
+        .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
     let dialect_name = selection.dialect_name;
     let sinks = selection.sinks;
     let kit_tok = selection.tok;

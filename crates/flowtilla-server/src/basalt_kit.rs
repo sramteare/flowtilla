@@ -263,7 +263,6 @@ pub struct Selection {
 /// `check_pack` refusal, and `the pack's tokenizer: {err}` for a kit the
 /// pack's tokenizer cannot build.
 pub fn select_and_build(
-    _pack_path: &Path,
     info: &PackInfo,
     settings: KitSettings,
     vision_word: Option<&str>,

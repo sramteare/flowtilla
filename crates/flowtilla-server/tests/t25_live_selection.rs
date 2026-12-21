@@ -76,7 +76,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn record_pack(path: &Path) -> Result<Value, String> {
     let pack = Pack::open(path).map_err(|err| format!("the pack {} opens: {err}", path.display()))?;
     let info = pack_info(&pack, None).map_err(|err| format!("the pack {} reads: {err}", path.display()))?;
-    let selection = select_and_build(path, &info, settings_high(), Some("dynamic"))
+    let selection = select_and_build(&info, settings_high(), Some("dynamic"))
         .map_err(|err| format!("the pack {} selects: {err}", path.display()))?;
     let mut entry = Map::new();
     entry.insert("dialect_name".to_string(), json!(selection.dialect_name));
@@ -133,15 +133,15 @@ fn record_pack(path: &Path) -> Result<Value, String> {
     let mut vision = Map::new();
     vision.insert(
         "dynamic".to_string(),
-        recorded_ok(select_and_build(path, &info, settings_high(), Some("dynamic")).map(|_| ())),
+        recorded_ok(select_and_build(&info, settings_high(), Some("dynamic")).map(|_| ())),
     );
     vision.insert(
         "off".to_string(),
-        recorded_ok(select_and_build(path, &info, settings_high(), Some("off")).map(|_| ())),
+        recorded_ok(select_and_build(&info, settings_high(), Some("off")).map(|_| ())),
     );
     vision.insert(
         "none".to_string(),
-        recorded_ok(select_and_build(path, &info, settings_high(), None).map(|_| ())),
+        recorded_ok(select_and_build(&info, settings_high(), None).map(|_| ())),
     );
     entry.insert("vision_check".to_string(), Value::Object(vision));
     Ok(Value::Object(entry))
