@@ -38,15 +38,17 @@ pub fn facts(line: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `auto flags: ...`, printed once before READY (process.py:117).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CacheValue {
-    /// Python's `int` result.
-    Int(i64),
+    /// Python's `int`. The engine prints these with `%zu`/`%llu`, so `u64` holds every value it can
+    /// send. An all-digit value past `u64::MAX` (which the engine cannot print) is a refusal here,
+    /// where Python returns a bigger int: `rust_differs`.
+    Int(u64),
     /// A value Python leaves as a string.
     Text(String),
 }
 
+/// Why a `CACHE CLEAR` answer is not figures: the engine's refusal or Python's `int()` error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CacheRefusal {
     /// The engine's `CACHE ERR` refusal.
@@ -205,14 +207,14 @@ fn cache_value(text: &str) -> Result<CacheValue, CacheRefusal> {
     if text.is_empty() || !text.chars().all(py_isdigit) {
         return Ok(CacheValue::Text(text.to_string()));
     }
-    let mut value = 0_i64;
+    let mut value = 0_u64;
     for c in text.chars() {
         let Some(digit) = py_decimal_digit(c) else {
             return Err(bad_number(text));
         };
         value = value
             .checked_mul(10)
-            .and_then(|n| n.checked_add(i64::from(digit)))
+            .and_then(|n| n.checked_add(u64::from(digit)))
             .ok_or_else(|| bad_number(text))?;
     }
     Ok(CacheValue::Int(value))
@@ -245,6 +247,7 @@ pub fn cache_answer(line: &str) -> Result<Vec<(String, CacheValue)>, CacheRefusa
     Ok(out)
 }
 
+/// `auto flags: ...`, printed once before READY (process.py:117).
 pub const AUTO_FLAGS: &str = "auto flags: ";
 
 /// The newest verified engine version: the newest range's start in

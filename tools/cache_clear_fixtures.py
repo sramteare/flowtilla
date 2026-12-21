@@ -62,6 +62,9 @@ LINES = [
     "CACHE a=b=c\n",
     "  CACHE   a=1   \n",
     "CACHE\n",
+    "CACHE n=9223372036854775808\n",
+    "CACHE n=18446744073709551615\n",
+    "CACHE n=18446744073709551616\n",
 ]
 
 ROUTE_LINES = ["CACHE a=1", "CACHE", "CACHEX a=1", " CACHE a=1", "TRACE path=x"]

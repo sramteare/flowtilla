@@ -118,6 +118,33 @@
    "writes": [
     "CACHE CLEAR\n"
    ]
+  },
+  {
+   "line": "CACHE n=9223372036854775808\n",
+   "result": {
+    "n": 9223372036854775808
+   },
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "line": "CACHE n=18446744073709551615\n",
+   "result": {
+    "n": 18446744073709551615
+   },
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
+  },
+  {
+   "line": "CACHE n=18446744073709551616\n",
+   "result": {
+    "n": 18446744073709551616
+   },
+   "writes": [
+    "CACHE CLEAR\n"
+   ]
   }
  ],
  "decimal_ranges": [

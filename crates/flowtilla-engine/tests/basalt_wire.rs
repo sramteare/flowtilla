@@ -776,6 +776,9 @@ fn control_commands() {
     );
 }
 
+/// The `rust_differs` case documented on `CacheValue::Int`.
+const CACHE_RUST_DIFFERS: &[&str] = &["CACHE n=18446744073709551616\n"];
+
 #[test]
 fn cache_clear_answers_match_the_python_golden() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/cache_clear/answers.json");
@@ -783,6 +786,21 @@ fn cache_clear_answers_match_the_python_golden() {
     for row in golden["answers"].as_array().unwrap() {
         let line = row["line"].as_str().unwrap();
         let got = cache_answer(line);
+        if CACHE_RUST_DIFFERS.contains(&line) {
+            let object = row
+                .get("result")
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("{line:?}: expected Python integer result"));
+            assert!(
+                !object.is_empty() && object.values().all(Value::is_number),
+                "{line:?}: expected Python integer figures"
+            );
+            assert!(
+                matches!(&got, std::result::Result::Err(CacheRefusal::BadNumber(_))),
+                "{line:?}"
+            );
+            continue;
+        }
         if let Some(result) = row.get("result") {
             let got = got.unwrap();
             let object = result.as_object().unwrap();
@@ -802,7 +820,7 @@ fn cache_clear_answers_match_the_python_golden() {
             for (key, value) in got {
                 let expected = object.get(&key).unwrap();
                 match value {
-                    CacheValue::Int(got) => assert_eq!(expected.as_i64(), Some(got), "{line:?}: {key}"),
+                    CacheValue::Int(got) => assert_eq!(expected.as_u64(), Some(got), "{line:?}: {key}"),
                     CacheValue::Text(got) => {
                         assert_eq!(expected.as_str(), Some(got.as_str()), "{line:?}: {key}");
                     }
