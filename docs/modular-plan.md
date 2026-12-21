@@ -223,7 +223,7 @@ Gate:
   checkpoint 8 (the models-crate paths got no wrappers, since models cannot depend on families; every user moved).
 - [x] T2.3 Move DeepSeek41. Merged into integration as #294 (2026-12-20), live with checkpoint 10.
 - [x] T2.4 Move Gemma 4 and Muse Glimmer. Merged into integration as #301 (2026-12-21), with the manifest rust paths; goes live with checkpoint 11.
-- [ ] T2.5 (EU2, EU3 and EU8 are done) Delete `DialectKind`, `RenderTemplate` and every per-family dispatch:
+- [x] T2.5 Merged as #308 (2026-12-21), with its clippy fix #312; live with checkpoint 11. The pin test on the three live packs passes; the start-up log names each dialect by its spec name. (EU2, EU3 and EU8 are done) Delete `DialectKind`, `RenderTemplate` and every per-family dispatch:
   - the `match`es in `server/main.rs` and `basalt_kit.rs`, and `template_source_of`;
   - the render arms in `render.rs` and the media lookup in `session_run_media.rs`;
   - the `DialectTexts` and `ShapeDialect` constructors;
@@ -232,8 +232,8 @@ Gate:
   - the effort hooks and `caps_json`.
 
   Glimmer's vision check becomes its `check_pack`.
-- [ ] T2.6 Delete the wrappers, after the canary, in their own PR.
-- [ ] T2.7 Acceptance: port ERNIE from its parked commit onto the registry. This adds a family, so it is outside the
+- [ ] T2.6 Delete the wrappers, after the canary, in their own PR. Unblocked (2026-12-21): T2.5 has run live since checkpoint 11.
+- [ ] T2.7 Acceptance: port ERNIE from its parked commit onto the registry. In review (2026-12-21): goldens from v0.10.0 (52 render, 144 parser cases), fix round 1 done (Python-JSON values), check.sh fast green, waiting on its DeepSeek review. This adds a family, so it is outside the
   no-behaviour rule.
   - Allowed files: `crates/flowtilla-families/src/ernie55/**`, one line in `families/src/registry.rs`, one `mod` line
     in `families/src/lib.rs`, ERNIE's test data, and its family test. Any other file fails T2.7.
@@ -249,7 +249,7 @@ Gate:
 
 ## Phase 3: Basalt launch out of `main.rs`
 
-- [ ] T3.1 (waits for T2.5; EU2, EU3 and EU8 are done) Move the Basalt launch code out of `server/main.rs` (6.9k lines) into a
+- [ ] T3.1 In review (2026-12-21): the launch code moves to `crates/flowtilla-server/src/launch.rs`. (waits for T2.5; EU2, EU3 and EU8 are done) Move the Basalt launch code out of `server/main.rs` (6.9k lines) into a
   module in `flowtilla-server`, as a move with no logic change.
   - What moves: `basalt_backend` and its helpers (`template_source_of`, `grammar_on`, `kit_settings`,
     `basalt_cache_dir` and the rest of that block), plus `CheckedBackend` and the Basalt arm of `check_model`.
@@ -267,7 +267,7 @@ Gate:
 
 Each family is done only when the user decides to serve that model, as a family directory under T2.7's gate.
 
-- [ ] T4.0 Shared capabilities for the remaining families, each in its own PR, before the family that needs it: the
+- [ ] T4.0 (2026-12-21: the `mistral5` and `tekken` pre-tokenizers are merged as #320, with Python goldens, and checked against the real Mistral 5 Nano pack; the rest remain) Shared capabilities for the remaining families, each in its own PR, before the family that needs it: the
   `PRE_TOKENIZERS` entries Python has and Rust lacks (`mistral5`, `tekken`, `hy_v4`, `inkling2`, `glm4`, `glm5`, and
   Gemma 4's SentencePiece path if it is not already covered), and any Jinja or JSON writer feature a family's goldens
   need.
@@ -276,7 +276,7 @@ Each family is done only when the user decides to serve that model, as a family 
   which has hand-written tests only, no Python goldens.
 - [ ] T4.3 Hy4-flash (was P4.5).
 - [ ] T4.4 Inkling 2 (was P4.6).
-- [ ] T4.5 Mistral 5 (in Basalt v0.10.0's `dialect_for`).
+- [ ] T4.5 Mistral 5 (in Basalt v0.10.0's `dialect_for`). In progress (2026-12-21): the user decided to serve Mistral 5 Nano Preview (NemoChonk), first for the live swap test and then as coder and reviewer. Session `t45-mistral5`. Done so far: the renderer, parser and tokenizer goldens (the tokenizer matches Python on the real pack), with their reviews. The pack has been downloaded and a Basalt build with `mistral5` exists. Left: the family directory and its registry line (after T2.7), and the GPU check.
 
 Gate (per family): Python-made goldens for render, parser and tokenizer; one real-model GPU check.
 
