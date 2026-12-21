@@ -20,7 +20,23 @@ LOW review findings that did not block a commit. Newest first.
 
 ## Named flakes (2026-12-21)
 
-- `flowtilla-engine::process_p1_stop::a_leader_reaped_before_the_ladder_still_loses_its_worker`: one failure in a full gate on 2026-12-21 (status Stuck after 0.041 s, far under the test's 2 s / 5 s stop bounds, so a race in the stop ladder or the test's stdin handshake, not timing); green alone 3/3 and in six other recent full gates; pre-existing (the stop code and this test last changed 2026-12-19). For the engine-stop owner.
+- `flowtilla-engine::process_p1_stop::a_leader_reaped_before_the_ladder_still_loses_its_worker` - parked, pre-existing
+  (the stop code and this test last changed 2026-12-19; #333 changed no engine source). One failure in one full gate on
+  2026-12-21: `stop` answered `StopOutcome::Stuck` and the test failed after 0.041 s. For the engine-stop owner.
+  - Not reproduced: 0 of 300 runs of the test alone under 32 CPU burners, and 0 failures in 9 full
+    `cargo nextest run -p flowtilla-engine` runs (12,708 tests).
+  - 0.041 s is a normal run's length (about 0.05 s), not a cut-short one: on this path the leader is already reaped when
+    `stop` starts, and the ladder normally skips both rungs and answers `Killed`.
+  - Hypothesis: `stop` (`crates/flowtilla-engine/src/process/stop.rs::stop`) answers `Stuck` that fast only through a
+    non-empty `refused` list; `gone()` cannot flip back to false (start times are checked and a zombie counts as dead),
+    and a slow path would take the 2 s / 5 s bounds. So a member was still alive at the TERM check (the group `KILL` sent
+    at the leader's exit had not landed yet), the TERM rung ran, the worker was gone by the KILL check, and one signal of
+    that TERM rung (`crates/flowtilla-engine/src/process/signal.rs::rung`) returned an error other than the "gone" errors
+    `is_gone` accepts. Which errno, and on which target (the member's pidfd or the leader's), is unknown; the failing log
+    was overwritten.
+  - Next step when it recurs: keep the gate's test log; log the refused pid and errno in `stop` before answering `Stuck`.
+  - Python: `serve/engine/process.py::ProcessEngine.close` only signals the leader (QUIT, terminate, kill) and has no
+    process-tree logic or matching test: this guards a Rust-only rule (review R3).
 
 ## Engine-death lines (2026-12-21)
 
