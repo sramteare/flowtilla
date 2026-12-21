@@ -91,14 +91,20 @@ async fn drive(
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The page: `GET /api-monitor` with no key at all answers 200 - the page is
-/// inert without the data, so it needs no key (`serve/handler.py` 497).
+/// The page: `GET /api-monitor` with no key at all answers 200 - the shell
+/// page is inert without the data, so it needs no key
+/// (`serve/handler.py::make_handler`, `Handler.do_GET`). In v0.10.0 there is
+/// no separate monitor page: the shell `index.html` serves `/api-monitor`,
+/// so the answer is its bytes and its `<title>Flowtilla</title>`.
 #[tokio::test]
 async fn the_page_answers_without_a_key() {
     let app = keyed_app();
     let (status, body) = drive(&app, Method::GET, "/api-monitor", &[], Body::empty()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("<title>Flowtilla requests</title>"));
+    assert!(body.contains("<title>Flowtilla</title>"));
+    let disk = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/index.html"))
+        .expect("the shell page on disk");
+    assert_eq!(body, disk, "the body is the shell index.html on disk");
 }
 
 /// The data: `GET /api/monitor` with no key answers 401 - then the page shows
