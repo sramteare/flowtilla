@@ -791,7 +791,7 @@ const MP4_DATA: &str = "data:video/mp4;base64,AAAA";
 // URL are refused with the `documents.py` text, param null and code null,
 // instead of dropped: a part silently gone would answer a question that was
 // asked of the document. A video part is carried: `_parts_of` keeps it as a
-// video item (`serve/frontend.py` 216-241) and IR-13's `ContentPart::Video`
+// video item (`serve/frontend.py::_video_item`) and IR-13's `ContentPart::Video`
 // carries it, so a video is compared, not refused.
 //
 // An `input_file` with neither `file_data` nor `file_url` is still the Python's
@@ -2195,7 +2195,7 @@ fn an_unknown_content_part_kind_fails_the_comparison() {
 /// refusal, param and code null. It is not a corpus case: outside a
 /// `sources()` context the Python answers a bare `ValueError` - no param, no
 /// code, no status, no kind - whose text depends on the server's own
-/// `--image-url-host` policy (`serve/api/documents.py` 84-91, 125-127), so
+/// `--image-url-host` policy (`serve/api/documents.py::_fetch`, `::_anthropic`), so
 /// there is no stable Python golden to record for it; the Rust port fetches
 /// no URL and refuses with its own `documents.py` text instead.
 #[test]

@@ -197,7 +197,7 @@ fn documents_expand_through_the_decoded_messages() {
     let req = chat(json!({"messages": [{"role": "user", "content": [
         {"type": "text", "text": "hi"},
         {"type": "file", "file": {"filename": "a.pdf", "file_data": "aGk="}}]}]}))
-        .expect("a chat body with a text document must translate");
+    .expect("a chat body with a text document must translate");
     assert!(req.render_ok, "a text document renders");
     match &req.input {
         Prompt::Messages(messages) => assert_eq!(
@@ -212,12 +212,14 @@ fn documents_expand_through_the_decoded_messages() {
     // An `input_file` part alone: the bare frame.
     let req = chat(json!({"messages": [{"role": "user", "content": [
         {"type": "input_file", "filename": "a.pdf", "file_data": "aGk="}]}]}))
-        .expect("a chat body with a text document must translate");
+    .expect("a chat body with a text document must translate");
     assert!(req.render_ok, "a text document renders");
     match &req.input {
         Prompt::Messages(messages) => assert_eq!(
             messages[0].content,
-            vec![ContentPart::Text("<document name=\"a.pdf\">\nhi\n</document>".to_string())]
+            vec![ContentPart::Text(
+                "<document name=\"a.pdf\">\nhi\n</document>".to_string()
+            )]
         ),
         Prompt::Text(_) | Prompt::Tokens(_) => panic!("expected messages"),
     }
@@ -226,13 +228,14 @@ fn documents_expand_through_the_decoded_messages() {
     let err = chat(json!({"messages": [{"role": "user", "content": {
         "type": "document",
         "source": {"type": "base64", "media_type": "application/pdf", "data": "aGk="}}}]}))
-        .expect_err("a non-PDF claiming to be one is refused");
+    .expect_err("a non-PDF claiming to be one is refused");
     assert_eq!(err, "document 'document' is not a PDF (it does not start with %PDF-)");
     // A double-encoded `messages`: a STRING holding the JSON list. The
     // expansion must see the `file` part inside it, not miss it behind the
     // string - and it has no `file` object, so it is refused.
-    let err = chat(json!({"messages": "[{\"role\":\"user\",\"content\":[{\"type\":\"file\",\"filename\":\"a.pdf\"}]}]"}))
-        .expect_err("a file part with no file object is refused");
+    let err =
+        chat(json!({"messages": "[{\"role\":\"user\",\"content\":[{\"type\":\"file\",\"filename\":\"a.pdf\"}]}]"}))
+            .expect_err("a file part with no file object is refused");
     assert_eq!(err, "a file part needs a \"file\" object with file_data");
     // A plain text chat stays renderable.
     let req = chat(json!({"messages": [{"role": "user", "content": "hi"}]})).expect("a valid chat body must translate");

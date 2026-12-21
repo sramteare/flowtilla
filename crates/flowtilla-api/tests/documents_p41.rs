@@ -59,10 +59,8 @@ fn nonprintable_ranges_match_the_golden_table() {
         .map(|pair| {
             let pair = pair.as_array().expect("a range is a pair");
             (
-                u32::try_from(pair[0].as_u64().expect("range lo is a number"))
-                    .expect("range lo fits in u32"),
-                u32::try_from(pair[1].as_u64().expect("range hi is a number"))
-                    .expect("range hi fits in u32"),
+                u32::try_from(pair[0].as_u64().expect("range lo is a number")).expect("range lo fits in u32"),
+                u32::try_from(pair[1].as_u64().expect("range hi is a number")).expect("range hi fits in u32"),
             )
         })
         .collect();

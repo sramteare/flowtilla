@@ -1234,7 +1234,7 @@ fn gather_part(part: &Map<String, Value>, param: &str, parts: &mut Vec<Value>) -
             // 98-103) rebuilds the part as `{"fps"?, "max_frames"? (only a key
             // the request carries), "type": "input_video", "video_url": <the
             // string>}` and hands it to `_parts_of`, whose `_video_item`
-            // (basalt @ 0db0a4faa `serve/frontend.py` 216-241) reads the source
+            // (`serve/frontend.py::_video_item`) reads the source
             // and the sampling off that one part - so the only holder is the
             // part itself, and a `fps`/`max_frames` is kept iff the request
             // carried the key.

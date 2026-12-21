@@ -1382,7 +1382,9 @@ fn a_document_block_is_expanded_in_a_message_and_a_file_block_is_dropped() {
         {"type": "document", "source": {"type": "base64", "media_type": "text/plain", "data": "AA=="}}]}]}));
     assert_eq!(
         messages_of(&request)[0].content,
-        vec![ContentPart::Text("<document name=\"document\">\n\n</document>".to_string())]
+        vec![ContentPart::Text(
+            "<document name=\"document\">\n\n</document>".to_string()
+        )]
     );
     // Beside a text part: set off by blank lines on the side facing it.
     let request = translates(json!({"messages": [{"role": "user", "content": [
@@ -1445,19 +1447,25 @@ fn a_document_block_is_expanded_in_a_message_and_a_file_block_is_dropped() {
 }
 
 /// A document block inside a `tool_result`'s content is expanded where `_parts_of`
-/// expands it (basalt @ 0db0a4faa `serve/frontend.py` 811-813).
+/// expands it (`serve/frontend.py::anthropic_to_messages`).
 #[test]
 fn a_document_block_is_expanded_in_a_tool_result() {
     // `_parts_of` runs on a tool result's content itself, so all three
     // spellings expand there, each in its own shape.
     let frame = "<document name=\"document\">\nDOC\n</document>";
     for (kind, part) in [
-        ("document", json!({"type": "document", "source": {"type": "text", "data": "DOC"}})),
+        (
+            "document",
+            json!({"type": "document", "source": {"type": "text", "data": "DOC"}}),
+        ),
         (
             "file",
             json!({"type": "file", "file": {"file_data": "data:text/plain;base64,RE9D"}}),
         ),
-        ("input_file", json!({"type": "input_file", "file_data": "data:text/plain;base64,RE9D"})),
+        (
+            "input_file",
+            json!({"type": "input_file", "file_data": "data:text/plain;base64,RE9D"}),
+        ),
     ] {
         let request = translates(json!({"messages": [
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
@@ -1483,11 +1491,11 @@ fn a_document_block_is_expanded_in_a_tool_result() {
     }
     // Malformed documents answer the expansion's own refusal.
     for (part, expected) in [
+        (json!({"type": "document"}), "a document block needs a source object"),
         (
-            json!({"type": "document"}),
-            "a document block needs a source object",
+            json!({"type": "file"}),
+            "a file part needs a \"file\" object with file_data",
         ),
-        (json!({"type": "file"}), "a file part needs a \"file\" object with file_data"),
         (
             json!({"type": "input_file"}),
             "a input_file part needs file_data (a data: URL with the file's bytes) or file_url",
@@ -1516,21 +1524,25 @@ fn a_document_block_is_expanded_in_a_tool_result() {
 }
 
 /// A document block in `system` is expanded where `_parts_of` would have
-/// expanded it (basalt @ 0db0a4faa `serve/frontend.py` 775-779).
+/// expanded it (`serve/frontend.py::anthropic_to_messages`).
 #[test]
 fn a_document_block_is_expanded_in_system() {
     let frame = "<document name=\"document\">\nDOC\n</document>";
     for (kind, part) in [
-        ("document", json!({"type": "document", "source": {"type": "text", "data": "DOC"}})),
+        (
+            "document",
+            json!({"type": "document", "source": {"type": "text", "data": "DOC"}}),
+        ),
         (
             "file",
             json!({"type": "file", "file": {"file_data": "data:text/plain;base64,RE9D"}}),
         ),
-        ("input_file", json!({"type": "input_file", "file_data": "data:text/plain;base64,RE9D"})),
+        (
+            "input_file",
+            json!({"type": "input_file", "file_data": "data:text/plain;base64,RE9D"}),
+        ),
     ] {
-        let request = translates(
-            json!({"system": [part.clone()], "messages": [{"role": "user", "content": "u"}]})
-        );
+        let request = translates(json!({"system": [part.clone()], "messages": [{"role": "user", "content": "u"}]}));
         assert_eq!(
             messages_of(&request)[0].content,
             vec![ContentPart::Text(frame.to_string())],
@@ -1558,11 +1570,11 @@ fn a_document_block_is_expanded_in_system() {
         );
     }
     for (part, expected) in [
+        (json!({"type": "document"}), "a document block needs a source object"),
         (
-            json!({"type": "document"}),
-            "a document block needs a source object",
+            json!({"type": "file"}),
+            "a file part needs a \"file\" object with file_data",
         ),
-        (json!({"type": "file"}), "a file part needs a \"file\" object with file_data"),
         (
             json!({"type": "input_file"}),
             "a input_file part needs file_data (a data: URL with the file's bytes) or file_url",

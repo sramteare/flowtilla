@@ -1621,7 +1621,12 @@ fn a_text_document_part_chat_renders_200_with_the_document_frame() {
     );
     let bytes = recording_of(&rig);
     let prompts = prompt_bodies(&bytes);
-    assert_eq!(prompts.len(), 1, "one PROMPT reached the engine: {:?}", commands(&bytes));
+    assert_eq!(
+        prompts.len(),
+        1,
+        "one PROMPT reached the engine: {:?}",
+        commands(&bytes)
+    );
     let prompt = String::from_utf8_lossy(&prompts[0].1).into_owned();
     assert!(
         prompt.contains("what is in it?"),

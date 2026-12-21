@@ -106,7 +106,7 @@ pub fn py_repr(value: &Value) -> String {
 /// string decodes, and anything else that is not a list of objects raises
 /// `messages must be a list of objects` (a string that is not JSON says so) -
 /// then, per message in order, the role must be a non-empty string
-/// (`serve/frontend.py` 673-675, "each message must have a string role"),
+/// (`serve/frontend.py::openai_to_messages`, "each message must have a string role"),
 /// the content one of the shapes [`message_text`] accepts, a document in
 /// the content is expanded, and only then the content's text parts are
 /// read - the order `openai_to_messages` runs `_parts_of` on one message
@@ -434,7 +434,7 @@ pub fn chat_request(
         // non-empty `reasoning_content` of ANY role (`serve/frontend.py`
         // 690-695), the tools and the choice with them, and a document part
         // (`document`, `file`, `input_file`) is expanded into text and page
-        // images by [`parts_of`] (`serve/frontend.py` 220-226 `_parts_of` ->
+        // images by [`parts_of`] (`serve/frontend.py::_parts_of` ->
         // `expand_documents`), as in the Anthropic route (LD-R slice b) and
         // the Responses route (LD-R slice c1).
         render_ok: true,
