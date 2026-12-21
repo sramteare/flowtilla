@@ -52,6 +52,9 @@ RUST_DIFFERS = {
     "deep_nesting_args": ("Python's json.loads accepts nesting beyond 128 levels, so the call is "
                           "a tool_call; serde_json stops at 128 levels, so Rust emits the "
                           "content text instead"),
+    "neg_zero_args": ("Python's json.loads reads -0 as the integer 0, so the call is a "
+                      "tool_call with 0; serde_json reads -0 as the float -0.0, so "
+                      "Rust's tool_call carries -0.0"),
 }
 
 
@@ -131,6 +134,7 @@ TEXTS = [
     ("lone_surrogate_args", CALL + "f" + ARGS + '{"a": "\\ud800"}'),
     ("huge_float_args", CALL + "f" + ARGS + '{"a": 1e400}'),
     ("deep_nesting_args", CALL + "f" + ARGS + '{"a": ' + "[" * 200 + "]" * 200 + "}"),
+    ("neg_zero_args", CALL + "f" + ARGS + '{"a": -0}'),
     ("args_tool_calls_in_string", CALL + "f" + ARGS + '{"code": "[TOOL_CALLS]not_a_call", "x": 1}'
      + CALL + "g" + ARGS + '{"y": 2}'),
     ("args_tool_calls_in_string_only", CALL + "f" + ARGS + '{"code": "[TOOL_CALLS]"}'),

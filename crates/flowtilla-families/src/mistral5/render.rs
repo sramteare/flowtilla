@@ -62,11 +62,11 @@ fn get_field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 
 /// Python's `repr` of a JSON value for the `unknown role {role!r}` error:
 /// a missing or null role prints `None`, a string uses
-/// [`crate::registry::py_repr`], a number its text.
+/// [`flowtilla_models::pyfmt::py_repr_str`], a number its text.
 fn py_repr_value(role: Option<&Value>) -> String {
     match role {
         None | Some(Value::Null) => String::from("None"),
-        Some(Value::String(s)) => crate::registry::py_repr(s),
+        Some(Value::String(s)) => flowtilla_models::pyfmt::py_repr_str(s),
         Some(Value::Bool(true)) => String::from("True"),
         Some(Value::Bool(false)) => String::from("False"),
         Some(Value::Number(n)) => n.to_string(),
@@ -87,7 +87,7 @@ fn py_repr_value(role: Option<&Value>) -> String {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                out.push_str(&crate::registry::py_repr(key));
+                out.push_str(&flowtilla_models::pyfmt::py_repr_str(key));
                 out.push_str(": ");
                 out.push_str(&py_repr_value(Some(value)));
             }
@@ -180,7 +180,8 @@ fn tool_value(t: &Value) -> Value {
 /// where Python would dump it back as a bare constant. Integers beyond the
 /// i64/u64 range likewise parse as f64 here (this `serde_json` has no
 /// `arbitrary_precision`) where Python keeps them exact, so such arguments
-/// dump as floats instead of the exact integers.
+/// dump as floats instead of the exact integers. `-0` parses as the integer
+/// `0` in Python but as the float `-0.0` here, so it dumps as `-0.0`.
 fn arguments_value(a: &Value) -> Value {
     if let Some(text) = a.as_str() {
         serde_json::from_str::<Value>(text).unwrap_or_else(|_| Value::String(text.to_owned()))
@@ -223,7 +224,7 @@ fn render_user(
         }
         ctl(segs, SETTINGS);
         let mut settings = Map::new();
-        if let Some(schema) = json_schema {
+        if let Some(schema) = json_schema.filter(|schema| !matches!(schema, Value::Null)) {
             settings.insert("json_schema".to_owned(), schema.clone());
         }
         settings.insert("reasoning_effort".to_owned(), Value::String(effort.to_owned()));
@@ -368,7 +369,8 @@ fn data(segs: &mut Vec<(String, bool)>, text: &str) {
 /// `enable_thinking` is `Some(false)` only for Python's `is False`;
 /// `preserve_thinking` of `None` is Python's default `True` (only
 /// `Some(false)` is `is False`); `reasoning_effort` of `None` or `""` is
-/// Python's falsy default. `add_generation_prompt` is accepted and ignored
+/// Python's falsy default. `json_schema` of `Some(Value::Null)` is Python's
+/// `None`: no schema is written. `add_generation_prompt` is accepted and ignored
 /// by Python and is left out.
 ///
 /// # Errors
@@ -393,7 +395,7 @@ pub fn render_spans(
     if !EFFORTS.contains(&effort.as_str()) {
         return Err(format!(
             "reasoning_effort {}: use one of {}",
-            crate::registry::py_repr(&effort),
+            flowtilla_models::pyfmt::py_repr_str(&effort),
             EFFORTS.join(", ")
         ));
     }
