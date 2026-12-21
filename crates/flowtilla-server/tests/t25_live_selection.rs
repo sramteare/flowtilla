@@ -17,7 +17,10 @@
 //! The vision entries record what `select_and_build` itself answers for
 //! each vision word (`Some("dynamic")`, `Some("off")`, `None`): it runs
 //! the Muse Glimmer vision check only for Glimmer, so the other packs
-//! record a pass for every word.
+//! record a pass for every word. `vision_check_without_encoder` repeats
+//! those words on a rebuilt `PackInfo` whose `gguf_kv` has the Glimmer
+//! encoder key removed, so Glimmer's refusal for `dynamic` is pinned
+//! even though the real packs carry the key.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -97,6 +100,11 @@ fn record_pack(path: &Path) -> Result<Value, String> {
                 "video_pad": media.video_pad,
                 "video_marker": media.video_marker,
                 "video_max_tokens": media.video_max_tokens,
+                "image_wrap": match media.image_wrap {
+                    Some((start, end)) => json!([start, end]),
+                    None => Value::Null,
+                },
+                "video_text": (media.video_text)(&[0.5, 2.0], 3),
             }),
         );
         entry.insert(
@@ -105,13 +113,22 @@ fn record_pack(path: &Path) -> Result<Value, String> {
         );
         entry.insert("forced_opening_none".to_string(), json!((render.forced_opening)(None)));
         let mut efforts = Map::new();
-        for level in ["high", "low", "minimal"] {
+        for level in ["high", "low", "minimal", "medium", "max"] {
             efforts.insert(level.to_string(), recorded((render.effort_level)(level)));
         }
         entry.insert("effort_level".to_string(), Value::Object(efforts));
         entry.insert("minimal_off".to_string(), json!(render.minimal_off));
         entry.insert("no_think_lead".to_string(), json!(render.no_think_lead));
         entry.insert("literal_tags_count".to_string(), json!(render.literal_tags.len()));
+        entry.insert(
+            "literal_tags".to_string(),
+            json!(render
+                .literal_tags
+                .iter()
+                .map(|(text, mark)| json!([text, mark.to_string()]))
+                .collect::<Vec<Value>>()),
+        );
+        entry.insert("fit_max_tokens".to_string(), json!(render.fit_max_tokens));
     } else {
         entry.insert("has_render".to_string(), json!(false));
         for field in [
@@ -126,6 +143,8 @@ fn record_pack(path: &Path) -> Result<Value, String> {
             "minimal_off",
             "no_think_lead",
             "literal_tags_count",
+            "literal_tags",
+            "fit_max_tokens",
         ] {
             entry.insert(field.to_string(), Value::Null);
         }
@@ -144,6 +163,34 @@ fn record_pack(path: &Path) -> Result<Value, String> {
         recorded_ok(select_and_build(&info, settings_high(), None).map(|_| ())),
     );
     entry.insert("vision_check".to_string(), Value::Object(vision));
+    // `PackInfo` is not `Clone`, so rebuild it the way above and change
+    // only `meta`: drop the Glimmer encoder key where `gguf_kv` holds it.
+    let mut info_without_encoder =
+        pack_info(&pack, None).map_err(|err| format!("the pack {} reads: {err}", path.display()))?;
+    if let Some(kv) = info_without_encoder
+        .meta
+        .get_mut("gguf_kv")
+        .and_then(Value::as_object_mut)
+    {
+        kv.remove(flowtilla_families::museglimmer::dialect::VISION_LAYERS_KEY);
+    }
+    let mut without_encoder = Map::new();
+    without_encoder.insert(
+        "dynamic".to_string(),
+        recorded_ok(select_and_build(&info_without_encoder, settings_high(), Some("dynamic")).map(|_| ())),
+    );
+    without_encoder.insert(
+        "off".to_string(),
+        recorded_ok(select_and_build(&info_without_encoder, settings_high(), Some("off")).map(|_| ())),
+    );
+    without_encoder.insert(
+        "none".to_string(),
+        recorded_ok(select_and_build(&info_without_encoder, settings_high(), None).map(|_| ())),
+    );
+    entry.insert(
+        "vision_check_without_encoder".to_string(),
+        Value::Object(without_encoder),
+    );
     Ok(Value::Object(entry))
 }
 
