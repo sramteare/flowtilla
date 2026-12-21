@@ -12,16 +12,23 @@
 //! `routes/drain.rs`.
 //!
 //! Completeness is checked by source scan, not by an axum route listing
-//! (axum exposes none): every `.route(...)` call in
-//! `crates/flowtilla-server/src/routes/*.rs` is parsed at test time with a
-//! balanced-parentheses text scan, and a mount whose handlers contain
-//! `post(` or `gated_post!(...)` must appear in the list below. A new POST
-//! mount that is not listed fails this test.
+//! (axum exposes none): every `.route(...)` call in every `.rs` file under
+//! `crates/flowtilla-server/src` (recursively, `main.rs` included) is
+//! parsed at test time with a balanced-parentheses text scan, and a mount
+//! whose handlers contain `post(`, `any(`, `on(`, `route_service(`,
+//! `post_service(` or `gated_post!(...)` must appear in the list below.
+//! A mount whose path is not a string literal, and any `.nest(` /
+//! `.nest_service(`, must fail with "add this mount to the list" unless
+//! it is in the explicit allow-list below with a reason. The routers
+//! merged into the app (web, `ui_state`, logs, monitor, pricing) are
+//! listed in `MERGED_ROUTERS` and their POST paths are asserted to be
+//! in the list too. A new POST mount that is not listed fails this
+//! test.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -258,43 +265,191 @@ impl MonitorHub for StubHub {
     }
 }
 
-/// The mounted POST paths, by text scan: in every `src/routes/*.rs`, each
-/// balanced `.route(...)` call whose text contains `post(` or
-/// `gated_post!(...)` contributes its first quoted string.
-fn mounted_post_paths() -> BTreeSet<String> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/routes");
-    let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(&dir)
-        .expect("routes dir")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("routes entries");
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    let mut found = BTreeSet::new();
-    for entry in entries {
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "rs") {
-            scan_file(&std::fs::read_to_string(&path).expect("route source"), &mut found);
-        }
-    }
-    found
+/// Mounts the scan deliberately does not require in `CASES`: test-only
+/// routers that are never merged into the app. A `(file, path)` entry
+/// here must carry a reason; anything else that is non-literal or
+/// nested fails the test instead of being silently skipped.
+const ALLOW_LIST: &[(&str, &str, &str)] = &[(
+    "src/recorder/capture.rs",
+    "/one",
+    "test-only Router in recorder/capture.rs tests, never merged into the app",
+)];
+
+/// The routers merged into the app (`routes::app`), with the POST
+/// paths each one mounts. Routers with no POST paths (web, `ui_state`,
+/// logs) are listed so the scan proves they mount none; monitor and
+/// pricing POST paths must appear in `CASES` as well as in the scan.
+const MERGED_ROUTERS: &[(&str, &[&str])] = &[
+    ("src/routes/web.rs", &[]),
+    ("src/routes/ui_state.rs", &[]),
+    ("src/routes/logs.rs", &[]),
+    ("src/routes/monitor.rs", &["/api/monitor/clear"]),
+    ("src/routes/pricing.rs", &["/api/pricing", "/api/totals-reset"]),
+];
+
+/// What the recursive source scan found.
+struct Scan {
+    /// POST-mount paths (string-literal first argument), by file.
+    by_file: BTreeMap<String, BTreeSet<String>>,
+    /// Failures: non-literal paths and `.nest(` / `.nest_service(`
+    /// mounts not in the allow-list.
+    problems: Vec<String>,
 }
 
-fn scan_file(text: &str, found: &mut BTreeSet<String>) {
+fn rel_path(path: &Path, root: &Path) -> String {
+    format!(
+        "src/{}",
+        path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned()
+    )
+}
+
+/// Every `.rs` file under `crates/flowtilla-server/src`, recursively,
+/// in sorted order.
+fn src_rs_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .expect("src dir")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("src entries")
+            .into_iter()
+            .map(|entry| entry.path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The mounted POST paths, by text scan over every `.rs` file under
+/// `src/`: each balanced `.route(...)` call whose handlers contain a
+/// POST mount contributes its first quoted string, unless the
+/// `(file, path)` pair is in the allow-list.
+fn mounted_post_paths() -> Scan {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut scan = Scan {
+        by_file: BTreeMap::new(),
+        problems: Vec::new(),
+    };
+    for path in src_rs_files(&root) {
+        let rel = rel_path(&path, &root);
+        scan_file(&rel, &std::fs::read_to_string(&path).expect("route source"), &mut scan);
+    }
+    scan
+}
+
+fn scan_file(rel: &str, text: &str, scan: &mut Scan) {
     let bytes = text.as_bytes();
     let mut from = 0;
-    while let Some(rel) = text[from..].find(".route(") {
-        let start = from + rel;
+    while let Some(rel_off) = text[from..].find(".route(") {
+        let start = from + rel_off;
+        if in_comment(text, start) {
+            from = start + ".route(".len();
+            continue;
+        }
         let open = start + ".route".len();
         let Some(end) = balanced_end(bytes, open) else {
             break;
         };
         let call = &text[start..end];
-        if call.contains("post(") || call.contains("gated_post!") {
-            if let Some(path) = first_quoted(call) {
-                found.insert(path);
+        if is_post_mount(call) {
+            if let Some(path) = first_argument(call) {
+                if !ALLOW_LIST
+                    .iter()
+                    .any(|(file, allowed, _)| *file == rel && *allowed == path)
+                {
+                    scan.by_file.entry(rel.to_string()).or_default().insert(path);
+                }
+            } else if !ALLOW_LIST
+                .iter()
+                .any(|(file, path, _)| *file == rel && *path == "<non-literal>")
+            {
+                let snippet = call.lines().next().unwrap_or("").trim();
+                scan.problems.push(format!(
+                    "{rel}: POST mount with a non-literal path ({snippet}) - add this mount to the list"
+                ));
             }
         }
         from = end;
     }
+    // `.nest(` / `.nest_service(` mounts hide their POST paths behind
+    // a nested router: fail unless allow-listed for this file.
+    let mut nest_from = 0;
+    while nest_from < text.len() {
+        let rest = &text[nest_from..];
+        let next = [".nest_service(", ".nest("]
+            .iter()
+            .filter_map(|needle| rest.find(needle).map(|off| (off, *needle)))
+            .min_by_key(|(off, _)| *off);
+        let Some((off, needle)) = next else { break };
+        let start = nest_from + off;
+        if !in_comment(text, start)
+            && !ALLOW_LIST
+                .iter()
+                .any(|(file, path, _)| *file == rel && path.starts_with(".nest"))
+        {
+            let line_end = text[start..].find('\n').map_or(text.len(), |n| start + n);
+            scan.problems.push(format!(
+                "{rel}: {needle} mount ({}) - add this mount to the list",
+                text[start..line_end].trim()
+            ));
+        }
+        nest_from = start + needle.len();
+    }
+}
+
+/// Whether `offset` sits after a `//` on the same line (a comment, e.g.
+/// a doc example), so a commented-out mount is not scanned.
+fn in_comment(text: &str, offset: usize) -> bool {
+    let line_start = text[..offset].rfind('\n').map_or(0, |n| n + 1);
+    text[line_start..offset].contains("//")
+}
+
+/// A `.route(...)` call that mounts a POST: `post(`, `any(`, `on(`,
+/// `route_service(`, `post_service(` or `gated_post!(...)` in its text.
+fn is_post_mount(call: &str) -> bool {
+    call.contains("gated_post!")
+        || call.contains("route_service(")
+        || call.contains("post_service(")
+        || has_word_call(call, "post")
+        || has_word_call(call, "any")
+        || has_word_call(call, "on")
+}
+
+/// `name(` with a non-identifier character before it (so `format.route()`
+/// and `option(` do not count as `on(`).
+fn has_word_call(text: &str, name: &str) -> bool {
+    let needle = format!("{name}(");
+    let mut from = 0;
+    while let Some(off) = text[from..].find(&needle) {
+        let start = from + off;
+        if start == 0 || !text.as_bytes()[start - 1].is_ascii_alphanumeric() && text.as_bytes()[start - 1] != b'_' {
+            return true;
+        }
+        from = start + needle.len();
+    }
+    false
+}
+
+/// The first argument of a `.route(...)` call, when it is a string
+/// literal: the quoted text right after the opening parenthesis.
+fn first_argument(call: &str) -> Option<String> {
+    let after = call.strip_prefix(".route(")?;
+    let after = after.trim_start();
+    if !after.starts_with('"') {
+        return None;
+    }
+    let rest = &after[1..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_owned())
 }
 
 /// The index just past the `)` matching the `(` at `open`, or `None`.
@@ -315,26 +470,48 @@ fn balanced_end(bytes: &[u8], open: usize) -> Option<usize> {
     None
 }
 
-fn first_quoted(text: &str) -> Option<String> {
-    let first = text.find('"')?;
-    let rest = &text[first + 1..];
-    let last = rest.find('"')?;
-    Some(rest[..last].to_owned())
-}
-
 #[tokio::test]
 async fn every_post_route_is_gated_or_ungated_as_listed() {
     // Completeness first: the list must name exactly the POST mounts the
     // source mounts, so a new mount cannot slip past unlisted.
     let listed: BTreeSet<String> = CASES.iter().map(|case| case.path.to_owned()).collect();
     assert_eq!(listed.len(), CASES.len(), "duplicate path in the coverage list");
-    let mounted = mounted_post_paths();
+    let scan = mounted_post_paths();
+    assert!(
+        scan.problems.is_empty(),
+        "unlisted POST mounts in the source scan: {}",
+        scan.problems.join("; ")
+    );
+    let mounted: BTreeSet<String> = scan.by_file.values().flatten().cloned().collect();
     let missing: Vec<_> = mounted.difference(&listed).collect();
     let extra: Vec<_> = listed.difference(&mounted).collect();
     assert!(
         missing.is_empty() && extra.is_empty(),
         "POST mount list is incomplete: missing from the list {missing:?}, listed but not mounted {extra:?}"
     );
+    // The routers merged into the app: their POST paths (none for the
+    // GET-only routers) are exactly what the scan found in their files
+    // and are in the probe list.
+    for (file, paths) in MERGED_ROUTERS {
+        let found: BTreeSet<String> = scan
+            .by_file
+            .get(*file)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let want: BTreeSet<String> = paths.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            found, want,
+            "merged router {file} mounts POST paths {found:?}, expected {want:?}"
+        );
+        for path in *paths {
+            assert!(
+                listed.contains(*path),
+                "merged router {file} POST path {path} is not in CASES"
+            );
+        }
+    }
 
     let drain = DrainState::new();
     let carried = drain.clone();

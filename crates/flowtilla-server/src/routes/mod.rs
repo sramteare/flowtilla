@@ -297,9 +297,9 @@ pub(crate) struct Shared {
 /// The drain-gated form of a `post` mount: `gated_post!(handler, kind, drain)`
 /// layers [`drain::gate`] with this mount's kind, one line per gated route.
 macro_rules! gated_post {
-    ($handler:expr, $kind:expr, $drain:expr) => {
+    ($handler:expr, $kind:expr, $drain:expr, $shared:expr) => {
         $handler.layer(axum::middleware::from_fn_with_state(
-            ($drain.clone(), $kind),
+            ($drain.clone(), $kind, $shared.clone()),
             drain::gate,
         ))
     };
@@ -363,7 +363,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/wake", post(control::wake_route))
         .route(
             "/load",
-            gated_post!(post(control::load_route), drain::DrainKind::Load, drain),
+            gated_post!(post(control::load_route), drain::DrainKind::Load, drain, shared),
         )
         .route("/unload", post(control::unload_route))
         .route("/v1/vram", post(ops::vram_route))
@@ -371,43 +371,48 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/v1/answer_now", post(ops::answer_now_route))
         .route(
             "/v1/load",
-            gated_post!(post(control::v1_load), drain::DrainKind::Load, drain),
+            gated_post!(post(control::v1_load), drain::DrainKind::Load, drain, shared),
         )
         .route("/v1/unload", post(control::v1_unload))
         .route(
             "/models/load",
-            gated_post!(post(control::v1_load), drain::DrainKind::Load, drain),
+            gated_post!(post(control::v1_load), drain::DrainKind::Load, drain, shared),
         )
         .route("/models/unload", post(control::v1_unload))
         .route(
             "/v1/chat/completions",
-            gated_post!(post(chat::chat_completions), drain::DrainKind::Chat, drain),
+            gated_post!(post(chat::chat_completions), drain::DrainKind::Chat, drain, shared),
         )
         .route(
             "/v1/messages",
-            gated_post!(post(messages::messages), drain::DrainKind::Messages, drain),
+            gated_post!(post(messages::messages), drain::DrainKind::Messages, drain, shared),
         )
         .route("/v1/messages/count_tokens", post(messages::count_tokens))
         .route(
             "/v1/v1/messages",
-            gated_post!(post(messages::messages), drain::DrainKind::Messages, drain),
+            gated_post!(post(messages::messages), drain::DrainKind::Messages, drain, shared),
         )
         .route("/v1/v1/messages/count_tokens", post(messages::count_tokens))
         .route(
             "/v1/completions",
-            gated_post!(post(util::completions), drain::DrainKind::Completions, drain),
+            gated_post!(post(util::completions), drain::DrainKind::Completions, drain, shared),
         )
         .route(
             "/v1/responses",
-            gated_post!(post(responses::responses), drain::DrainKind::Responses, drain),
+            gated_post!(post(responses::responses), drain::DrainKind::Responses, drain, shared),
         )
         .route(
             "/v1/responses/",
-            gated_post!(post(responses::responses), drain::DrainKind::Responses, drain),
+            gated_post!(post(responses::responses), drain::DrainKind::Responses, drain, shared),
         )
         .route(
             "/v1/responses/{*rest}",
-            gated_post!(post(responses::responses_nested), drain::DrainKind::Responses, drain),
+            gated_post!(
+                post(responses::responses_nested),
+                drain::DrainKind::Responses,
+                drain,
+                shared
+            ),
         )
         .route("/tokenize", post(util::tokenize))
         .route("/detokenize", post(util::detokenize))

@@ -60,28 +60,47 @@ fn tee() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../flowtilla-engine/tests/basalt_la4/tee_engine.py")
 }
 
+fn quit_delay_engine() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/graceful_stop/quit_delay_engine.py")
+}
+
 fn tokenizer() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok")
 }
 
 /// Engine wrapper: the tee around the fake, with `extra` words appended for
-/// the fake (e.g. `--quit-delay 3`).
+/// the fake. A `--quit-delay` in `extra` instead runs the fake through the
+/// quit-delay wrapper (`tests/graceful_stop/quit_delay_engine.py`), which
+/// strips `--quit-delay S` before spawning the verbatim fake and sleeps S
+/// after the child exits on QUIT; the tee would pass the flag through to
+/// the fake, which does not understand it.
 fn engine_bin(dir: &Path, extra: &[String]) -> String {
     let rec = dir.join("stdin.bin");
     let hold = dir.join("hold");
     let argv_log = dir.join("engine.argv");
     let bin = dir.join("run_engine.sh");
     let extras = extra.join(" ");
-    let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = \"--list-flags\" ]; then printf '%s\\n' --list-flags --serve --model --max-context --max-running --ready --grammar --more-samplers --gbnf-grammar --debug --vision --kv-pool --conversation-cache-dir --multi --reuse --slotcache --slot0solo --soloany --continuous --kv --spec --gpu-plan; exit 0; fi\nprintf '%s\\n' \"$@\" > \"{argv}\"\nexec python3 \"{tee}\" --record \"{rec}\" --hold-gen \"{hold}\" \"$@\" --max-running {slots} --ready {ctx} {extras}\n",
-        argv = argv_log.display(),
-        tee = tee().display(),
-        rec = rec.display(),
-        hold = hold.display(),
-        slots = SLOTS,
-        ctx = CTX,
-        extras = extras,
-    );
+    let script = if extra.iter().any(|word| word == "--quit-delay") {
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--list-flags\" ]; then printf '%s\\n' --list-flags --serve --model --max-context --max-running --ready --grammar --more-samplers --gbnf-grammar --debug --vision --kv-pool --conversation-cache-dir --multi --reuse --slotcache --slot0solo --soloany --continuous --kv --spec --gpu-plan; exit 0; fi\nprintf '%s\\n' \"$@\" > \"{argv}\"\nexec python3 \"{wrapper}\" \"$@\" --max-running {slots} --ready {ctx} {extras}\n",
+            argv = argv_log.display(),
+            wrapper = quit_delay_engine().display(),
+            slots = SLOTS,
+            ctx = CTX,
+            extras = extras,
+        )
+    } else {
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--list-flags\" ]; then printf '%s\\n' --list-flags --serve --model --max-context --max-running --ready --grammar --more-samplers --gbnf-grammar --debug --vision --kv-pool --conversation-cache-dir --multi --reuse --slotcache --slot0solo --soloany --continuous --kv --spec --gpu-plan; exit 0; fi\nprintf '%s\\n' \"$@\" > \"{argv}\"\nexec python3 \"{tee}\" --record \"{rec}\" --hold-gen \"{hold}\" \"$@\" --max-running {slots} --ready {ctx} {extras}\n",
+            argv = argv_log.display(),
+            tee = tee().display(),
+            rec = rec.display(),
+            hold = hold.display(),
+            slots = SLOTS,
+            ctx = CTX,
+            extras = extras,
+        )
+    };
     fs::write(&bin, script).expect("the wrapper script writes into the scratch dir");
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("the wrapper script is executable");
     bin.display().to_string()
@@ -572,8 +591,9 @@ fn settling_refuses_new_turns_and_health_reports_draining() {
     rig.assert_exit_0(STOP_WAIT);
 }
 
-/// (3) The exit waits for the engine's end: `--quit-delay 3`, no requests
-/// in flight, SIGTERM - the process does not exit before the delay.
+/// (3) The exit waits for the engine's end: `--quit-delay 3` through the
+/// quit-delay wrapper (the verbatim fake engine never sees the flag), no
+/// requests in flight, SIGTERM - the process does not exit before the delay.
 #[test]
 fn exit_waits_for_the_engine_quit_delay() {
     let mut rig = Rig::new("quit_delay", &["--quit-delay".to_string(), "3".to_string()], &[]);

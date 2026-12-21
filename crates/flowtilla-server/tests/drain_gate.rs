@@ -129,13 +129,13 @@ async fn b_draining_refuses_turns_with_each_routes_503() {
         "responses answers its BeforeHeaders cell"
     );
 
-    // Load: shared table as the load route answers it, hint included.
+    // Load: shared table, stopping strip - the bare message, no hint.
     let (status, body) = server.post("/load", json!({})).await;
     assert_eq!(status, 503, "{body}");
     assert_eq!(
         body,
-        json!({"error": {"type": "server_error", "message": "the server is stopping; the next request restarts it"}}),
-        "load answers the shared table"
+        json!({"error": {"type": "server_error", "message": "the server is stopping"}}),
+        "load answers the bare stopping words, no restart hint"
     );
 
     assert_eq!(drain.active(), 0, "draining refusals are not counted");
@@ -235,4 +235,122 @@ async fn e_dropping_a_streaming_body_releases_its_guard() {
         drain.active()
     );
     gate.release();
+}
+
+/// (f) While draining, the route's first gate still answers before the
+/// stopping 503: a wrong key gets 401 and a foreign page on a load
+/// route gets 403, not the drain refusal.
+#[tokio::test]
+async fn f_draining_still_answers_auth_and_page_gates_first() {
+    let drain = DrainState::new();
+    let carried = drain.clone();
+    let server = TestServer::start_with(&["A"], vec![fake_backend("A")], move |cfg| {
+        cfg.drain = Arc::new(carried);
+        cfg.api_key = "s3cret".to_string();
+        cfg.queue_beat = Duration::from_secs(1);
+    })
+    .await
+    .expect("server");
+    server.raise().await.expect("the engines start");
+    drain.start();
+
+    // Wrong key on a turn route: api_gates' 401, not the 503.
+    let req = server.build_post(
+        "/v1/chat/completions",
+        chat("A").to_string().into_bytes(),
+        &[("authorization", "Bearer wrong")],
+    );
+    let (status, body) = server.request(req).await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": {"type": "authentication_error", "message": "missing or wrong API key"}})
+    );
+
+    // Correct key but a foreign page on /load: post_gates' own-page 403.
+    let req = server.build_post(
+        "/load",
+        b"{}".to_vec(),
+        &[
+            ("authorization", "Bearer s3cret"),
+            ("origin", "http://evil.example.com"),
+        ],
+    );
+    let (status, body) = server.request(req).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(drain.active(), 0, "gate refusals are not counted");
+}
+
+/// (g) While draining, a POST with a large body over a real socket
+/// still receives the full 503: the gate reads the body before
+/// refusing, so the connection is not reset mid-send. The body is
+/// sent in two halves: no answer may arrive before the second half,
+/// which only holds if the gate is draining the body first.
+#[tokio::test]
+async fn g_draining_large_body_over_a_socket_receives_the_full_503() {
+    let drain = DrainState::new();
+    let server = raised(&["A"], vec![fake_backend("A")], drain.clone()).await;
+    drain.start();
+    let port: u16 = server
+        .url()
+        .rsplit(':')
+        .next()
+        .expect("port")
+        .parse()
+        .expect("port number");
+    let body = vec![b'x'; 1 << 20];
+    let head = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    let (early, data) = tokio::task::spawn_blocking(move || {
+        use std::io::{Read, Write};
+        let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server takes the connection");
+        socket.write_all(&head).expect("the head is written");
+        let half = body.len() / 2;
+        socket.write_all(&body[..half]).expect("the first half is written");
+        // The gate is draining: with only half the body sent there is
+        // no answer yet. A short read timeout proves the absence; a
+        // gate that refused at once would answer here instead.
+        socket
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("the probe read bound stands");
+        let mut probe = [0_u8; 8192];
+        let early = match socket.read(&mut probe) {
+            Ok(n) => probe[..n].to_vec(),
+            Err(_) => Vec::new(),
+        };
+        socket.write_all(&body[half..]).expect("the second half is written");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .expect("the read bound stands");
+        let mut data = early.clone();
+        loop {
+            match socket.read(&mut probe) {
+                Ok(0) => break,
+                Ok(n) => data.extend_from_slice(&probe[..n]),
+                Err(e) => panic!("the answer reads: {e}"),
+            }
+        }
+        (early, data)
+    })
+    .await
+    .expect("the blocking read ends");
+    assert!(
+        early.is_empty(),
+        "no answer before the body is complete - the gate must drain first: {:?}",
+        String::from_utf8_lossy(&early[..early.len().min(120)])
+    );
+    let text = String::from_utf8_lossy(&data);
+    assert!(
+        text.starts_with("HTTP/1.1 503"),
+        "the large-body request receives the full 503, not a reset: {:?}",
+        &text[..text.len().min(120)]
+    );
+    assert!(
+        text.contains("\"message\": \"the server is stopping\""),
+        "the 503 carries the stopping words: {text}"
+    );
+    assert_eq!(drain.active(), 0);
 }
