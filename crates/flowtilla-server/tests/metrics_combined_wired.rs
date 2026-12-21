@@ -3,8 +3,14 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::time::Duration;
+
+use axum::body::{Body, BodyDataStream};
+use axum::http::{Method, Request, StatusCode};
+use axum::response::Response;
 use flowtilla_server::telemetry::assemble::{assemble_metrics, MetricsInput, MetricsQuery};
 use flowtilla_server::testing::{fake_backend, TestServer};
+use futures_util::TryStreamExt;
 use serde_json::{json, Value};
 
 fn service(model: &str, status: &Value, loaded: bool, tok_s: f64, history: &[Value]) -> Value {
@@ -163,4 +169,94 @@ async fn metrics_route_lists_loaded_models_when_co_resident() {
         named["live"].get("models").is_none(),
         "named ?model= is not combined: {named}"
     );
+}
+
+/// SSE frame reader for `GET /api/state/stream`, as in `tests/web_ui.rs`.
+struct Frames {
+    stream: BodyDataStream,
+    buffer: Vec<u8>,
+}
+
+impl Frames {
+    fn new(response: Response) -> Self {
+        Self {
+            stream: response.into_body().into_data_stream(),
+            buffer: Vec::new(),
+        }
+    }
+
+    async fn next(&mut self) -> String {
+        loop {
+            if let Some(end) = self.buffer.windows(2).position(|window| window == b"\n\n") {
+                let frame = self.buffer[..end + 2].to_vec();
+                self.buffer.drain(..end + 2);
+                return String::from_utf8(frame).expect("utf-8 frame");
+            }
+            let chunk = tokio::time::timeout(Duration::from_secs(5), self.stream.try_next())
+                .await
+                .expect("a frame within 5 s")
+                .expect("stream error")
+                .expect("a frame");
+            self.buffer.extend_from_slice(&chunk);
+        }
+    }
+}
+
+fn frame_json(frame: &str) -> Value {
+    assert!(
+        frame.starts_with("event: state\ndata: ") && frame.ends_with("\n\n"),
+        "frame {frame:?} is one state event"
+    );
+    serde_json::from_str(&frame["event: state\ndata: ".len()..frame.len() - 2]).expect("json data")
+}
+
+#[tokio::test]
+async fn state_stream_frame_lists_loaded_models_when_co_resident() {
+    let server = TestServer::start_with(&["A", "B"], vec![fake_backend("A"), fake_backend("B")], |cfg| {
+        cfg.co_resident = true;
+    })
+    .await
+    .expect("server");
+    // This setup sets no api_key, so the stream needs no authorization header.
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{}/api/state/stream", server.url()))
+        .header("host", "127.0.0.1")
+        .body(Body::empty())
+        .expect("request");
+    let response = tokio::time::timeout(Duration::from_secs(5), server.response(request))
+        .await
+        .expect("answer");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut frames = Frames::new(response);
+    // The first frame can precede both models loading; the publisher
+    // re-publishes every second, so keep reading under one bound.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut last = Value::Null;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "no state frame with two live.models within 15 s; last frame: {last}"
+        );
+        let Ok(raw) = tokio::time::timeout(remaining, frames.next()).await else {
+            panic!("no state frame with two live.models within 15 s; last frame: {last}");
+        };
+        if raw == ": heartbeat\n\n" {
+            continue;
+        }
+        let data = frame_json(&raw);
+        if data["live"]["models"]
+            .as_array()
+            .is_some_and(|models| models.len() == 2)
+        {
+            let models = data["live"]["models"].as_array().expect("live.models");
+            assert_eq!(models.len(), 2, "{data}");
+            let mut names: Vec<&str> = models.iter().filter_map(|model| model["model"].as_str()).collect();
+            names.sort_unstable();
+            assert_eq!(names, ["A", "B"], "{data}");
+            return;
+        }
+        last = data;
+    }
 }
