@@ -64,8 +64,11 @@ pub(crate) fn may_grant(core: &Core, model: ModelId, waiting_before: &[ModelId])
     if core.swap.as_ref().is_some_and(|swap| swap.olds.contains(&model)) {
         return false;
     }
+    // P6.10 slice 2a: a waiting service never holds a resident's turns back (it
+    // waits for a free, shared or all-idle card instead of draining a busy one).
     !waiting_before
         .iter()
+        .filter(|earlier| !choice::is_service(core, **earlier))
         .any(|earlier| choice::conflicts(core, model, *earlier))
 }
 
