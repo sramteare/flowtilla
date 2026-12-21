@@ -138,12 +138,12 @@ fn lossless_conversions_match_the_reference_pixels_exactly() {
 }
 
 #[test]
-fn the_pfm_grey_goldens_match_and_pfm_rgb_and_pam_are_refused() {
+fn the_pfm_grey_goldens_match() {
     let doc = goldens();
     // PFM grey `Pf`, little- and big-endian: the port's output PNG must
     // decode to the reference's pixels, out-of-range values and fractions
     // included.
-    for name in ["pfm_grey_le", "pfm_grey_be"] {
+    for name in ["pfm_grey_le", "pfm_grey_be", "pfm_comment_header"] {
         let case = case(&doc, name);
         let data = hex(case["input_hex"].as_str().unwrap());
         let out = normalize(&data).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -165,19 +165,27 @@ fn the_pfm_grey_goldens_match_and_pfm_rgb_and_pam_are_refused() {
             .collect();
         assert_eq!(pixels, want, "{name} pixels");
     }
-    // PFM RGB `PF`, little- and big-endian: Pillow's PPM plugin accepts
-    // only `Pf`, so `Vision._converted` refuses a valid `PF` file.
-    for name in ["pfm_rgb_le", "pfm_rgb_be"] {
-        let case = case(&doc, name);
+}
+
+#[test]
+fn every_error_golden_matches_pythons_text() {
+    let doc = goldens();
+    // Every case with a recorded `error` - the `PF`/`P7` refusals and the
+    // `pfm_error_*` header/truncation cases - must give Python's text
+    // exactly, byte for byte (raw `ValueError` header texts, the wrapped
+    // truncation `OSError`, and the unidentified-format text alike).
+    let mut checked = 0;
+    for case in cases(&doc) {
+        let Some(error) = case["error"].as_str() else {
+            continue;
+        };
+        let name = case["name"].as_str().unwrap();
         let data = hex(case["input_hex"].as_str().unwrap());
-        let error = normalize(&data).unwrap_err();
-        assert_eq!(error.message, case["error"].as_str().unwrap(), "{name} refusal text");
+        let actual = normalize(&data).unwrap_err();
+        assert_eq!(actual.message, error, "{name} error text");
+        checked += 1;
     }
-    // PAM (`P7`): no Pillow plugin decodes it, so Python refuses it.
-    let case = case(&doc, "pam_p7");
-    let data = hex(case["input_hex"].as_str().unwrap());
-    let error = normalize(&data).unwrap_err();
-    assert_eq!(error.message, case["error"].as_str().unwrap(), "pam_p7 refusal text");
+    assert!(checked >= 15, "only {checked} error cases ran");
 }
 
 #[test]

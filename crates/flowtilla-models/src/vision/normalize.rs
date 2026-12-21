@@ -456,7 +456,10 @@ struct PfmHeader {
 /// PPM plugin accepts only `Pf`, so
 /// `serve/engine/vision.py::Vision._converted` never decodes `PF`.
 /// Header failures (after an exact `Pf` magic) carry Pillow's own texts
-/// through `serve/engine/vision.py::Vision._converted`'s generic wrapping.
+/// raw: `serve/engine/vision.py::Vision._converted` re-raises a
+/// `ValueError` unchanged, and the PPM plugin's header failures are
+/// `ValueError` - only an `OSError` such as a truncated payload gets the
+/// `the image could not be read ({e})` wrapper.
 fn pfm_header(data: &[u8]) -> Option<Result<PfmHeader, NormalizeError>> {
     let mut end = 0usize;
     while end < data.len() && end < 6 && !matches!(data[end], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
@@ -473,22 +476,26 @@ fn pfm_header(data: &[u8]) -> Option<Result<PfmHeader, NormalizeError>> {
 }
 
 fn parse_pfm_header(data: &[u8], mut pos: usize) -> Result<PfmHeader, NormalizeError> {
+    // `PIL/PpmImagePlugin.py::PpmImageFile._open` reads the width and height,
+    // then (for `Pf`) the scale and its finite/non-zero check; the
+    // non-positive-size refusal is `PIL/ImageFile.py::ImageFile.__init__`'s
+    // check after `_open` returns, so a bad scale wins over a bad size.
     let width = pfm_int(data, &mut pos)?;
     let height = pfm_int(data, &mut pos)?;
-    if width <= 0 || height <= 0 {
-        // Pillow's plugin opens neither: `Vision._converted` sees an
-        // unidentified image for a non-positive dimension.
-        return Err(unidentified());
-    }
     let scale_token = pfm_token(data, &mut pos)?;
-    let scale = String::from_utf8_lossy(&scale_token).parse::<f64>().map_err(|_| {
-        pfm_decode_error(&format!(
-            "could not convert string to float: b'{}'",
-            String::from_utf8_lossy(&scale_token)
+    let scale = pfm_float_value(&scale_token).ok_or_else(|| {
+        pfm_header_error(&format!(
+            "could not convert string to float: {}",
+            python_bytes_repr(&scale_token)
         ))
     })?;
     if scale == 0.0 || !scale.is_finite() {
-        return Err(pfm_decode_error("scale must be finite and non-zero"));
+        return Err(pfm_header_error("scale must be finite and non-zero"));
+    }
+    if width <= 0 || height <= 0 {
+        // `ImageFile.__init__` rejects a non-positive size as not identified,
+        // which `Vision._converted` answers with the unidentified text.
+        return Err(unidentified());
     }
     Ok(PfmHeader {
         width: u32::try_from(width).unwrap_or(u32::MAX),
@@ -498,15 +505,103 @@ fn parse_pfm_header(data: &[u8], mut pos: usize) -> Result<PfmHeader, NormalizeE
     })
 }
 
-/// One header integer, with Pillow's `int()` failure text on a bad token.
+/// One header integer, with Python `int()`'s failure text on a bad token
+/// (`PIL/PpmImagePlugin.py::PpmImageFile._open`'s `int(self._read_token())`).
 fn pfm_int(data: &[u8], pos: &mut usize) -> Result<i64, NormalizeError> {
     let token = pfm_token(data, pos)?;
-    String::from_utf8_lossy(&token).parse::<i64>().map_err(|_| {
-        pfm_decode_error(&format!(
-            "invalid literal for int() with base 10: b'{}'",
-            String::from_utf8_lossy(&token)
+    pfm_int_value(&token).ok_or_else(|| {
+        pfm_header_error(&format!(
+            "invalid literal for int() with base 10: {}",
+            python_bytes_repr(&token)
         ))
     })
+}
+
+/// Python `int(token)` with base 10: an optional sign, then digits with
+/// single underscores only between digits.
+fn pfm_int_value(token: &[u8]) -> Option<i64> {
+    let mut start = 0usize;
+    let mut negative = false;
+    match token.first() {
+        Some(b'+') => start = 1,
+        Some(b'-') => {
+            negative = true;
+            start = 1;
+        }
+        _ => {}
+    }
+    let digits = &token[start..];
+    if digits.is_empty() {
+        return None;
+    }
+    let mut value: i64 = 0;
+    let mut prev_digit = false;
+    for (index, &byte) in digits.iter().enumerate() {
+        if byte == b'_' {
+            if !prev_digit || !matches!(digits.get(index + 1), Some(b'0'..=b'9')) {
+                return None;
+            }
+            prev_digit = false;
+            continue;
+        }
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value
+            .checked_mul(10)?
+            .checked_add(i64::from(byte - b'0'))?;
+        prev_digit = true;
+    }
+    if !prev_digit {
+        return None;
+    }
+    Some(if negative { -value } else { value })
+}
+
+/// Python `float(token)`: the ASCII forms `f64` parses (decimal, exponent,
+/// `inf`/`infinity`/`nan`, case-insensitive), with underscores only between
+/// digits - anything else is the `could not convert string to float` error.
+fn pfm_float_value(token: &[u8]) -> Option<f64> {
+    if token.is_empty() || !token.is_ascii() {
+        return None;
+    }
+    for (index, &byte) in token.iter().enumerate() {
+        if byte == b'_' {
+            let before = token.get(index.wrapping_sub(1));
+            let after = token.get(index + 1);
+            if !matches!(before, Some(b'0'..=b'9')) || !matches!(after, Some(b'0'..=b'9')) {
+                return None;
+            }
+        }
+    }
+    let cleaned: String = token
+        .iter()
+        .filter(|&&byte| byte != b'_')
+        .map(|&byte| byte as char)
+        .collect();
+    cleaned.parse::<f64>().ok()
+}
+
+/// Python `repr` of a bytes object: single quotes, printable ASCII as-is,
+/// `\\t`/`\\n`/`\\r`/`\\\\`/`\\'` escapes and `\\xhh` for the rest.
+fn python_bytes_repr(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("b'");
+    for &byte in bytes {
+        match byte {
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\\' => out.push_str("\\\\"),
+            b'\'' => out.push_str("\\'"),
+            0x20..=0x7e => out.push(byte as char),
+            _ => {
+                let _ = write!(out, "\\x{byte:02x}");
+            }
+        }
+    }
+    out.push('\'');
+    out
 }
 
 fn pfm_token(data: &[u8], pos: &mut usize) -> Result<Vec<u8>, NormalizeError> {
@@ -523,7 +618,7 @@ fn pfm_token(data: &[u8], pos: &mut usize) -> Result<Vec<u8>, NormalizeError> {
         break;
     }
     if *pos >= data.len() {
-        return Err(pfm_decode_error("Reached EOF while reading header"));
+        return Err(pfm_header_error("Reached EOF while reading header"));
     }
     let mut token = Vec::new();
     while *pos < data.len() {
@@ -546,18 +641,27 @@ fn pfm_token(data: &[u8], pos: &mut usize) -> Result<Vec<u8>, NormalizeError> {
                 token.push(data[*pos]);
                 *pos += 1;
                 if token.len() > 10 {
-                    return Err(pfm_decode_error(&format!(
-                        "b'Token too long in file header: {}'",
-                        String::from_utf8_lossy(&token)
-                    )));
+                    // `PIL/PpmImagePlugin.py::PpmImageFile._read_token` raises
+                    // `ValueError` with bytes, so `str(error)` is its repr.
+                    let mut message = b"Token too long in file header: ".to_vec();
+                    message.extend_from_slice(&token);
+                    return Err(pfm_header_error(&python_bytes_repr(&message)));
                 }
             }
         }
     }
     if token.is_empty() {
-        return Err(pfm_decode_error("Reached EOF while reading header"));
+        return Err(pfm_header_error("Reached EOF while reading header"));
     }
     Ok(token)
+}
+
+/// A header `ValueError` from the PPM plugin, raw: `Vision._converted`
+/// re-raises `ValueError` unchanged (`serve/engine/vision.py::Vision._converted`).
+fn pfm_header_error(detail: &str) -> NormalizeError {
+    NormalizeError {
+        message: detail.to_string(),
+    }
 }
 
 fn pfm_decode_error(detail: &str) -> NormalizeError {
@@ -594,10 +698,12 @@ fn pfm_png(data: &[u8], header: &PfmHeader) -> Result<Vec<u8>, NormalizeError> {
         .ok_or_else(|| pfm_decode_error("image file is truncated (0 bytes not processed)"))?;
     let payload = data.get(header.data_offset..).unwrap_or(&[]);
     if (payload.len() as u64) < u64::from(expected) {
-        // Pillow names the bytes present, not the bytes missing.
+        // `PIL/ImageFile.py::ImageFile.load` consumes whole rows only: the
+        // leftover `b` at EOF is the partial last row, so the count is the
+        // payload's remainder over one row (`width * 4`), not its length.
+        let unprocessed = (payload.len() as u64) % (u64::from(header.width) * 4);
         return Err(pfm_decode_error(&format!(
-            "image file is truncated ({} bytes not processed)",
-            payload.len()
+            "image file is truncated ({unprocessed} bytes not processed)"
         )));
     }
     let mut rgb = vec![0u8; header.width as usize * header.height as usize * 3];
@@ -1194,11 +1300,11 @@ mod tests {
 
     #[test]
     fn a_broken_pfm_is_refused_with_pillows_text() {
+        // Header `ValueError`s reach the client raw (recorded from Python
+        // in the `pfm_error_*` goldens); only the truncation `OSError` is
+        // wrapped.
         let error = normalize(b"Pf\n1 1\n0.0\n\x00\x00\x00\x00").unwrap_err();
-        assert_eq!(
-            error.message,
-            "the image could not be read (scale must be finite and non-zero)"
-        );
+        assert_eq!(error.message, "scale must be finite and non-zero");
         let mut truncated = b"Pf\n2 1\n-1.0\n".to_vec();
         truncated.extend_from_slice(&1.0f32.to_le_bytes());
         let error = normalize(&truncated).unwrap_err();

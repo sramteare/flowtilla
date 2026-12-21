@@ -261,6 +261,12 @@ def main() -> None:
     w, h, pixels = converted_pixels(data)
     cases.append({"name": "pfm_grey_be", "input_hex": hexify(data), "out_w": w, "out_h": h,
                   "pixels": pixels, "tolerance": 0})
+    # A comment line in the header: `_read_token` skips it, so a valid
+    # file with one decodes like any other.
+    data = pfm("Pf", 1, [[128.0]], True).replace(b"Pf\n", b"Pf\n# comment\n", 1)
+    w, h, pixels = converted_pixels(data)
+    cases.append({"name": "pfm_comment_header", "input_hex": hexify(data), "out_w": w, "out_h": h,
+                  "pixels": pixels, "tolerance": 0})
     # `PF` (RGB): Pillow's PPM plugin has no `PF` entry (only `Pf`), so
     # `Vision._converted` refuses a valid `PF` file. Record its refusal,
     # not pixels.
@@ -268,14 +274,39 @@ def main() -> None:
         rows = [[255.0, 128.0, 0.0, 300.0, -10.0, 12.5], [0.5, 255.0, 255.0, 0.0, 0.0, 0.0]]
         data = pfm("PF", 2, rows, little_endian)
         cases.append({"name": name, "input_hex": hexify(data), "error": vision_refusal(data)})
+    # PFM (`Pf`) header and truncation errors, recorded from
+    # `Vision._converted` (`vision_refusal`), not written by hand:
+    # `PIL/PpmImagePlugin.py::PpmImageFile._open` / `_read_token` raise
+    # `ValueError` for header failures, which `_converted` re-raises raw,
+    # while `PIL/ImageFile.py::ImageFile.load`'s truncation `OSError` is
+    # wrapped. The scale is read before the size check, so a bad scale
+    # wins over a non-positive dimension.
+    pfm_errors = [
+        ("pfm_error_eof_header", b"Pf\n1"),
+        ("pfm_error_scale_zero", b"Pf\n1 1\n0\n"),
+        ("pfm_error_bad_int", b"Pf\nx 1\n-1\n"),
+        ("pfm_error_bad_float", b"Pf\n1 1\nabc\n"),
+        ("pfm_error_truncated_partial_row", b"Pf\n3 3\n-1\n" + bytes(30)),
+        ("pfm_error_scale_before_zero_size", b"Pf\n0 1\nabc\n"),
+        ("pfm_error_scale_before_negative_size", b"Pf\n-1 1\nnan\n"),
+        # A non-positive size with a valid scale: `ImageFile.__init__`'s
+        # check after `_open` refuses it as unidentified.
+        ("pfm_error_zero_size_valid_scale", b"Pf\n0 1\n-1\n"),
+        # A comment line in the header is skipped by `_read_token`; the
+        # bad token after it is still the error Python gives.
+        ("pfm_error_comment_then_bad_int", b"Pf\n# comment\nx 1\n-1\n"),
+        ("pfm_error_token_too_long", b"Pf\n12345678901 1\n-1\n" + bytes(4)),
+        ("pfm_error_empty_token_eof", b"Pf\n1 1\n"),
+        ("pfm_error_one_row_short", b"Pf\n3 3\n-1\n" + bytes(24)),
+        ("pfm_error_shorter_than_one_row", b"Pf\n3 3\n-1\n" + bytes(5)),
+    ]
+    for name, data in pfm_errors:
+        cases.append({"name": name, "input_hex": hexify(data), "error": vision_refusal(data)})
     # PAM (`P7`): no Pillow plugin decodes it, so `Vision._converted`
-    # refuses it with the unidentified-format text.
-    cases.append({
-        "name": "pam_p7",
-        "input_hex": hexify(b"P7\nWIDTH 1\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n"
-                            + bytes([10, 20, 30])),
-        "error": "the image could not be read: not a format this server decodes",
-    })
+    # refuses it - recorded from Python, as the PFM refusals above.
+    data = (b"P7\nWIDTH 1\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n"
+            + bytes([10, 20, 30]))
+    cases.append({"name": "pam_p7", "input_hex": hexify(data), "error": vision_refusal(data)})
     # TGA: the tga codec, opaque and with alpha (the composite path).
     im = Image.new("RGB", (3, 2))
     im.putdata([(9, 8, 7), (250, 251, 252), (13, 14, 15), (200, 100, 50), (0, 0, 0), (64, 128, 192)])
