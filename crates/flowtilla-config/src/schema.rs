@@ -97,6 +97,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "lazy"
         | "mock-engine"
         | "open"
+        | "placed-holds"
         | "replace-drain"
         | "request-lines"
         | "totals-reset" => OptKind::Switch,

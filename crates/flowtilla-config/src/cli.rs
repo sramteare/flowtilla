@@ -56,6 +56,9 @@ pub struct ServerArgs {
     /// drain a busy model to move it back to a preferred placement (needs --replace-grace; off by default)
     #[arg(long)]
     pub replace_drain: bool,
+    /// let POST /v1/cards place work on a free or idle card the router chooses (off by default)
+    #[arg(long)]
+    pub placed_holds: bool,
     /// re-place a resident model on a more preferred placement once it has had no requests this many seconds; 0 = off
     #[arg(long, allow_hyphen_values = true)]
     pub replace_grace: Option<f64>,
