@@ -7,7 +7,7 @@ use flowtilla_server::telemetry::assemble::{assemble_metrics, MetricsInput, Metr
 use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::{json, Value};
 
-fn service(model: &str, status: Value, loaded: bool, tok_s: f64, history: Vec<Value>) -> Value {
+fn service(model: &str, status: &Value, loaded: bool, tok_s: f64, history: &[Value]) -> Value {
     json!({
         "model": model,
         "status": status,
@@ -57,11 +57,16 @@ fn record(id: &str, time: f64) -> Value {
 
 /// Shown `model-a` idle, `model-b` generating at 12.5 tok/s.
 fn input(max_loaded: i64) -> Value {
+    let a_status = json!({});
+    let b_status =
+        json!({"busy": true, "first_token": 99.0, "prompt_tokens": 100, "generated": 10, "phase": "answering"});
+    let r_a = record("r_a", 90.0);
+    let r_b = record("r_b", 95.0);
     json!({
         "now": 100.0,
         "services": [
-            service("model-a", json!({}), true, 0.0, vec![record("r_a", 90.0)]),
-            service("model-b", json!({"busy": true, "first_token": 99.0, "prompt_tokens": 100, "generated": 10, "phase": "answering"}), true, 12.5, vec![record("r_b", 95.0)]),
+            service("model-a", &a_status, true, 0.0, &[r_a]),
+            service("model-b", &b_status, true, 12.5, &[r_b]),
         ],
         "router": {"pools": {}, "replicas": [], "queue": [], "swap": null, "max_loaded": max_loaded}
     })
@@ -118,13 +123,11 @@ fn combined_with_max_loaded_one_changes_nothing() {
 #[test]
 fn non_lead_pool_member_is_not_a_separate_loaded_model() {
     let mut v = input(2);
-    v["services"].push(service(
-        "model-a-r1",
-        json!({"busy": true, "first_token": 99.0}),
-        true,
-        99.0,
-        vec![],
-    ));
+    let r1_status = json!({"busy": true, "first_token": 99.0});
+    v["services"]
+        .as_array_mut()
+        .expect("services array")
+        .push(service("model-a-r1", &r1_status, true, 99.0, &[]));
     v["router"]["pools"] = json!({"model-a": ["model-a-r1"]});
     let doc = assemble(&v, true);
     assert_eq!(doc["live"]["tok_s"], json!(12.5), "replica rate excluded: {doc}");
@@ -150,7 +153,9 @@ async fn metrics_route_lists_loaded_models_when_co_resident() {
         last = body;
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    let models = last["live"]["models"].as_array().expect("live.models with two loaded models");
+    let models = last["live"]["models"]
+        .as_array()
+        .expect("live.models with two loaded models");
     assert_eq!(models.len(), 2, "{last}");
     let (status, named) = server.get_json("/metrics?model=B").await;
     assert_eq!(status, 200, "{named}");

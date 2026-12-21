@@ -1749,11 +1749,7 @@ fn router_metrics(
                 model: s.model.clone(),
                 run: RunStateIn {
                     status: s.status.as_object().cloned().unwrap_or_default(),
-                    live_reqs: s
-                        .live_reqs
-                        .iter()
-                        .filter_map(|req| req.as_object().cloned())
-                        .collect(),
+                    live_reqs: s.live_reqs.iter().filter_map(|req| req.as_object().cloned()).collect(),
                     loading: s.loading,
                     loaded: s.loaded,
                     asleep: s.asleep,
