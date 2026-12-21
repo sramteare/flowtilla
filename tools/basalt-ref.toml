@@ -600,6 +600,36 @@ rust = [
   "crates/flowtilla-server/src/telemetry/totals.rs",
 ]
 
+[goldens.metrics_combined_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-server/tests/data/metrics_combined/01-max-loaded-1.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/02-only-shown-loaded.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/03-other-generating-idle-shown.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/04-asleep-other-generating.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/05-both-generating.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/06-reading-other-generating.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/07-loaded-requests-interleaved.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/08-unloaded-shown-other-generating.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/09-other-idle-two-loaded.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/10-generating-base-tok-s-none.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/11-equal-time-ties.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/12-shown-not-first-in-active.json",
+  "crates/flowtilla-server/tests/data/metrics_combined/13-reading-prefill-tok-s-mean.json",
+]
+args = []
+family = "metrics"
+python = [
+  "serve/router_status.py::RouterStatus.metrics",
+  "serve/router_status.py::RouterStatus._requests_of",
+  "serve/router_status.py::RouterStatus._run_state",
+  "serve/service_status.py::ServiceStatus.run_state",
+]
+rust = [
+  "crates/flowtilla-server/src/telemetry/combined.rs",
+  "crates/flowtilla-server/src/telemetry/assemble.rs",
+]
+
 [goldens.mistral5_split_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-models/tests/data/mistral5/split_corpus.json"]

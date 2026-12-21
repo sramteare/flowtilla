@@ -129,8 +129,12 @@ import threading
 import types
 from pathlib import Path
 from unittest import mock
-
+import importlib.util as _pin_importlib
 sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
 REFERENCE = "BASALT_REF"
 if REFERENCE not in os.environ:
