@@ -165,6 +165,7 @@ pub fn shape_model(
         // The model's parser factory, `Qwen4.parser` (serve/models/qwen4.py
         // 126-127).
         parser: Qwen4Parser::new,
+        forced_opening,
         caps: ShapeCaps {
             // The Basalt wire engine takes `stop_soon` (S1897); the per-request
             // grammar flag is overwritten by the sink mapping (S1767).

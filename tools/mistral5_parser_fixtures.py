@@ -154,6 +154,8 @@ TEXTS = [
     ("whitespace_name_args", CALL + "\t\r\x0b\x0c\x1c\x85\xa0\u2028get_weather\x1d\x1e\x1f "
      + ARGS + " \t{\"city\": \"Paris\"}\x0c\x85"),
     ("nonascii_name_args", CALL + "caf\u00e9_\u2600" + ARGS + '{"x": "h\u00e9llo \U0001f600"}'),
+    ("forced_xml_reply", "<tool_call>\n<function=get_weather>\n<arg_key>city</arg_key>\n<arg_value>Paris</arg_value>\n</function>\n</tool_call>"),
+    ("forced_opening_args", CALL + "get_weather" + ARGS + '{"city": "Paris"}'),
 ]
 
 

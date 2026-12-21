@@ -58,9 +58,10 @@ openai = ["errors"]
 # `GenRequest`, every refusal in the Python's own words. Its one intra-crate
 # edge is to `errors` for the Python-compatible JSON string writer
 # (`py_string`) its 404 body is built with. Direction: translation -> shared
-# helper, the same as `openai` and `affinity`. It reaches no sibling: the
+# helper, the same as `openai` and `affinity`; P4.1 adds `documents`, the
+# document reader `_parts_of` expands content with. It reaches no sibling: the
 # request translation does not read the answer or the stream.
-"openai::request" = ["errors"]
+"openai::request" = ["documents", "errors"]
 # LC1: `openai::response` is the answer coming back - the collected
 # `chat.completion` body and the finish-reason map. Its one intra-crate edge is
 # to `errors` for `py_string`, the one JSON string writer the body is built
@@ -73,6 +74,10 @@ openai = ["errors"]
 # reaches no sibling: a streamed frame does not read the request or the
 # collected body.
 "openai::sse" = ["errors"]
+# P4.1: `documents` is the port of serve/api/documents.py (document parts to text
+# items) the three request translations expand content with. It reaches nothing
+# in the crate: a leaf helper, like `errors`.
+documents = []
 # Lane D: `anthropic` is the Anthropic messages translation, reaching only `errors`.
 anthropic = ["errors"]
 # Lane D: `anthropic::request` shares LC1's chat-body validation in `openai::request`.
@@ -84,6 +89,6 @@ anthropic = ["errors"]
 # Lane D: `responses` is the OpenAI Responses translation, reaching only `errors`.
 responses = ["errors"]
 # Lane D: `responses::request` shares LC1's chat-body validation in `openai::request`.
-"responses::request" = ["errors", "openai::request"]
+"responses::request" = ["documents", "errors", "openai::request"]
 # Lane D: `responses::assembler` reuses LC1's `openai::response` output items.
 "responses::assembler" = ["errors", "openai::response"]

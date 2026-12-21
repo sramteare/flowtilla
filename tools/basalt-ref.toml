@@ -191,6 +191,32 @@ outputs = [
 args = []
 family = "models"
 
+[goldens.forced_call_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-families/tests/data/forced_call_corpus.json"]
+args = []
+family = "render"
+python = [
+  "serve/tool_calls.py::forced_call",
+  "serve/models/deepseek41.py::DeepSeek41.forced_opening",
+  "serve/models/ernie55.py::Ernie55.forced_opening",
+  "serve/models/gemma4.py::Gemma4.forced_opening",
+  "serve/models/mistral5.py::Mistral5.forced_opening",
+  "serve/models/museglimmer.py::MuseGlimmer.forced_opening",
+  "serve/models/qwen.py::Qwen.forced_opening",
+]
+rust = [
+  "crates/flowtilla-models/src/parse.rs",
+  "crates/flowtilla-engine/src/shaping/sink/config.rs",
+  "crates/flowtilla-families/src/deepseek41/engines/basalt.rs",
+  "crates/flowtilla-families/src/ernie55/engines/basalt.rs",
+  "crates/flowtilla-families/src/gemma4/engines/basalt.rs",
+  "crates/flowtilla-families/src/mistral5/engines/basalt.rs",
+  "crates/flowtilla-families/src/museglimmer/engines/basalt.rs",
+  "crates/flowtilla-families/src/qwen/engines/basalt.rs",
+  "crates/flowtilla-families/src/qwen4/engines/basalt.rs",
+]
+
 [goldens.gemma4_fixtures]
 ref = "v0.10.0"
 outputs = [
@@ -770,6 +796,28 @@ rust = [
   "crates/flowtilla-models/src/parse.rs",
 ]
 
+[goldens.mv1a_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-api/tests/data/mv1a/images_corpus.jsonl"]
+args = []
+family = "api"
+python = [
+  "serve/api/responses.py::ResponsesError",
+  "serve/api/responses.py::_content",
+  "serve/api/responses.py::input_messages",
+  "serve/frontend.py::_image_source",
+  "serve/frontend.py::_parts_of",
+  "serve/frontend.py::_text_of",
+  "serve/frontend.py::_video_item",
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::openai_to_messages",
+]
+rust = [
+  "crates/flowtilla-api/src/anthropic/request.rs",
+  "crates/flowtilla-api/src/openai/request.rs",
+  "crates/flowtilla-api/src/responses/request.rs",
+]
+
 [goldens.none_effort_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-engine/tests/data/none_effort/thinking_on.json"]
@@ -1151,6 +1199,17 @@ python = [
 ]
 rust = ["crates/flowtilla-models/src/parse.rs"]
 
+[goldens.vision_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-models/tests/data/vision/goldens.json"]
+args = []
+family = "models"
+python = [
+  "serve/engine/vision.py::Vision._converted",
+  "serve/engine/vision.py::Vision.normalize",
+]
+rust = ["crates/flowtilla-models/src/vision/normalize.rs"]
+
 [goldens.watched_cards_fixtures]
 ref = "v0.7.1-70"
 outputs = [
@@ -1188,3 +1247,33 @@ rust = [
   "crates/flowtilla-engine/src/basalt/sampling.rs",
   "prototype/basalt-engine/src/sampling.rs",
 ]
+
+[goldens.p41_documents_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-api/tests/data/documents/p41_documents.json"]
+args = []
+family = "api"
+python = [
+  "serve/api/documents.py::_archive",
+  "serve/api/documents.py::_anthropic",
+  "serve/api/documents.py::_b64",
+  "serve/api/documents.py::_clean",
+  "serve/api/documents.py::_data_url",
+  "serve/api/documents.py::_document_items",
+  "serve/api/documents.py::_fetch",
+  "serve/api/documents.py::_given",
+  "serve/api/documents.py::_header",
+  "serve/api/documents.py::_office_kind",
+  "serve/api/documents.py::_quoted",
+  "serve/api/documents.py::_read",
+  "serve/api/documents.py::_text_item",
+  "serve/api/documents.py::_url_name",
+  "serve/api/documents.py::_wrap",
+  "serve/api/documents.py::expand_documents",
+  "serve/api/documents.py::has_document",
+  "serve/api/documents.py::is_document",
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::openai_to_messages",
+  "serve/api/responses.py::input_messages",
+]
+rust = ["crates/flowtilla-api/src/documents.rs"]

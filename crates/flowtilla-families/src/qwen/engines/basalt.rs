@@ -158,6 +158,7 @@ pub fn shape_model(
         // The model's parser factory, `Qwen.parser` (serve/models/qwen.py
         // 27-28): the plain `OutputParser`.
         parser: OutputParser::new,
+        forced_opening: crate::qwen::dialect::forced_opening,
         caps: ShapeCaps {
             // The Basalt wire engine takes `stop_soon` (S1897); the
             // per-request grammar flag is overwritten by the sink mapping
