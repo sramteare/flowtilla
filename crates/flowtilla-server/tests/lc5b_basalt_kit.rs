@@ -21,10 +21,7 @@ use flowtilla_engine::generate::{GenRequest, ReasoningSpec};
 use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom, ShapeEncode};
 use flowtilla_families::qwen4::dialect::{mark, Qwen4Parser};
 use flowtilla_models::parse::OutputParser;
-use flowtilla_server::basalt_kit::{
-    deepseek41_shape_model, gemma4_shape_model, museglimmer_shape_model, qwen4_shape_model, qwen_shape_model, KitError,
-    KitSettings,
-};
+use flowtilla_server::basalt_kit::{KitError, KitSettings};
 
 /// One of the tiny-pack dirs under `tests/data/`.
 fn dir(name: &str) -> PathBuf {
@@ -79,7 +76,8 @@ fn expected_marks() -> HashMap<u32, String> {
 /// service.
 #[test]
 fn the_kit_builds_with_the_qwen4_marks_and_stop_ids() {
-    let m = qwen4_shape_model(&files(&dir("lc5b_tok")), settings()).expect("the tiny qwen4 pack builds a kit");
+    let m = flowtilla_families::qwen4::engines::basalt::shape_model(&files(&dir("lc5b_tok")), settings())
+        .expect("the tiny qwen4 pack builds a kit");
     assert_eq!(m.tok.vocab_size(), 262, "the tiny vocabulary");
     assert_eq!(
         m.dialect.stop_ids, STOP_IDS,
@@ -106,7 +104,7 @@ fn the_kit_builds_with_the_qwen4_marks_and_stop_ids() {
 /// the tokenizer's call, not the kit's; more pres are coming).
 #[test]
 fn a_pre_the_tokenizer_refuses_is_unsupported_pre_naming_it() {
-    let err = qwen4_shape_model(&files(&dir("lc5b_tok_pre_nope")), settings())
+    let err = flowtilla_families::qwen4::engines::basalt::shape_model(&files(&dir("lc5b_tok_pre_nope")), settings())
         .err()
         .expect("a nope pack is refused");
     assert!(
@@ -126,14 +124,14 @@ fn a_pre_the_tokenizer_refuses_is_unsupported_pre_naming_it() {
 /// the file (`serve/server.py 352-365`).
 #[test]
 fn an_unwired_dialect_pre_and_a_missing_file_are_refused_by_name() {
-    let err = qwen4_shape_model(&files(&dir("lc5b_tok_pre35")), settings())
+    let err = flowtilla_families::qwen4::engines::basalt::shape_model(&files(&dir("lc5b_tok_pre35")), settings())
         .err()
         .expect("a qwen35 pack is refused");
     assert!(
         matches!(&err, KitError::NoDialect(pre) if pre.as_str() == "qwen35"),
         "the qwen35 pack is refused as NoDialect naming qwen35, not UnsupportedPre: {err:?}"
     );
-    let err = qwen4_shape_model(&files(&dir("lc5b_tok_no_merges")), settings())
+    let err = flowtilla_families::qwen4::engines::basalt::shape_model(&files(&dir("lc5b_tok_no_merges")), settings())
         .err()
         .expect("a pack without merges.txt is refused");
     assert!(
@@ -147,7 +145,7 @@ fn an_unwired_dialect_pre_and_a_missing_file_are_refused_by_name() {
 /// `serve/service.py 136-147`).
 #[test]
 fn a_tag_that_is_not_one_control_token_is_refused() {
-    let err = qwen4_shape_model(&files(&dir("lc5b_tok_two_ids")), settings())
+    let err = flowtilla_families::qwen4::engines::basalt::shape_model(&files(&dir("lc5b_tok_two_ids")), settings())
         .err()
         .expect("a tag that is not one control token is refused");
     assert!(err.to_string().contains("<think>"), "the message names the tag: {err}");
@@ -159,7 +157,10 @@ fn a_tag_that_is_not_one_control_token_is_refused() {
 /// the reasoning (`ReasoningSpec.thinking`, the sink's IR-6 switch).
 #[test]
 fn ir6_the_kit_sink_routes_thinking_by_the_request_switch() {
-    let kit = Arc::new(qwen4_shape_model(&files(&dir("lc5b_tok")), settings()).expect("the kit builds"));
+    let kit = Arc::new(
+        flowtilla_families::qwen4::engines::basalt::shape_model(&files(&dir("lc5b_tok")), settings())
+            .expect("the kit builds"),
+    );
     let maker = shaper_sinks(Arc::clone(&kit));
     let facts = SinkFacts {
         max_context: 0,
@@ -226,17 +227,19 @@ fn a_zero_default_reasoning_budget_is_no_budget() {
         reasoning_budget_tokens: Some(0),
         ..settings()
     };
-    let m = qwen4_shape_model(&files(&dir("lc5b_tok")), zero).expect("the kit builds");
+    let m = flowtilla_families::qwen4::engines::basalt::shape_model(&files(&dir("lc5b_tok")), zero)
+        .expect("the kit builds");
     assert_eq!(m.reasoning_budget_tokens, None, "0 is none (service.py 274)");
     let real = KitSettings {
         reasoning_budget_tokens: Some(8),
         ..settings()
     };
-    let m = qwen4_shape_model(&files(&dir("lc5b_tok")), real).expect("the kit builds");
+    let m = flowtilla_families::qwen4::engines::basalt::shape_model(&files(&dir("lc5b_tok")), real)
+        .expect("the kit builds");
     assert_eq!(m.reasoning_budget_tokens, Some(8), "a real default is copied");
 }
 
-/// PK2: the plain Qwen kit (`qwen_shape_model`) over the same tiny pack -
+/// PK2: the plain Qwen kit (`flowtilla_families::qwen::engines::basalt::shape_model`) over the same tiny pack -
 /// the dialect `dialect_for` picks for a Qwen pack: the `OutputParser` of
 /// `Qwen.parser` (`basalt @ 0db0a4faa, serve/models/qwen.py 27-28`), the
 /// `(IM_END, "<|endoftext|>")` stop texts encoded `parse_special=True`
@@ -249,7 +252,8 @@ fn a_zero_default_reasoning_budget_is_no_budget() {
 /// the dialect's call now (`PK2`): a qwen4 `pre` builds here too.
 #[test]
 fn the_qwen_kit_carries_the_qwen_stop_texts_and_no_marks() {
-    let m = qwen_shape_model(&files(&dir("lc5b_tok")), settings()).expect("the Qwen kit builds");
+    let m = flowtilla_families::qwen::engines::basalt::shape_model(&files(&dir("lc5b_tok")), settings())
+        .expect("the Qwen kit builds");
     assert_eq!(
         m.dialect.stop_ids, STOP_IDS,
         "the Qwen stop ids, qwen.py 12 + service.py 156-161"
@@ -269,7 +273,7 @@ fn the_qwen_kit_carries_the_qwen_stop_texts_and_no_marks() {
     assert!(!m.caps.has_grammar, "has_grammar false");
 }
 
-/// `PK3b`: the DeepSeek-V4.1 kit (`basalt_kit::deepseek41_shape_model`) over
+/// `PK3b`: the DeepSeek-V4.1 kit (`flowtilla_families::deepseek41::engines::basalt::shape_model`) over
 /// the same tiny sections with the DeepSeek `pre` (`tokenizer.json` naming
 /// `"joyai-llm"`, the pre the real DeepSeek pack carries): the stop ids are
 /// the dialect's one stop text (`stop_texts = (EOS,)`,
@@ -291,7 +295,8 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
         "tokenizer.json".to_string(),
         serde_json::to_vec(&serde_json::json!({"pre": "joyai-llm"})).expect("the tokenizer.json is JSON"),
     );
-    let m = deepseek41_shape_model(&sections, settings()).expect("the tiny deepseek41 pack builds a kit");
+    let m = flowtilla_families::deepseek41::engines::basalt::shape_model(&sections, settings())
+        .expect("the tiny deepseek41 pack builds a kit");
     let eos = flowtilla_families::deepseek41::dialect::STOP_TEXTS[0];
     let want: Vec<u32> = eos.bytes().map(u32::from).collect();
     assert_eq!(
@@ -329,7 +334,7 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
     assert_eq!(m.reasoning_budget_tokens, None, "no default budget (service.py 274)");
 }
 
-/// `P4`: the Gemma 4 kit (`basalt_kit::gemma4_shape_model`) over the same
+/// `P4`: the Gemma 4 kit (`flowtilla_families::gemma4::engines::basalt::shape_model`) over the same
 /// tiny sections: the stop ids are the dialect's three stop texts
 /// (`stop_texts = (END_TURN, EOS, RESPONSE)`,
 /// `serve/models/gemma4.py::Gemma4.stop_texts` (390); `flowtilla_families::gemma4::dialect::STOP_TEXTS`) encoded
@@ -345,7 +350,8 @@ fn the_deepseek41_kit_carries_the_deepseek_dialect() {
 /// decides): a `qwen4` `pre` builds here too, as it does in the Qwen kit.
 #[test]
 fn the_gemma4_kit_carries_the_gemma_dialect() {
-    let m = gemma4_shape_model(&files(&dir("lc5b_tok")), settings()).expect("the tiny gemma4 pack builds a kit");
+    let m = flowtilla_families::gemma4::engines::basalt::shape_model(&files(&dir("lc5b_tok")), settings())
+        .expect("the tiny gemma4 pack builds a kit");
     let want: Vec<u32> = flowtilla_families::gemma4::dialect::STOP_TEXTS
         .iter()
         .flat_map(|text| text.bytes().map(u32::from))
@@ -424,7 +430,7 @@ fn glimmer_sections() -> BTreeMap<String, Vec<u8>> {
     sections
 }
 
-/// The Muse Glimmer kit (`basalt_kit::museglimmer_shape_model`) over the tiny
+/// The Muse Glimmer kit (`flowtilla_families::museglimmer::engines::basalt::shape_model`) over the tiny
 /// sections with the `museglimmer` pre: the stop ids are the dialect's two stop
 /// texts (`stop_texts = (EOT, END_TEXT)`, basalt @ v0.10.0
 /// `serve/models/museglimmer.py` 239) as their one control ids EACH and IN THAT
@@ -435,7 +441,8 @@ fn glimmer_sections() -> BTreeMap<String, Vec<u8>> {
 /// (`DialectTexts::of`).
 #[test]
 fn the_museglimmer_kit_carries_the_glimmer_dialect() {
-    let m = museglimmer_shape_model(&glimmer_sections(), settings()).expect("the tiny museglimmer pack builds a kit");
+    let m = flowtilla_families::museglimmer::engines::basalt::shape_model(&glimmer_sections(), settings())
+        .expect("the tiny museglimmer pack builds a kit");
     assert_eq!(
         m.dialect.stop_ids,
         vec![262, 263],
@@ -494,10 +501,10 @@ fn a_stop_text_with_no_token_at_all_is_refused_as_the_deepseek_kit_refuses_it() 
         "tokenizer.json".to_string(),
         serde_json::to_vec(&serde_json::json!({"pre": "museglimmer"})).expect("the tokenizer.json is JSON"),
     );
-    let glimmer = museglimmer_shape_model(&sections, settings())
+    let glimmer = flowtilla_families::museglimmer::engines::basalt::shape_model(&sections, settings())
         .err()
         .expect("a vocabulary that cannot spell the stop text is refused");
-    let deepseek = deepseek41_shape_model(&sections, settings())
+    let deepseek = flowtilla_families::deepseek41::engines::basalt::shape_model(&sections, settings())
         .err()
         .expect("the DeepSeek kit refuses the same sections");
     assert!(

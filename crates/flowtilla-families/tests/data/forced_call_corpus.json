@@ -1,0 +1,352 @@
+{
+ "cases": [
+  {
+   "choice": {
+    "function": {
+     "name": "get_weather"
+    },
+    "type": "function"
+   },
+   "family": "deepseek41",
+   "force": "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"get_weather\">\n",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "deepseek41",
+   "force": "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "auto",
+   "family": "deepseek41",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "none",
+   "family": "deepseek41",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "deepseek41",
+   "force": "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"get_weather\">\n",
+   "tools": [
+    "get_weather"
+   ]
+  },
+  {
+   "choice": {
+    "function": {
+     "name": "get_weather"
+    },
+    "type": "function"
+   },
+   "family": "ernie55",
+   "force": "<ernie:tool_call>\n<invoke name=\"get_weather\">",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "ernie55",
+   "force": "<ernie:tool_call>\n<invoke name=\"",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "auto",
+   "family": "ernie55",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "none",
+   "family": "ernie55",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "ernie55",
+   "force": "<ernie:tool_call>\n<invoke name=\"get_weather\">",
+   "tools": [
+    "get_weather"
+   ]
+  },
+  {
+   "choice": {
+    "function": {
+     "name": "get_weather"
+    },
+    "type": "function"
+   },
+   "family": "gemma4",
+   "force": "<|tool_call>call:get_weather{",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "gemma4",
+   "force": "<|tool_call>call:",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "auto",
+   "family": "gemma4",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "none",
+   "family": "gemma4",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "gemma4",
+   "force": "<|tool_call>call:get_weather{",
+   "tools": [
+    "get_weather"
+   ]
+  },
+  {
+   "choice": {
+    "function": {
+     "name": "get_weather"
+    },
+    "type": "function"
+   },
+   "family": "mistral5",
+   "force": "[TOOL_CALLS]get_weather[ARGS]",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "mistral5",
+   "force": "[TOOL_CALLS]",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "auto",
+   "family": "mistral5",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "none",
+   "family": "mistral5",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "mistral5",
+   "force": "[TOOL_CALLS]get_weather[ARGS]",
+   "tools": [
+    "get_weather"
+   ]
+  },
+  {
+   "choice": {
+    "function": {
+     "name": "get_weather"
+    },
+    "type": "function"
+   },
+   "family": "museglimmer",
+   "force": " to=get_weather<|message|><atem:function_calls>\n<atem:invoke name=\"get_weather\">\n",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "museglimmer",
+   "force": " to=",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "auto",
+   "family": "museglimmer",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "none",
+   "family": "museglimmer",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "museglimmer",
+   "force": " to=get_weather<|message|><atem:function_calls>\n<atem:invoke name=\"get_weather\">\n",
+   "tools": [
+    "get_weather"
+   ]
+  },
+  {
+   "choice": {
+    "function": {
+     "name": "get_weather"
+    },
+    "type": "function"
+   },
+   "family": "qwen",
+   "force": "<tool_call>\n<function=get_weather>\n",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "qwen",
+   "force": "<tool_call>\n",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "auto",
+   "family": "qwen",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "none",
+   "family": "qwen",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "qwen",
+   "force": "<tool_call>\n<function=get_weather>\n",
+   "tools": [
+    "get_weather"
+   ]
+  },
+  {
+   "choice": {
+    "function": {
+     "name": "get_weather"
+    },
+    "type": "function"
+   },
+   "family": "qwen4",
+   "force": "<tool_call>\n<function=get_weather>\n",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "qwen4",
+   "force": "<tool_call>\n",
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "auto",
+   "family": "qwen4",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "none",
+   "family": "qwen4",
+   "force": null,
+   "tools": [
+    "get_weather",
+    "get_time"
+   ]
+  },
+  {
+   "choice": "required",
+   "family": "qwen4",
+   "force": "<tool_call>\n<function=get_weather>\n",
+   "tools": [
+    "get_weather"
+   ]
+  }
+ ],
+ "header": {
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/forced_call_fixtures.py",
+  "generated_by": "tools/forced_call_fixtures.py"
+ }
+}

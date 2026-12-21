@@ -60,6 +60,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
     reject_negative_outside_mib(settings)?;
     reject_card_share_without_co_resident(settings)?;
     reject_bad_replace_grace(settings)?;
+    reject_bad_replace_drain_wait(settings)?;
     reject_bad_swap_policy(settings)?;
     let max_payload = max_payload_bytes(settings)?;
     let raw_key = key_from_cli(cli)?;
@@ -136,6 +137,8 @@ pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config 
         idle_sleep: idle_bound(settings.idle_sleep()),
         idle_unload: idle_bound(settings.idle_unload()),
         replace_grace: replace_grace_of(settings.args.replace_grace),
+        replace_drain: settings.args.replace_drain,
+        replace_drain_wait: replace_drain_wait_of(settings.args.replace_drain_wait_s),
         swap_fewest_tokens: swap_fewest_tokens_of(settings.args.swap_policy.as_deref()),
         swap_fairness: swap_fairness_of(settings.args.swap_fairness.as_deref()),
         ..flowtilla_router::api::Config::default()
@@ -176,6 +179,19 @@ fn idle_bound(value: Option<f64>) -> Option<std::time::Duration> {
         return Some(std::time::Duration::from_secs(u64::MAX));
     }
     Some(std::time::Duration::from_secs_f64(seconds))
+}
+
+/// The drain-wait seconds a `--replace-drain-wait-s` word gives the router's
+/// bound: unset is the default 300 s; a positive finite number within the
+/// `Duration` range is the bound. A negative, NaN, infinite, too-large or
+/// at-or-past-the-limit number is refused at start-up
+/// ([`reject_bad_replace_drain_wait`]) before this runs, and the catch-all maps
+/// any such value to the default rather than panicking (P6.7 extension).
+fn replace_drain_wait_of(seconds: Option<f64>) -> std::time::Duration {
+    let Some(seconds) = seconds else {
+        return std::time::Duration::from_secs(300);
+    };
+    std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::from_secs(300))
 }
 
 /// The grace seconds a `--replace-grace` word gives the router's bound: `None`
@@ -448,6 +464,21 @@ fn reject_bad_replace_grace(settings: &ModelSettings) -> Result<(), String> {
     if let Some(seconds) = settings.args.replace_grace {
         if std::time::Duration::try_from_secs_f64(seconds).is_err() {
             return Err("--replace-grace must be a number of seconds, 0 or more".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// A `--replace-drain-wait-s` that is not a number of seconds, 0 or more, or
+/// is at or past half of `QUEUE_DEADLINE` (900 s) is a refused start (P6.7
+/// extension): the router's `Config.replace_drain_wait` is a `Duration` with no
+/// safe mapping for such a value, and a bound at or past the queue deadline's
+/// half would let a drain hold a turn most of the way to `QUEUE_GAVE_UP`.
+/// Refused before [`replace_drain_wait_of`] runs.
+fn reject_bad_replace_drain_wait(settings: &ModelSettings) -> Result<(), String> {
+    if let Some(seconds) = settings.args.replace_drain_wait_s {
+        if std::time::Duration::try_from_secs_f64(seconds).is_err() || seconds >= 900.0 {
+            return Err("--replace-drain-wait-s must be a number of seconds, 0 or more and under 900".to_owned());
         }
     }
     Ok(())
@@ -1863,6 +1894,68 @@ mod tests {
         let router = router_from_words(&[]);
         assert!(!router.swap_fewest_tokens);
         assert_eq!(router.swap_fairness, 3);
+    }
+
+    #[test]
+    fn replace_drain_reaches_router_config() {
+        assert!(router_from_words(&["--replace-drain"]).replace_drain);
+        assert!(!router_from_words(&[]).replace_drain);
+        let given = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"replace-drain": true}
+        });
+        let (_cli, settings) = file_settings(&[], &given, "replace-drain-server-section.json");
+        assert!(
+            router_config(&settings).replace_drain,
+            "the file key reaches the router"
+        );
+    }
+
+    #[test]
+    fn replace_drain_wait_reaches_router_config() {
+        assert_eq!(
+            router_from_words(&["--replace-drain-wait-s", "120"]).replace_drain_wait,
+            std::time::Duration::from_secs(120)
+        );
+        assert_eq!(
+            router_from_words(&[]).replace_drain_wait,
+            std::time::Duration::from_secs(300),
+            "absent gives the 300 s default"
+        );
+        let given = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"replace-drain-wait-s": 120}
+        });
+        let (_cli, settings) = file_settings(&[], &given, "replace-drain-wait-server-section.json");
+        assert_eq!(
+            router_config(&settings).replace_drain_wait,
+            std::time::Duration::from_secs(120),
+            "the file key reaches the router"
+        );
+    }
+
+    #[test]
+    fn replace_drain_wait_bad_values_are_refused() {
+        for words in [
+            vec!["--replace-drain-wait-s", "900"],
+            vec!["--replace-drain-wait-s", "-1"],
+            vec!["--replace-drain-wait-s", "nan"],
+            vec!["--replace-drain-wait-s", "inf"],
+        ] {
+            let err = refused(&words);
+            assert!(err.contains("--replace-drain-wait-s"), "{words:?}: {err}");
+            assert!(err.contains("900"), "{words:?}: {err}");
+        }
+        assert_eq!(
+            refused(&["--replace-drain-wait-s", "900"]),
+            "--replace-drain-wait-s must be a number of seconds, 0 or more and under 900"
+        );
+        let err = flowtilla_config::cli::parse_server_cli(&["--replace-drain-wait-s".to_string(), "abc".to_string()])
+            .expect_err("a non-number refuses at parse");
+        assert!(err.contains("--replace-drain-wait-s"), "{err}");
+        assert!(err.contains("invalid float value"), "{err}");
     }
 
     #[test]

@@ -357,7 +357,6 @@ impl Backend for MockBackend {
     fn capabilities(&self) -> Capabilities {
         Capabilities::new()
             .with_can_unload(true)
-            .with_tools(true)
             .with_token_prompts(true)
             .with_memory_model(MemoryModel::MappedWeights)
     }

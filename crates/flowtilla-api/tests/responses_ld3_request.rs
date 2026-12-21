@@ -20,6 +20,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use flowtilla_api::documents::expand_documents as expand_document_values;
 use flowtilla_api::openai::request::ChatDefaults;
 use flowtilla_api::responses::request::{
     error_body, responses_request, stored_response_not_found, ResponsesAsk, ResponsesError, ToolKind, ToolName,
@@ -783,39 +784,41 @@ const TXT_DATA: &str = "data:text/plain;base64,aGVsbG8gZG9jdW1lbnQ=";
 const PNG_DATA: &str = "data:image/png;base64,AAAA";
 const MP4_DATA: &str = "data:video/mp4;base64,AAAA";
 
-// TR2 ported the text half of `expand_documents` (basalt @ 0db0a4faa
-// `serve/api/documents.py` 52-70, called from `serve/frontend.py` 224-225): an
-// `input_file` whose `file_data` carries a text document goes down as a
-// `ContentPart::Document`, which the render frames into the `<document>` text.
-// What the Python reads another way - a PDF, an Office file - and what this port
-// cannot read at all - a part named by URL, bytes that are not a text document -
-// are refused instead of dropped: a part silently gone would answer a question
-// that was asked of the document. A video part is carried: `_parts_of` keeps it
-// as a video item (`serve/frontend.py` 216-241) and IR-13's `ContentPart::Video`
+// `documents::expand_documents` (basalt @ 0db0a4faa `serve/api/documents.py`,
+// called from `serve/frontend.py::_parts_of`) expands an `input_file` part in
+// place: a text document becomes its `<document>` text, set off from a
+// neighbouring part by blank lines. A PDF, an Office file and a part named by
+// URL are refused with the `documents.py` text, param null and code null,
+// instead of dropped: a part silently gone would answer a question that was
+// asked of the document. A video part is carried: `_parts_of` keeps it as a
+// video item (`serve/frontend.py::_video_item`) and IR-13's `ContentPart::Video`
 // carries it, so a video is compared, not refused.
 //
 // An `input_file` with neither `file_data` nor `file_url` is still the Python's
 // own refusal (`unsupported_items_are_named` above): that one is a port.
 
-/// A text document in a message is carried as a `ContentPart::Document`: its
-/// name and its cleaned text, ready for the render to frame (the corpus case
-/// `content-input-file-with-data` and the golden prompt beside it).
+/// A text document in a message expands to its `<document>` frame as one text
+/// part (the corpus case `content-input-file-with-data` and the golden prompt
+/// beside it).
 #[test]
-fn a_text_document_is_carried_in_a_message() {
+fn a_text_document_expands_to_its_frame_in_a_message() {
     let ask = translates(json!({"input": [
         {"role": "user", "content": [{"type": "input_file", "file_data": TXT_DATA, "filename": "a.txt"}]},
     ]}));
     assert_eq!(
-        document_of(&messages(&ask)[0]),
-        Some(("a.txt".to_string(), "hello document".to_string()))
+        messages(&ask)[0].content,
+        vec![ContentPart::Text(
+            "<document name=\"a.txt\">\nhello document\n</document>".to_string()
+        )]
     );
 }
 
-/// The same carrying for an `input_file` a tool result carries as a bare object:
-/// `_tool_output` wraps it in a one-element list, so the part is the tool turn's
-/// content (the corpus case `content-input-file-with-data-in-tool-output`).
+/// The same expansion for an `input_file` a tool result carries as a bare
+/// object: `_tool_output` wraps it in a one-element list, so the part is the
+/// tool turn's content (the corpus case
+/// `content-input-file-with-data-in-tool-output`).
 #[test]
-fn a_text_document_is_carried_in_a_function_call_output() {
+fn a_text_document_expands_to_its_frame_in_a_function_call_output() {
     let ask = translates(json!({"input": [
         {"type": "function_call", "name": "f", "call_id": "c"},
         {"type": "function_call_output", "call_id": "c",
@@ -824,8 +827,10 @@ fn a_text_document_is_carried_in_a_function_call_output() {
     let conversation = messages(&ask);
     assert_eq!(conversation.len(), 2);
     assert_eq!(
-        document_of(&conversation[1]),
-        Some(("a.txt".to_string(), "hello document".to_string()))
+        conversation[1].content,
+        vec![ContentPart::Text(
+            "<document name=\"a.txt\">\nhello document\n</document>".to_string()
+        )]
     );
 }
 
@@ -838,8 +843,10 @@ fn a_text_document_without_a_filename_is_named_document() {
         {"role": "user", "content": [{"type": "input_file", "file_data": STANDARD.encode("hello document")}]},
     ]}));
     assert_eq!(
-        document_of(&messages(&ask)[0]),
-        Some(("document".to_string(), "hello document".to_string()))
+        messages(&ask)[0].content,
+        vec![ContentPart::Text(
+            "<document name=\"document\">\nhello document\n</document>".to_string()
+        )]
     );
 }
 
@@ -856,8 +863,10 @@ fn a_text_document_is_cleaned_as_python_cleans_it() {
         ]},
     ]}));
     assert_eq!(
-        document_of(&messages(&ask)[0]),
-        Some(("document".to_string(), "line one\n\nline\nthree".to_string()))
+        messages(&ask)[0].content,
+        vec![ContentPart::Text(
+            "<document name=\"document\">\nline one\n\nline\nthree\n</document>".to_string()
+        )]
     );
 }
 
@@ -865,36 +874,41 @@ fn a_text_document_is_cleaned_as_python_cleans_it() {
 /// 189-193): the escapes become their bytes and the media type stays the one
 /// the URL names.
 #[test]
-fn a_percent_encoded_text_document_is_carried() {
+fn a_percent_encoded_text_document_expands() {
     let ask = translates(json!({"input": [
         {"role": "user", "content": [
             {"type": "input_file", "file_data": "data:text/plain,hello%20document", "filename": "a.txt"},
         ]},
     ]}));
     assert_eq!(
-        document_of(&messages(&ask)[0]),
-        Some(("a.txt".to_string(), "hello document".to_string()))
+        messages(&ask)[0].content,
+        vec![ContentPart::Text(
+            "<document name=\"a.txt\">\nhello document\n</document>".to_string()
+        )]
     );
 }
 
 /// An `input_file` carrying bytes that are not a text document is refused in a
-/// message, naming the part: image bytes are a media type `_read` does not read
-/// (documents.py 246-247), and this port refuses every part it cannot read.
+/// message with the `documents.py` text and no param or code: image bytes are
+/// a media type `_read` does not read.
 #[test]
 fn an_input_file_is_refused_in_a_message() {
     let error = refuses(json!({"input": [
         {"role": "user", "content": [{"type": "input_file", "file_data": PNG_DATA, "filename": "a.png"}]},
     ]}));
-    assert_eq!(error.message, "input_file content parts are not supported yet");
-    assert_eq!(error.param.as_deref(), Some("input[0].content[0]"));
-    assert_eq!(error.code.as_deref(), Some("unsupported_parameter"));
+    assert_eq!(
+        error.message,
+        "document 'a.png': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+    );
+    assert_eq!(error.param, None);
+    assert_eq!(error.code, None);
     assert_eq!(error.kind, "invalid_request_error");
     assert_eq!(u64::from(error.status), 400);
 }
 
 /// The same refusal for an `input_file` a tool result carries as a bare object:
-/// `_tool_output` wraps it in a one-element list, so the part is named under the
-/// output.
+/// `_tool_output` wraps it in a one-element list, so the expansion runs over
+/// the output's single part.
 #[test]
 fn an_input_file_is_refused_in_a_function_call_output() {
     let error = refuses(json!({"input": [
@@ -902,17 +916,12 @@ fn an_input_file_is_refused_in_a_function_call_output() {
         {"type": "function_call_output", "call_id": "c",
          "output": {"type": "input_file", "file_data": PNG_DATA, "filename": "a.png"}},
     ]}));
-    assert_eq!(error.message, "input_file content parts are not supported yet");
-    assert_eq!(error.param.as_deref(), Some("input[1].output[0]"));
-    assert_eq!(error.code.as_deref(), Some("unsupported_parameter"));
-}
-
-/// A message's document part as `(name, text)`, or None when it carries none.
-fn document_of(message: &ChatMessage) -> Option<(String, String)> {
-    message.content.iter().find_map(|part| match part {
-        ContentPart::Document { name, text } => Some((name.clone(), text.clone())),
-        ContentPart::Text(_) | ContentPart::Image { .. } | ContentPart::Video { .. } => None,
-    })
+    assert_eq!(
+        error.message,
+        "document 'a.png': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+    );
+    assert_eq!(error.param, None);
+    assert_eq!(error.code, None);
 }
 
 /// A video part is carried in a message as a `ContentPart::Video`: its source and,
@@ -1503,20 +1512,16 @@ fn check_text_format(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec
 /// The IR-3 `"reasoning_content not carried"` mark is gone too - TR1 gave
 /// [`ChatMessage`] the field and the translation carries it, so the cases that
 /// bore it compare normally and carry no mark. The two `content-input-file`
-/// marks are gone with TR2: the translation reads a text document's `file_data`
-/// and carries it as a [`ContentPart::Document`], so those cases compare.)
+/// cases now expand through `documents::expand_documents`, so they compare.)
 const DIFFERS_PART: &str = "deliberate refusal: the engine has no file part";
 const DIFFERS_SAMPLERS: &str = "more-samplers gate (known gap, LC5 config)";
 
-/// The refusal a [`DIFFERS_PART`] case must answer with: the mark says the Rust
-/// refuses on purpose, so it must refuse with the refusal it designed - and with
-/// the one for the part its request leads with, which [`expected_part_refusal`]
-/// names. A video part is no longer a part the engine cannot carry (IR-13) and a
-/// text document is no longer one either (TR2), so only the refusal of a document
-/// this port cannot read - a URL, or bytes that are not a text document - remains
-/// here.
-const REFUSAL_FILE: &str = "input_file content parts are not supported yet";
-
+/// The refusal a [`DIFFERS_PART`] case must answer with is the document
+/// refusal for the part its request leads with, which
+/// [`expected_part_refusal`] names by expanding that part with
+/// `documents::expand_documents`. Only a document this port cannot read - a
+/// URL, or bytes that are not a text document - refuses; a text document and
+/// a video expand or carry normally.
 /// The comparisons a mark allows to differ, and nothing else: a difference outside
 /// them is a bug the mark must not hide.
 fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
@@ -1537,17 +1542,18 @@ fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
 /// Whether a [`DIFFERS_PART`] case's `first_error` is one the mark stands in for.
 ///
 /// True only when the Python recorded no first error at all: it translated the
-/// request, and only the engine's frozen parts keep the Rust from answering, so
-/// the refusal is the difference and there is nothing else to compare.
+/// request, and only a document the Rust port cannot read keeps the Rust from
+/// answering, so the refusal is the difference and there is nothing else to
+/// compare.
 ///
 /// An error the Python's `input_messages` DID raise is never one of these. That
 /// step ACCEPTS a well-formed document part - it keeps the part and the
 /// template renders it later (basalt @ 0db0a4faa `serve/api/responses.py`
-/// 96-97), and the part is refused only by the engine call - so a first error
+/// 96-97), and the part is refused only by the expansion - so a first error
 /// from it is an error about something ELSE in the content, which the Rust must
 /// match exactly. Exempting those was the bug: it would let the Rust answer a
-/// document request with its own part refusal while the Python had refused a
-/// different part of the very same request.
+/// document request with its own document refusal while the Python had refused
+/// a different part of the very same request.
 fn first_error_is_the_part(case: &Value) -> bool {
     case["first_error"].is_null()
 }
@@ -1573,22 +1579,20 @@ fn carries(value: Option<&Value>) -> bool {
     true
 }
 
-/// The refusal for one content part this translation cannot carry: the file one
-/// for a document it cannot read as a text document - named by URL, or its bytes
-/// a PDF, an Office file or no text - and None for a part it can carry (a video
-/// is one, since IR-13; a text document is one too, since TR2 - the corpus's two
-/// `content-input-file` cases carry text documents and compare, so no marked case
-/// leads with one).
-fn refusal_of(part: &Map<String, Value>) -> Option<&'static str> {
+/// The refusal for one content part: the `documents.py` text
+/// `expand_documents` gives for a document it cannot read - named by URL, or
+/// its bytes a PDF, an Office file or no text - and None for a part that
+/// expands or carries normally (a video, an image, a text document).
+fn refusal_of(part: &Map<String, Value>) -> Option<String> {
     let kind = part.get("type").and_then(Value::as_str)?;
-    if kind == "input_file" && (carries(part.get("file_data")) || carries(part.get("file_url"))) {
-        return Some(REFUSAL_FILE);
+    if kind != "input_file" || !(carries(part.get("file_data")) || carries(part.get("file_url"))) {
+        return None;
     }
-    None
+    expand_document_values(&[Value::Object(part.clone())]).err()
 }
 
-/// The refusal for the first unfreezable part of `parts`, in order, or None.
-fn refusal_in(parts: &[Value]) -> Option<&'static str> {
+/// The refusal for the first refusing part of `parts`, in order, or None.
+fn refusal_in(parts: &[Value]) -> Option<String> {
     parts.iter().filter_map(Value::as_object).find_map(refusal_of)
 }
 
@@ -1596,10 +1600,9 @@ fn refusal_in(parts: &[Value]) -> Option<&'static str> {
 /// list: `_tool_output` wraps such an object as a content part only when its type is an
 /// image type or `input_file`, and `json.dumps`es it to text for any other type (basalt
 /// @ 0db0a4faa `serve/api/responses.py` 150-156). The translation does the same, so a
-/// bare video object is text and refuses nothing. Of the types that are wrapped, only a
-/// document carrying bytes or a URL is one the frozen [`ContentPart`] cannot hold - an
-/// image is one it can.
-fn bare_output_refusal(part: &Map<String, Value>) -> Option<&'static str> {
+/// bare video object is text and refuses nothing. Of the types that are wrapped, only
+/// a document `expand_documents` cannot read refuses - an image is one it can.
+fn bare_output_refusal(part: &Map<String, Value>) -> Option<String> {
     let kind = part.get("type").and_then(Value::as_str)?;
     if !(IMAGE_PART_KINDS.contains(&kind) || kind == "input_file") {
         return None;
@@ -1646,10 +1649,10 @@ fn is_message_item(item: &Map<String, Value>) -> bool {
     declared.and_then(Value::as_str) == Some("message")
 }
 
-/// The refusal a [`DIFFERS_PART`] case with no Python `first_error` must give: the one
-/// for the FIRST unfreezable part of its request, in the order the translation meets
-/// them - the instructions, then the input items in order, and within an item its parts
-/// in order, a tool output's where the item sits.
+/// The refusal a [`DIFFERS_PART`] case with no Python `first_error` must give: the
+/// one for the FIRST refusing part of its request, in the order the translation
+/// meets them - the instructions, then the input items in order, and within an
+/// item its parts in order, a tool output's where the item sits.
 ///
 /// Read off the case's recorded request and not off the Rust, so the assertion says
 /// which part the request leads with rather than which one the translation happened to
@@ -1659,7 +1662,7 @@ fn is_message_item(item: &Map<String, Value>) -> bool {
 /// `serve/api/responses.py` 58-64), and a tool output's bare object is a part only for
 /// an image type or `input_file`, which is where `_tool_output` wraps one and anywhere
 /// else it is `json.dumps`'d text (150-156); see [`bare_output_refusal`].
-fn expected_part_refusal(case: &Value) -> Option<&'static str> {
+fn expected_part_refusal(case: &Value) -> Option<String> {
     let request = &case["request"];
     if let Some(Value::Array(parts)) = request.get("instructions") {
         if let Some(refusal) = refusal_in(parts) {
@@ -1722,8 +1725,11 @@ fn a_bare_output_object_is_a_part_only_when_tool_output_wraps_it() {
     }]}});
     assert_eq!(
         expected_part_refusal(&bare_file),
-        Some(REFUSAL_FILE),
-        "a bare document with bytes that are not a text document is a part the engine cannot carry"
+        Some(
+            "document 'document': media type 'image/png' is not read (PDF, Word, PowerPoint, Excel and text documents are)"
+                .to_string()
+        ),
+        "a bare document with bytes that are not a text document is refused by the document expansion"
     );
     let bare_image = json!({"request": {"input": [call, {
         "type": "function_call_output", "call_id": "c",
@@ -2062,22 +2068,23 @@ fn the_corpus_translates_as_python_does() {
                 }
                 if mark == DIFFERS_PART && case["first_error"].is_null() {
                     // The Python translated this request, so the only refusal the Rust
-                    // can give is the one it designed for the part - and it must be the
-                    // refusal for the part the request leads with, not for whichever
-                    // unfreezable part the translation reached first. Where the Python
-                    // refused for something else first, the Rust must give that same
-                    // error and the part is never reached - `covered` compares it.
+                    // can give is the document refusal for the part - and it must be
+                    // the refusal for the part the request leads with, not for
+                    // whichever refusing part the translation reached first. Where
+                    // the Python refused for something else first, the Rust must
+                    // give that same error and the part is never reached -
+                    // `covered` compares it.
                     let error = refuses(case["request"].clone());
                     let expected = expected_part_refusal(&case).unwrap_or_else(|| {
-                        panic!("{name}: marked as a part refusal, but no unfreezable part in its request")
+                        panic!("{name}: marked as a part refusal, but no refusing part in its request")
                     });
                     if error.message != expected {
                         // Collected rather than asserted here, so one run names every
                         // marked case whose refusal does not match its request - both
                         // kinds at once, instead of the first alone.
                         wrong_refusals.push(format!(
-                            "{name}: the request leads with a part the engine cannot carry and the Rust refused \
-                             with {:?}, not the {:?} that part's",
+                            "{name}: the request leads with a part the document expansion refuses and the Rust \
+                             refused with {:?}, not the {:?} that part's",
                             error.message, expected
                         ));
                     }
@@ -2184,17 +2191,22 @@ fn an_unknown_content_part_kind_fails_the_comparison() {
     canon_from_fixture(&json!([{"type": "audio", "audio": "x"}]));
 }
 
-/// An `input_file` named by URL is refused as the one with bytes is. It is not a
-/// corpus case: outside a `sources()` context the Python answers a bare
-/// `ValueError` - no param, no code, no status, no kind - whose text depends on
-/// the server's own `--image-url-host` policy (`serve/api/documents.py` 84-91,
-/// 125-127), so there is no stable golden to record for it.
+/// An `input_file` named by URL is refused with the document port's URL
+/// refusal, param and code null. It is not a corpus case: outside a
+/// `sources()` context the Python answers a bare `ValueError` - no param, no
+/// code, no status, no kind - whose text depends on the server's own
+/// `--image-url-host` policy (`serve/api/documents.py::_fetch`, `::_anthropic`), so
+/// there is no stable Python golden to record for it; the Rust port fetches
+/// no URL and refuses with its own `documents.py` text instead.
 #[test]
-fn an_input_file_named_by_a_url_is_refused() {
+fn an_input_file_named_by_a_url_is_refused_with_the_document_url_refusal() {
     let error = refuses(json!({"input": [
         {"role": "user", "content": [{"type": "input_file", "file_url": "https://example.com/a.txt"}]},
     ]}));
-    assert_eq!(error.message, REFUSAL_FILE);
-    assert_eq!(error.param.as_deref(), Some("input[0].content[0]"));
-    assert_eq!(error.code.as_deref(), Some("unsupported_parameter"));
+    assert_eq!(
+        error.message,
+        "document 'a.txt': documents named by URL or path are not read by this server yet; send the file's bytes"
+    );
+    assert_eq!(error.param, None);
+    assert_eq!(error.code, None);
 }

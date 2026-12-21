@@ -6,6 +6,38 @@ LOW review findings that did not block a commit. Newest first.
 
 - The graceful-stop drain goes beyond basalt v0.10.0: on the first SIGTERM/SIGINT the server enters a `Settling` phase, stops admitting turn requests and waits up to `--stop-drain-s` seconds (default 300) for admitted ones to finish before the router stop. Python (`serve/server.py::main`) runs `serve/router.py::Router.stop` at once on the first signal, which cuts running replies. The bound is new (no Python option); a second signal during `Settling` skips the wait. While draining, `/health` reports `"draining": true` (with `draining_active`).
 
+## Drain, then re-place (2026-12-21)
+
+- after Drain becomes Grow with queued turns, the next `reload` drops the entry; if those turns leave before the replicas are Cold, no preload is queued (the model reloads on its next request);
+- a Shrink entry now stays while a replica is Stuck or the set is mixed Cold/Resident with a queued turn; it blocks grow and drain machine-wide (the no-queued-turn case already did);
+- if `begin_grow` fails in `drain_check`, the Drain entry is restored silently (looks unreachable);
+- an unload that keeps failing restarts the drain each round (turns are served between rounds).
+- (DeepSeek) the `reload` Shrink fix applies with the switch off too (intended: it is the live log-spam fix); a stalled ending keeps the Shrink entry, as above.
+- LOW (Opus re-review): `replace.rs::drain_check`: if `begin_grow` keeps returning false with no turn running, the drain is re-booked each pass and the wait bound never fires (it only fires while turns run); `open_unload` refusing there looks unreachable.
+- LOW (Opus re-review): `drain_check` never re-arms the wake at `since + replace_drain_wait`; if an earlier deadline consumes the wake, the drain's own is lost - harmless today only because a non-empty queue re-arms the 50 ms beat.
+- LOW (Opus re-review): startup refuses a `--replace-drain-wait-s` of 900 s or more even when `--replace-drain` is off.
+- LOW (Opus re-review): a `--replace-drain-wait-s` of 0 is accepted and cancels every drain the moment it starts.
+
+## Named flakes (2026-12-21)
+
+- `flowtilla-engine::process_p1_stop::a_leader_reaped_before_the_ladder_still_loses_its_worker` - parked, pre-existing
+  (the stop code and this test last changed 2026-12-19; #333 changed no engine source). One failure in one full gate on
+  2026-12-21: `stop` answered `StopOutcome::Stuck` and the test failed after 0.041 s. For the engine-stop owner.
+  - Not reproduced: 0 of 300 runs of the test alone under 32 CPU burners, and 0 failures in 9 full
+    `cargo nextest run -p flowtilla-engine` runs (12,708 tests).
+  - 0.041 s is a normal run's length (about 0.05 s), not a cut-short one: on this path the leader is already reaped when
+    `stop` starts, and the ladder normally skips both rungs and answers `Killed`.
+  - Hypothesis: `stop` (`crates/flowtilla-engine/src/process/stop.rs::stop`) answers `Stuck` that fast only through a
+    non-empty `refused` list; `gone()` cannot flip back to false (start times are checked and a zombie counts as dead),
+    and a slow path would take the 2 s / 5 s bounds. So a member was still alive at the TERM check (the group `KILL` sent
+    at the leader's exit had not landed yet), the TERM rung ran, the worker was gone by the KILL check, and one signal of
+    that TERM rung (`crates/flowtilla-engine/src/process/signal.rs::rung`) returned an error other than the "gone" errors
+    `is_gone` accepts. Which errno, and on which target (the member's pidfd or the leader's), is unknown; the failing log
+    was overwritten.
+  - Next step when it recurs: keep the gate's test log; log the refused pid and errno in `stop` before answering `Stuck`.
+  - Python: `serve/engine/process.py::ProcessEngine.close` only signals the leader (QUIT, terminate, kill) and has no
+    process-tree logic or matching test: this guards a Rust-only rule (review R3).
+
 ## Engine-death lines (2026-12-21)
 
 - Intentional divergence from Python: the actor logs an engine death at once, when the process exit arrives unasked (`crates/flowtilla-router/src/actor/core_task.rs::Actor::log_unplanned_exit`: `[server] warning: {model}: its engine ended: {note} (the next request restarts it, log {path})`). Python notices a death only at the next request or load, through `serve/service_load.py::ServiceLoad._say_died` and the restart branch of `serve/service_load.py::ServiceLoad.load`; the Rust restart line at the load and the mid-request line in `crates/flowtilla-server/src/routes/turn.rs::log_engine_death` are those Python lines, and the immediate line is beyond Python. A planned end (unload, stop, re-place, park, sleep) logs no death line.
@@ -560,7 +592,7 @@ Test dependencies
 
 ## PK2 (lane A, LOW)
 
-- `basalt_kit::qwen4_shape_model` refuses any tokenizer `pre` other than `qwen4`; Python picks the Qwen4 dialect by protocol or template (basalt @ 0db0a4faa, serve/server.py 495-498), so a qwen4-protocol pack with another `pre` boots in Python and is refused here.
+- `flowtilla_families::qwen4::engines::basalt::shape_model` refuses any tokenizer `pre` other than `qwen4`; Python picks the Qwen4 dialect by protocol or template (basalt @ 0db0a4faa, serve/server.py 495-498), so a qwen4-protocol pack with another `pre` boots in Python and is refused here.
 - A pack whose `chat_template.jinja` is not UTF-8 boots as Qwen here (the bytes become `None`); Python's `.decode("utf-8")` raises and refuses that model.
 - `tests/pk2_pack_boot/support.rs` `Boot`: the doc promises a guard that ends the child if the test ends first, but `Boot` has no `Drop` (every test calls `wait` straight after `start` today).
 - Effort hook: the LE4d render path arrived with the phase1 merge - `basalt_backend` builds the `RenderModel` through `basalt_kit::qwen4_render_of` and attaches it with `ServedBasalt::with_render`, and the Qwen4 effort level rides on it (`basalt_kit::qwen4_effort` in the render model).
@@ -599,4 +631,10 @@ Test dependencies
 - Fix: a Python-JSON value type (non-finite floats, big ints, int-versus-float) for `ToolCall.arguments` and request
   arguments, serialised as Python's `json.dumps` spells them. Then shrink the ERNIE deviation lists and add the same
   cases to the other families' goldens. Not stability work; after checkpoint 12.
+  — open
+
+## Profile `caps` keys unread (2026-12-21, T3.2)
+- The openai_child profile's `caps` keys `vision`, `tools`, `logprobs`, `grammar` (`crates/flowtilla-config/src/profile.rs`)
+  are parsed but nothing reads them since T3.2 deleted the engine `Capabilities` fields they fed (production never read
+  those). Config-schema lane: delete the keys (with a deprecation warning for files that set them), or give them a reader.
   — open

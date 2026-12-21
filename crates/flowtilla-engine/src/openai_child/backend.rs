@@ -2107,10 +2107,6 @@ impl Backend for OpenAiChildBackend {
             .with_can_park(false)
             .with_can_sleep(self.profile.sleep.is_some())
             .with_can_vram(false)
-            .with_vision(caps.vision)
-            .with_tools(caps.tools)
-            .with_logprobs(caps.logprobs)
-            .with_grammar(caps.grammar)
             .with_prompt_cache(caps.prompt_cache)
     }
 

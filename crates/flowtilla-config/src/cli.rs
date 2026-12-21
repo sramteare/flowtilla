@@ -15,6 +15,7 @@ use crate::schema::{self, error, ConfigError, ConfigFile};
 
 /// The server's own command-line options; a `--config` file names the same
 /// options without the dashes.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Parser, Default)]
 pub struct ServerArgs {
     /// the TCP port to listen on
@@ -52,9 +53,15 @@ pub struct ServerArgs {
     /// (Python `--idle-unload`, `serve/config.py:816`: a float of seconds)
     #[arg(long, allow_hyphen_values = true)]
     pub idle_unload: Option<f64>,
+    /// drain a busy model to move it back to a preferred placement (needs --replace-grace; off by default)
+    #[arg(long)]
+    pub replace_drain: bool,
     /// re-place a resident model on a more preferred placement once it has had no requests this many seconds; 0 = off
     #[arg(long, allow_hyphen_values = true)]
     pub replace_grace: Option<f64>,
+    /// seconds a drain may hold a busy model's new turns before it gives up (default 300, under 900)
+    #[arg(long, allow_hyphen_values = true)]
+    pub replace_drain_wait_s: Option<f64>,
     /// the swap victim rule: "ported" (the default) or "fewest-tokens"
     #[arg(long, allow_hyphen_values = true)]
     pub swap_policy: Option<String>,
@@ -375,7 +382,7 @@ fn argparse_refusal(e: &clap::error::Error) -> ConfigError {
 /// The options whose `argparse` type is `float` (`serve/config.py:816, 829`):
 /// a bad value refuses as `invalid float value`, every other valued option's
 /// as `invalid int value`.
-const FLOAT_OPTIONS: &[&str] = &["--idle-sleep", "--idle-unload"];
+const FLOAT_OPTIONS: &[&str] = &["--idle-sleep", "--idle-unload", "--replace-drain-wait-s"];
 
 /// One piece of `clap`'s error context, as text where it carries one.
 fn context_text(e: &clap::error::Error, kind: clap::error::ContextKind) -> String {

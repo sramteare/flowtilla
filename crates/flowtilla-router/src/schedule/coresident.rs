@@ -14,7 +14,7 @@
 //! task 5c (`CoResidentOff::test_b_ends_a_as_today`).
 
 use crate::choice;
-use crate::core::state::Core;
+use crate::core::state::{Core, ReplaceKind};
 use crate::core::types::ModelId;
 
 /// Whether a new turn for `model` goes now instead of waiting, with
@@ -43,7 +43,9 @@ pub(crate) fn admit_co(core: &Core, model: ModelId) -> bool {
 /// The one rule for admitting a turn with `co-resident` on (T5).
 ///
 /// Rule T5, `docs/design-rules-scheduling.md` §1: false when `model` is not
-/// resident or is the one being unloaded; false when a swap is under way and
+/// resident, is the one being unloaded, or is draining to re-place (P6.7
+/// extension: its running turns finish, its queued turns wait, and no new
+/// turn is granted meanwhile); false when a swap is under way and
 /// `model` is one of its olds; else true when no model of `waiting_before` - the
 /// non-resident ones queued before this turn, a queued `CardHold` among them, which
 /// is never resident until it has loaded - conflicts with `model` (S6's cards,
@@ -53,7 +55,10 @@ pub(crate) fn admit_co(core: &Core, model: ModelId) -> bool {
 /// `CoResident::test_a_new_turn_for_an_outgoing_model_is_not_granted_while_it_ends`,
 /// `CoResident::test_a_model_being_unloaded_gets_no_turn_when_a_load_beside_ends`.
 pub(crate) fn may_grant(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> bool {
-    if !core.residents.contains(&model) || core.unloading == Some(model) {
+    if !core.residents.contains(&model)
+        || core.unloading == Some(model)
+        || core.replacing.get(&model) == Some(&ReplaceKind::Drain)
+    {
         return false;
     }
     if core.swap.as_ref().is_some_and(|swap| swap.olds.contains(&model)) {

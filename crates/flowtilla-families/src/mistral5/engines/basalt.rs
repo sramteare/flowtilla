@@ -120,6 +120,7 @@ pub fn shape_model(
         // The model's parser factory, `Mistral5.parser`
         // (`serve/models/mistral5.py::Mistral5.parser`): the `Mistral5Parser`.
         parser: Mistral5Parser::new,
+        forced_opening: dialect::forced_opening,
         caps: ShapeCaps {
             // The Basalt wire engine takes `stop_soon`; the per-request
             // grammar flag is overwritten by the sink mapping.

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use crate::qwen4::dialect::{effort_level, mark, EffortInput, Qwen4Parser};
+use crate::qwen4::dialect::{effort_level, mark, Qwen4Parser};
 use crate::qwen4::encoding::EncodeOptions;
 use crate::registry::{is_qwen4_template, QWEN4_PROTOCOL};
 use flowtilla_engine::basalt::render::RenderModel;
@@ -10,6 +10,7 @@ use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::parse::CALL_START;
 use serde_json::{Map, Value};
 
@@ -164,6 +165,7 @@ pub fn shape_model(
         // The model's parser factory, `Qwen4.parser` (serve/models/qwen4.py
         // 126-127).
         parser: Qwen4Parser::new,
+        forced_opening,
         caps: ShapeCaps {
             // The Basalt wire engine takes `stop_soon` (S1897); the per-request
             // grammar flag is overwritten by the sink mapping (S1767).

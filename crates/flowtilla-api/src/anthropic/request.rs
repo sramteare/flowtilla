@@ -20,22 +20,19 @@
 //! `crates/flowtilla-server` and in the sibling `anthropic` halves (LD2-LD5),
 //! which call these.
 //!
-//! A document block is refused rather than carried, at the point `_parts_of`
-//! would have expanded it ([`refuse_documents`]), in a tool result's content and
-//! in the `system`, where `_parts_of` runs on the content itself:
-//!
-//! * a document block - the `document` spelling in a message's blocks and all
-//!   three spellings (`DOCUMENT_PARTS`, `serve/api/documents.py` 25) in a tool
-//!   result's content and in the `system` - which Python expands through basalt @
-//!   0db0a4faa `serve/api/documents.py` 52-70 `expand_documents` - a URL or path
-//!   source read under the request's image policy, a PDF parsed into its text
-//!   layer with a scan's main image beside it. That is the image encoder's work,
-//!   and LC1's [`parts_of`] drops a document rather than guessing at it, so the
-//!   request answers `document content blocks are not supported yet`.
+//! A document block is expanded, not refused: [`parts_of`] runs
+//! `serve/api/documents.py::expand_documents` on a message's accepted blocks,
+//! on a tool result's content and on the `system`, where `_parts_of` runs on
+//! the content itself, turning each document into its text and page-image
+//! items (this port's text half refuses a PDF, an Office file or a document
+//! named by URL or path with the `ValueError` text, as
+//! `crate::documents` documents).
 //!
 //! In a message's own blocks the chain of `if`s (790-814) names only `document`
 //! (801), so the `file` and `input_file` spellings are dropped in silence there,
-//! as the Python drops them ([`blocks_of`]).
+//! as the Python drops them ([`blocks_of`]); in a tool result's content and in
+//! the `system`, where `_parts_of` runs on the content itself, all three
+//! spellings are expanded.
 //!
 //! A video part is carried: `_has_image` (164-166) counts `VIDEO_PARTS`, so a
 //! content holding one goes down `_parts_of`'s item path, which becomes a
@@ -77,11 +74,6 @@ const BILLING_HEADER: &str = "x-anthropic-billing-header:";
 /// path, where each part stays its own item instead of being joined into text. The
 /// image kinds become [`ContentPart::Image`] and the video kinds [`ContentPart::Video`].
 const MEDIA_KINDS: [&str; 6] = ["image_url", "input_image", "image", "video_url", "input_video", "video"];
-
-/// `DOCUMENT_PARTS` (basalt @ 0db0a4faa serve/api/documents.py 25): the block types
-/// `_parts_of` expands through `expand_documents` (56-70) into their text and page
-/// images. Refused here, not expanded - see [`refuse_documents`].
-const DOCUMENT_KINDS: [&str; 3] = ["document", "file", "input_file"];
 
 /// `_tool_list`'s `shape` for the Anthropic shape (`wrapper` is None,
 /// basalt @ 0db0a4faa serve/frontend.py 621-623): the sentence every tools refusal names.
@@ -695,8 +687,7 @@ fn blocks_of(content: Option<&Value>, results: &mut Vec<ChatMessage>) -> Result<
             Some("tool_result") => results.push(tool_message(block)?),
             // 801-802: text, input_text, no type, an image, a video and a document
             // part are content parts; a video part becomes a [`ContentPart::Video`]
-            // through [`content_parts`] and a document is refused by
-            // [`refuse_documents`].
+            // through [`content_parts`] and a document is expanded by it.
             // `file` and `input_file` are the Chat Completions and Responses
             // spellings of that same block (`DOCUMENT_PARTS`,
             // serve/api/documents.py 25), which Python's line 801 does not name and
@@ -735,7 +726,7 @@ struct Blocks {
 /// part: `type` `text`, `input_text`, `document`, one of `IMAGE_PARTS` or
 /// `VIDEO_PARTS`, or no `type` at all. A `type` that is not a string is none of
 /// them, and the chain of `if`s drops it. A `document` block reaches
-/// [`content_parts`], which refuses it; a video part becomes a [`ContentPart::Video`].
+/// [`content_parts`], which expands it; a video part becomes a [`ContentPart::Video`].
 fn texty(block: &Value) -> bool {
     match block.get("type") {
         None | Some(Value::Null) => true,
@@ -780,8 +771,9 @@ fn tool_call_of(block: &Value) -> Result<ToolCall, String> {
 ///
 /// # Errors
 ///
-/// `content must be a string, list, or object` and `document content blocks are
-/// not supported yet`, from [`content_parts`].
+/// `content must be a string, list, or object`, `content text must be a string`
+/// and `documents::expand_documents`'s text for a document part, from
+/// [`content_parts`].
 fn tool_message(block: &Value) -> Result<ChatMessage, String> {
     Ok(ChatMessage {
         role: Role::Tool,
@@ -845,13 +837,15 @@ fn message_role(message: &Value) -> Result<(Role, bool), String> {
 /// An empty list of blocks is the empty string `_parts_of([])` answers, carried
 /// as one empty text part.
 ///
-/// A document block is refused, where `_parts_of` (228-229) would have expanded
-/// it: see [`refuse_documents`].
+/// A document block is expanded by [`parts_of`], where `_parts_of` expands it
+/// (`serve/frontend.py`::`_parts_of` -> `documents::expand_documents`), over
+/// the whole list, so a document beside other blocks is set off from them.
 ///
 /// # Errors
 ///
 /// `content must be a string, list, or object`, `content text must be a
-/// string` and `document content blocks are not supported yet`.
+/// string`, and `documents::expand_documents`'s `ValueError` text for a
+/// document part.
 fn content_parts(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
     let Some(content) = content.filter(|value| !value.is_null()) else {
         // `_parts_of(None)` is `_text_of(None)`, the empty string: one empty text
@@ -868,7 +862,6 @@ fn content_parts(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
             return Err("content must be a string, list, or object".to_string())
         }
     };
-    refuse_documents(&blocks)?;
     let parts = parts_of(Some(&Value::Array(blocks)))?;
     if parts.is_empty() {
         // `_parts_of` of a list that gathered no text and holds no media is the
@@ -876,38 +869,6 @@ fn content_parts(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
         return Ok(vec![ContentPart::Text(String::new())]);
     }
     Ok(parts)
-}
-
-/// A block whose `type` is one of `DOCUMENT_PARTS` (basalt @ 0db0a4faa
-/// serve/api/documents.py 25): `document`, `file` and `input_file`.
-fn is_document(block: &Value) -> bool {
-    match block.get("type").and_then(Value::as_str) {
-        Some(kind) => DOCUMENT_KINDS.contains(&kind),
-        None => false,
-    }
-}
-
-/// `_parts_of`'s `has_document` (basalt @ 0db0a4faa serve/api/documents.py 52-53)
-/// over one content, and the refusal in place of its `expand_documents` (56-70).
-///
-/// Python expands a document block into its text and its page images: a URL or a
-/// path source is read under the request's image policy, and a PDF is parsed into
-/// its text layer with a scan's main image beside it. That is the image encoder's
-/// work, P0a's [`ContentPart`] is text and image, and LC1's [`parts_of`] drops a
-/// document rather than guessing at it - so a request carrying one is refused here,
-/// at the point `_parts_of` would have expanded it (a message's blocks after the
-/// loop, 816; a tool result's content and the `system` in the loop, 776 and
-/// 812), instead of being dropped in silence and sending the model a prompt
-/// without the document it was given.
-///
-/// # Errors
-///
-/// `document content blocks are not supported yet`.
-fn refuse_documents(blocks: &[Value]) -> Result<(), String> {
-    if blocks.iter().any(is_document) {
-        return Err("document content blocks are not supported yet".to_string());
-    }
-    Ok(())
 }
 
 /// A content block that is an image or a video part (`IMAGE_PARTS +

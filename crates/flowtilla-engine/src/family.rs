@@ -30,7 +30,7 @@ pub struct KitSettings {
     pub answer_room: AnswerRoom,
 }
 
-/// Why `qwen4_shape_model` cannot build the kit.
+/// Why a family's shaping kit cannot be built.
 #[derive(Debug)]
 pub enum KitError {
     /// A tokenizer file the dir must hold is missing or unreadable

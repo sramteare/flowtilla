@@ -15,7 +15,7 @@ use flowtilla_engine::basalt::backend::session_task::{SinkFacts, TokenSink};
 use flowtilla_engine::generate::{FinishReason, GenRequest, ReasoningSpec};
 use flowtilla_engine::shaping::{AnswerRoom, ShapeCaps, ShapeEncode, ShapeModel, ShaperSink};
 use flowtilla_models::byte_tok::ByteTokenizer;
-use flowtilla_models::parse::OutputParser;
+use flowtilla_models::parse::{OutputParser, CALL_START};
 
 #[path = "data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
@@ -27,6 +27,15 @@ use shaper_dialect::{marks, qwen_shape_dialect};
 /// The unit tokenizer (the byte tokenizer is stateless and `Copy`).
 fn leaked_tok() -> ByteTokenizer {
     ByteTokenizer::new()
+}
+
+/// The Qwen opening, exactly what `forced_call`'s `None` branch returns
+/// (`flowtilla_models::parse::forced_call`).
+fn qwen_forced_opening(name: Option<&str>) -> String {
+    match name {
+        Some(n) if !n.is_empty() => format!("{CALL_START}\n<function={n}>\n"),
+        _ => format!("{CALL_START}\n"),
+    }
 }
 
 /// The test model (the kit's `model`): the corpus's Qwen dialect,
@@ -41,6 +50,7 @@ fn model(tok: ByteTokenizer) -> ShapeModel<ByteTokenizer, OutputParser> {
         dialect: qwen_shape_dialect(*tok),
         marks: marks(),
         parser: OutputParser::new,
+        forced_opening: qwen_forced_opening,
         caps: ShapeCaps {
             soft_stops: false,
             ban_allowed: true,

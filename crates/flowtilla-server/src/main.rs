@@ -2,7 +2,7 @@
 //! HTTP (`docs/plan.md` §3).
 //!
 //! Task LC5 (run 4b) + `LC5b` step 2 + `PK2`: the generic OpenAI-child
-//! adapter and the Basalt arm (`check_model` builds both). The mock engine
+//! adapter and the Basalt arm (`launch::check_model` builds both). The mock engine
 //! lands with LA7, so `--mock-engine` still refuses at start-up (step `c`),
 //! and a run without `--config` refuses too - the Basalt arm's engine binary
 //! and options are read off the file's models and the command line, and its
@@ -2292,7 +2292,7 @@ fn spawn_cards_sampler(
 mod tests {
     use super::launch::{
         basalt_backend, basalt_launch_vision, basalt_vision, booked_facts, check_model, checked_books,
-        checked_books_with_probe, configured_context, grammar_on, parked_footprint_reader, vision_of, CheckedBackend,
+        checked_books_with_probe, configured_context, grammar_on, parked_footprint_reader, vision_of, Launched,
         ProbeCtx,
     };
     use super::{
@@ -3047,7 +3047,7 @@ mod tests {
             // probe: the backend must be handed the probed set, and the
             // launch rendered from that set carries `--grammar on` iff the
             // binary lists `--grammar`.
-            let CheckedBackend {
+            let Launched {
                 known, flags_checked, ..
             } = basalt_backend(
                 &loaded.models[0],
@@ -3872,8 +3872,8 @@ mod tests {
         Ok(())
     }
 
-    /// ENGINE-FACTS P2a's fit set: `checked_books` hands
-    /// `EngineFacts::from_table` the models whose merged words carry
+    /// ENGINE-FACTS P2a's fit set: `checked_books` sets
+    /// `ModelFacts.fit_max_tokens` (through `with_models`) for the models whose merged words carry
     /// `--fit-max-tokens` (a per-model switch, basalt @ 0db0a4faa
     /// serve/config.py:785-786, which the Python carries to
     /// `Service.fit_max_tokens` at serve/server.py:501) and leaves the others
@@ -4160,7 +4160,7 @@ mod tests {
         let settings = model_settings(&loaded.file, &cli)?;
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/cc1_sleepwire_logs");
         let hardware = fake_machine(FakeHardware::new());
-        let CheckedBackend { backend, .. } = basalt_backend(
+        let Launched { backend, .. } = basalt_backend(
             &loaded.models[0],
             settings.first(),
             &log_dir,

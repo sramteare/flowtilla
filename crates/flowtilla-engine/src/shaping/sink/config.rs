@@ -32,6 +32,10 @@ pub struct ShapeModel<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: Shap
     pub marks: HashMap<u32, String>,
     /// `OutputParser::new` / `Qwen4Parser::new`: (thinking, tools, `stream_tools`).
     pub parser: fn(bool, Option<&serde_json::Value>, bool) -> P,
+    /// The dialect's `forced_opening` (`serve/models/__init__.py::Dialect.forced_opening`):
+    /// the opening a forced call's text starts with; `request_shape` hands it
+    /// to `forced_call` as Python's routes hand `self.svc.dialect.forced_opening`.
+    pub forced_opening: fn(Option<&str>) -> String,
     /// The engine capabilities every request's [`ShapeConfig`] carries.
     pub caps: ShapeCaps,
     /// `thinking_loop_tokens` (S277, default 256; 0 = off).
@@ -90,17 +94,18 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
 ) -> RequestShape {
     let stops: Vec<String> = req.stop.iter().filter(|s| !s.is_empty()).cloned().collect();
     let tools_value = tools_json(req);
-    // The forced opening and the tools to offer: `forced_call` (parse.rs
-    // 537-598, Python frontend.py 1013-1035), with the default Qwen opening
-    // (`<tool_call>\n<function=NAME>\n`, the same the dialect's
-    // `forced_opening` builds, serve/models/qwen.py 38-39). None for
-    // auto/none. A choice naming a tool the request lacks is a Python 400 at
-    // the API layer; this seam has no error door, so it falls back to the
-    // plain tools with no force.
+    // The forced opening and the tools to offer: `forced_call`
+    // (`flowtilla_models::parse::forced_call`, Python's
+    // `serve/frontend.py::forced_call`), with the model's own
+    // `forced_opening` (`serve/models/__init__.py::Dialect.forced_opening`),
+    // exactly as `render_text` hands it. None for auto/none. A choice naming
+    // a tool the request lacks is a Python 400 at the API layer; this seam
+    // has no error door, so it falls back to the plain tools with no force.
+    let opening = |name: &str| (model.forced_opening)(if name.is_empty() { None } else { Some(name) });
     let (tools, force) = match forced_call(
         &choice_json(&req.tool_choice),
         tools_value.as_ref().unwrap_or(&Value::Null),
-        None,
+        Some(&opening),
     ) {
         Ok(pair) => pair,
         Err(_) => (tools_value, None),
@@ -198,7 +203,16 @@ mod tests {
     use crate::generate::ToolSpec;
     use crate::shaping::close::DialectTexts;
     use flowtilla_models::byte_tok::ByteTokenizer;
-    use flowtilla_models::parse::OutputParser;
+    use flowtilla_models::parse::{OutputParser, CALL_START};
+
+    /// The Qwen opening, exactly what `forced_call`'s `None` branch returns
+    /// (`flowtilla_models::parse::forced_call`).
+    fn qwen_forced_opening(name: Option<&str>) -> String {
+        match name {
+            Some(n) if !n.is_empty() => format!("{CALL_START}\n<function={n}>\n"),
+            _ => format!("{CALL_START}\n"),
+        }
+    }
 
     /// The kit of the unit: the sink kit's model shape with no marks and the
     /// unit caps (`has_grammar` false on the model).
@@ -222,6 +236,7 @@ mod tests {
             },
             marks: HashMap::new(),
             parser: OutputParser::new,
+            forced_opening: qwen_forced_opening,
             caps: ShapeCaps {
                 soft_stops: false,
                 ban_allowed: true,
@@ -342,5 +357,50 @@ mod tests {
                 "a raw request is thinking-off with none_effort={none_effort}"
             );
         }
+    }
+
+    fn open_marker(name: Option<&str>) -> String {
+        format!("[OPEN]{}", name.unwrap_or(""))
+    }
+
+    /// `request_shape` hands the model's `forced_opening` to `forced_call`,
+    /// not the Qwen default: a named choice names the tool, `required` with
+    /// two tools names none, and `auto` forces nothing.
+    #[test]
+    fn request_shape_uses_the_models_forced_opening() {
+        let facts = facts();
+        let mut model = kit();
+        model.forced_opening = open_marker;
+        let tools = vec![
+            ToolSpec::new("get_weather".to_string(), "{}".to_string()),
+            ToolSpec::new("get_time".to_string(), "{}".to_string()),
+        ];
+
+        let mut named = GenRequest::text("hi".to_string(), 64);
+        named.tools = tools.clone();
+        named.tool_choice = ToolChoice::Named("get_weather".to_string());
+        assert_eq!(
+            request_shape(&model, &named, &facts).cfg.force,
+            Some("[OPEN]get_weather".to_string()),
+            "a named choice opens with the model's forced_opening"
+        );
+
+        let mut required = GenRequest::text("hi".to_string(), 64);
+        required.tools = tools.clone();
+        required.tool_choice = ToolChoice::Required;
+        assert_eq!(
+            request_shape(&model, &required, &facts).cfg.force,
+            Some("[OPEN]".to_string()),
+            "required with two tools opens unnamed, through the model's forced_opening"
+        );
+
+        let mut auto = GenRequest::text("hi".to_string(), 64);
+        auto.tools = tools;
+        auto.tool_choice = ToolChoice::Auto;
+        assert_eq!(
+            request_shape(&model, &auto, &facts).cfg.force,
+            None,
+            "auto forces nothing"
+        );
     }
 }

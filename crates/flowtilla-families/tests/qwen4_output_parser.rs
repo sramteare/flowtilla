@@ -24,7 +24,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use flowtilla_families::qwen4::dialect::{as_text, effort_level, EffortInput, Qwen4Parser};
+use flowtilla_families::qwen4::dialect::{as_text, effort_level, Qwen4Parser};
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::parse::{
     Event, EventKind, OutputParser, ParserState, CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START,
 };

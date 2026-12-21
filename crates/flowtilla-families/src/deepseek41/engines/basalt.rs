@@ -7,10 +7,11 @@ use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::literals::control_literals;
 use serde_json::{json, Map, Value};
 
-use crate::deepseek41::dialect::{self, DeepseekParser, DeepseekTemplate, EffortInput};
+use crate::deepseek41::dialect::{self, DeepseekParser, DeepseekTemplate};
 
 use crate::kit::{stop_ids_of, tokenizer_of};
 
@@ -108,6 +109,7 @@ pub fn shape_model(
         // The model's parser factory, `DeepSeek41.parser`
         // (serve/models/deepseek41.py 264-265): the `DeepseekParser`.
         parser: DeepseekParser::new,
+        forced_opening: dialect::forced_opening,
         caps: ShapeCaps {
             // The Basalt wire engine takes `stop_soon` (S1897); the
             // per-request grammar flag is overwritten by the sink mapping

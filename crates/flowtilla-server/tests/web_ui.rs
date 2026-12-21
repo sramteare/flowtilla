@@ -72,10 +72,21 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
         assert_eq!(body, disk, "{path}");
     }
 
+    // One shell serves both views: `/api-monitor` answers index.html's bytes.
+    let (status, headers, monitor_body) = web_get("/api-monitor").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "content-type").as_deref(),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(monitor_body, disk, "/api-monitor answers index.html's bytes");
+
     let (status, _, _) = web_get("/web/index.html").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the page is only at /");
-    let (status, _, _) = web_get("/web/mark.svg").await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "Basalt's logo is not shipped");
+    for path in ["/web/mark.svg", "/web/favicon.svg", "/web/salty.png"] {
+        let (status, _, _) = web_get(path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path} is not shipped");
+    }
 }
 
 #[tokio::test]

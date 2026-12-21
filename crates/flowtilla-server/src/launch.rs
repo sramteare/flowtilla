@@ -1,6 +1,6 @@
-//! The per-model checks and the Basalt launch moved out of `main.rs`
-//! (task T3.1): the backend builds, the flag probe, the booked facts
-//! and the vision/cache helpers, kept apart from the stop wiring.
+//! The per-model checks and the Basalt launch: the backend builds, the
+//! flag probe, the booked facts and the vision/cache helpers, kept apart
+//! from the stop wiring in `main.rs`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -23,33 +23,40 @@ use flowtilla_engine::shaping::AnswerRoom as ShapedAnswerRoom;
 use flowtilla_hw::hardware::Hardware;
 use flowtilla_router::api::{ReplicaBackend, ReplicaId, Setup};
 use flowtilla_server::basalt_kit::{select_and_build, KitSettings};
+use flowtilla_server::facts::ModelFacts;
 use flowtilla_server::model_text::{BasaltText, ModelText};
 use flowtilla_server::routes::ServerConfig;
 
-/// One checked model's backend, the `/props` caps its render carries (lane E's
-/// DeepSeek hook; empty where the dialect's caps are not ported) and the
-/// `/props` `chat_template` its render answers (ENGINE-FACTS P3: Python's
-/// `svc.template.source`, [`flowtilla_engine::family::Renderer::source`] - the named encoder's source,
-/// a Jinja render's own template text, or empty where the render is none or the
-/// engine is the generic adapter) - and, since `MV1b` slice 1, the two start-up
-/// facts the route's media check reads: whether the model's dialect reads video
-/// (Python `self.dialect.video_pad` non-empty, `serve/service.py` 1451-1452)
-/// and the engine's `VIDEO ` line watch (Python `vision.video_state()`,
-/// `serve/service.py` 1443, 1467), each `None` for an engine that carries no
-/// such fact (the generic adapter).
-pub(crate) struct CheckedBackend {
+/// The start-up result of one model's checks: its backend, the per-model
+/// facts its render and dialect carry, and the start-up pieces the wiring
+/// takes apart - taken apart by [`checked_books_with_probe`] and not kept
+/// after start-up. `facts` carries the `/props` caps its render carries
+/// (lane E's DeepSeek hook; empty where the dialect's caps are not ported)
+/// and, since `MV1b` slice 1, whether the model's dialect reads video
+/// (Python `self.dialect.video_pad` non-empty, `serve/service_prompt.py::ServicePrompt._check_videos`).
+/// Each is `None`/empty for an engine that carries no such fact (the generic
+/// adapter), with `replica`, `vision` and `fit_max_tokens` left at their
+/// defaults for `checked_books_with_probe` to fill; the engine's `VIDEO `
+/// line watch (Python `vision.video_state()`,
+/// `serve/service_prompt.py::ServicePrompt.video_on`, `serve/service_prompt.py::ServicePrompt._video_state_check`)
+/// rides separately below, `None` for an engine that reports no such line
+/// (the generic adapter). `template_source` is the `/props` `chat_template`
+/// its render answers (ENGINE-FACTS P3: Python's `svc.template.source`,
+/// [`flowtilla_engine::family::Renderer::source`] - the named encoder's
+/// source, a Jinja render's own template text, or empty where the render is
+/// none or the engine is the generic adapter).
+pub(crate) struct Launched {
     pub(crate) backend: Arc<dyn ReplicaBackend>,
-    caps: serde_json::Map<String, serde_json::Value>,
-    template_source: String,
-    reads_video: Option<bool>,
-    video: Option<tokio::sync::watch::Receiver<Option<String>>>,
+    pub(crate) facts: ModelFacts,
+    pub(crate) template_source: String,
+    pub(crate) video: Option<tokio::sync::watch::Receiver<Option<String>>>,
     /// The model's [`ModelText`] port (B2): what `/tokenize`, `/detokenize`,
     /// `/apply-template` and `/v1/messages/count_tokens` read. `Some` for a
     /// Basalt model - the pack's leaked tokenizer and its render, the SAME two
     /// pieces the backend above carries - and `None` for the generic adapter,
     /// which has no Basalt pack and no tokenizer of its own (its models keep
     /// answering the port-less 503).
-    text: Option<Arc<dyn ModelText>>,
+    pub(crate) text: Option<Arc<dyn ModelText>>,
     /// EU8: whether the model's engine flags were read at start-up -
     /// `Some(true)` checked against `--list-flags`, `Some(false)` started
     /// unchecked, `None` for engines with no binary.
@@ -135,7 +142,7 @@ pub(crate) fn check_model(
     multi: bool,
     hardware: &Arc<dyn Hardware>,
     probe: &mut ProbeCtx,
-) -> Result<CheckedBackend, String> {
+) -> Result<Launched, String> {
     let checked = match spec.backend {
         BackendKind::Basalt => basalt_backend(spec, model, log_dir, replica.0, multi, hardware, probe)?,
         BackendKind::OpenAiChild => {
@@ -156,11 +163,13 @@ pub(crate) fn check_model(
             // carries no dialect and no `VIDEO ` line either, so its video
             // facts stay `None` and the route's video checks skip it, as the
             // vision fact does.
-            CheckedBackend {
+            Launched {
                 backend: Arc::new(backend) as Arc<dyn ReplicaBackend>,
-                caps: serde_json::Map::new(),
+                // The generic adapter carries no render caps and no dialect,
+                // so `facts` is all defaults: an empty render-caps map and
+                // `reads_video: None`.
+                facts: ModelFacts::default(),
                 template_source: String::new(),
-                reads_video: None,
                 video: None,
                 // B2: the generic adapter has no Basalt pack and no tokenizer
                 // of its own, so its models keep the port-less 503.
@@ -317,6 +326,25 @@ pub(crate) fn checked_books(
     )
 }
 
+/// Merge one replica's launched facts into the model's entry, as the
+/// pre-consolidation per-model maps did: the replica is last-wins, but
+/// `render_caps` is only taken when non-empty, `reads_video` and `vision`
+/// only when `Some`, so a replica carrying none of a fact does not reset
+/// what another replica of the model already set. `fit_max_tokens` is
+/// left for the final-set pass after the booking loop.
+fn merge_launched(entry: &mut ModelFacts, launched: ModelFacts, replica: ReplicaId) {
+    entry.replica = Some(replica);
+    if !launched.render_caps.is_empty() {
+        entry.render_caps = launched.render_caps;
+    }
+    if let Some(reads_video) = launched.reads_video {
+        entry.reads_video = Some(reads_video);
+    }
+    if let Some(vision) = launched.vision {
+        entry.vision = Some(vision);
+    }
+}
+
 #[allow(clippy::too_many_lines)] // EU8's probe hand-off to check_model
 pub(crate) fn checked_books_with_probe(
     setup: &mut Setup,
@@ -341,35 +369,35 @@ pub(crate) fn checked_books_with_probe(
     // switch (`basalt @ 0db0a4faa serve/config.py:785-786`) the Python carries to
     // `Service.fit_max_tokens` at `serve/server.py:501`.
     let mut fit = std::collections::BTreeSet::new();
-    // ENGINE-FACTS P3a-2a: each Basalt model's vision fact - "vision is not
-    // None" AFTER the lazy single-model sidecar drop (`basalt @ 0db0a4faa
-    // serve/server.py 369-375, 438-453, 441-442; serve/service.py 1507-1508`:
-    // `drop_sidecar_vision` drops a sidecar's vision for a lazy SINGLE model,
-    // `dynamic` staying on, and `_check_images` refuses images when
-    // `self.vision is None`). A model whose checks failed has no backend and
-    // so no entry; other engines (OpenAiChild) get NO entry in this map, and
-    // their static facts carry NO vision record either (booked_facts answers
-    // `vision: None` for them), so `EngineFacts::vision` stays `None` for a
-    // generic model: the route's media check skips and the engine answers on
-    // its own, exactly as it did before the static facts (ENGINE-FACTS P3's
-    // regression guard - the fill must not turn "no record" into a known-off
-    // `Some(false)`). "Not wired" (None) stands for every model Flowtilla wires
-    // no vision of its own.
-    let mut vision = BTreeMap::new();
-    let mut render_caps = BTreeMap::new();
+    // The consolidated per-model facts. ENGINE-FACTS P3a-2a: each Basalt
+    // model's vision fact - "vision is not None" AFTER the lazy single-model
+    // sidecar drop (`serve/server.py::drop_sidecar_vision`;
+    // `serve/service_prompt.py::ServicePrompt._check_images`: `drop_sidecar_vision` drops a
+    // sidecar's vision for a lazy SINGLE model, `dynamic` staying on, and
+    // `_check_images` refuses images when `self.vision is None`). A model
+    // whose checks failed has no backend and so gets at most a fit-only
+    // entry; other engines
+    // (OpenAiChild) get `vision: None`, and their static facts carry NO
+    // vision record either (booked_facts answers `vision: None` for them),
+    // so `EngineFacts::vision` stays `None` for a generic model: the route's
+    // media check skips and the engine answers on its own, exactly as it did
+    // before the static facts (ENGINE-FACTS P3's regression guard - the fill
+    // must not turn "no record" into a known-off `Some(false)`). "Not wired"
+    // (None) stands for every model Flowtilla wires no vision of its own.
     // MV1b slice 1: each Basalt model's "reads video" fact - the dialect's
-    // `video_pad` non-empty (`serve/service.py` 1451-1452) - and each replica's
-    // engine `VIDEO ` line watch (`serve/service.py` 1443, 1467), the two facts
-    // the route's media check reads. A model whose checks failed has no backend
-    // and so no entry; other engines (OpenAiChild) get NO entry in either map,
-    // and their video reading stays "not wired" (None), as the vision fact's.
-    let mut reads_video = BTreeMap::new();
+    // `video_pad` non-empty (`serve/service_prompt.py::ServicePrompt._check_videos`) - rides in the
+    // same entry, alongside the render caps and the replica it stands on.
+    // Other engines (OpenAiChild) get no reads-video record, and their video
+    // reading stays "not wired" (None), as the vision fact's.
+    let mut models: BTreeMap<flowtilla_router::api::ModelId, ModelFacts> = BTreeMap::new();
+    // Each replica's engine `VIDEO ` line watch
+    // (`serve/service_prompt.py::ServicePrompt._video_state_check`), the per-replica fact
+    // the route's media check reads.
     let mut video = BTreeMap::new();
-    // ENGINE-FACTS P3: each checked model's static facts and the replica it
-    // stands on, so the `of_model` closure below can overlay the replica's live
-    // chain over them at read time.
+    // ENGINE-FACTS P3: each checked model's static facts, so the `of_model`
+    // closure below can overlay the replica's live chain over them at read
+    // time (the replica from `models`).
     let mut statics: BTreeMap<flowtilla_router::api::ModelId, flowtilla_server::facts::Facts> = BTreeMap::new();
-    let mut model_replica: BTreeMap<flowtilla_router::api::ModelId, ReplicaId> = BTreeMap::new();
     for entry in &booked {
         if settings
             .get(entry.index)
@@ -407,19 +435,15 @@ pub(crate) fn checked_books_with_probe(
             hardware,
             probe,
         ) {
-            Ok(CheckedBackend {
+            Ok(Launched {
                 backend,
-                caps,
+                facts: mut model_facts,
                 template_source,
-                reads_video: model_reads_video,
                 video: model_video,
                 text: model_text,
                 flags_checked,
                 known: _known,
             }) => {
-                if !caps.is_empty() {
-                    render_caps.insert(entry.model, caps);
-                }
                 // B2: the model's text port, keyed by the booked model - the four
                 // text routes (`/tokenize`, `/detokenize`, `/apply-template`,
                 // `/v1/messages/count_tokens`) read it from `cfg.model_text`, and a
@@ -428,9 +452,6 @@ pub(crate) fn checked_books_with_probe(
                 if let Some(watch) = backend.live_facts() {
                     live.insert(entry.replica, watch);
                 }
-                if let Some(model_reads_video) = model_reads_video {
-                    reads_video.insert(entry.model, model_reads_video);
-                }
                 if let Some(model_video) = model_video {
                     video.insert(entry.replica, model_video);
                 }
@@ -438,26 +459,34 @@ pub(crate) fn checked_books_with_probe(
                 // value [`basalt_launch_vision`] answers AFTER the lazy drop
                 // (`basalt @ 0db0a4faa serve/server.py 369-375, 438-453,
                 // 441-442; serve/service.py 1507-1508`); an OpenAiChild model
-                // gets no entry, its vision staying "not wired" (None). The
-                // PURE helper, not [`basalt_vision`]: `check_model` above
+                // gets `vision: None`, its vision staying "not wired" (None).
+                // The PURE helper, not [`basalt_vision`]: `check_model` above
                 // already built this model's backend, and `basalt_vision`
                 // inside `basalt_backend` is the ONE place that warns -
                 // Python prints the drop's line once per model
                 // (`serve/server.py:374`, called at 441-442) - so asking the
                 // warning path again here would print it twice.
-                if loaded.models[entry.index].backend == BackendKind::Basalt {
-                    vision.insert(
-                        entry.model,
+                let vision = if loaded.models[entry.index].backend == BackendKind::Basalt {
+                    Some(
                         basalt_launch_vision(&loaded.models[entry.index], settings.get(entry.index), multi).0
                             != Vision::Off,
-                    );
-                }
+                    )
+                } else {
+                    None
+                };
+                // The launched facts carry the render caps and the
+                // reads-video record (empty/`None` where the engine has
+                // none); the readers filter empty caps, as the old guard
+                // that only inserted non-empty caps did. Fill the rest
+                // from this booking.
+                model_facts.vision = vision;
+                merge_launched(models.entry(entry.model).or_default(), model_facts, entry.replica);
                 // ENGINE-FACTS P3: the model's static facts, its vision the
-                // vision map's own entry - a Basalt model's launch vision - and
-                // `None` where the map holds none (the generic adapter: its
-                // facts carry no vision record, so `EngineFacts::vision` stays
-                // `None` and the media check skips, as before the static facts),
-                // its sampling defaults the booking's own ordered map.
+                // launch vision above - `None` where the model is not Basalt
+                // (the generic adapter: its facts carry no vision record, so
+                // `EngineFacts::vision` stays `None` and the media check
+                // skips, as before the static facts), its sampling defaults
+                // the booking's own ordered map.
                 statics.insert(
                     entry.model,
                     booked_facts(
@@ -465,12 +494,11 @@ pub(crate) fn checked_books_with_probe(
                         settings.get(entry.index),
                         &template_source,
                         cfg.sampling_defaults.get(&entry.model),
-                        vision.get(&entry.model).copied(),
+                        vision,
                         fit.contains(&entry.model),
                         flags_checked,
                     ),
                 );
-                model_replica.insert(entry.model, entry.replica);
                 backends.insert(entry.replica, backend);
                 failures.push(None);
             }
@@ -484,22 +512,39 @@ pub(crate) fn checked_books_with_probe(
     // live watch (basalt @ 0db0a4faa serve/service.py 120-121, 1237, 1080,
     // 1086). A model whose backend publishes no facts (the generic adapter)
     // keeps its static figures.
+    // Fit is answered from the FINAL `fit` set, not the set as it stood
+    // while the loop was still booking replicas of the model: set
+    // `fit_max_tokens` on every entry already in `models`, then seed a
+    // fit-only entry (every other field default, exactly as an absent
+    // entry answers) for each fit model that has none - a model whose
+    // checks failed keeps its `--fit-max-tokens` answer, as `from_table`
+    // used to carry the fit set independently of check success, and
+    // `with_models` replaces `models` whole.
+    for (model, model_facts) in &mut models {
+        model_facts.fit_max_tokens = fit.contains(model);
+    }
+    for model in &fit {
+        models.entry(*model).or_insert_with(|| ModelFacts {
+            fit_max_tokens: true,
+            ..ModelFacts::default()
+        });
+    }
     let live_reads = live.clone();
-    cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, fit)
-        .with_vision(vision)
-        .with_render_caps(render_caps)
-        .with_reads_video(reads_video)
+    // MV1b slice 7: the per-model facts carry each model's replica, so the
+    // status routes - which hold no request's grant - can read the model's
+    // engine `VIDEO ` line for `video_on` (Python's `svc.video_on()`,
+    // `serve/service_prompt.py::ServicePrompt.video_on`). Cloned before the `with_static`
+    // closure takes the map.
+    let models_for_static = models.clone();
+    cfg.engine_facts = flowtilla_server::facts::EngineFacts::from_table(live, std::collections::BTreeSet::new())
+        .with_models(models)
         .with_video(video)
-        // MV1b slice 7: the model's replica, so the status routes - which hold
-        // no request's grant - can read the model's engine `VIDEO ` line for
-        // `video_on` (Python's `svc.video_on()`, `serve/service.py`
-        // 1443-1445). Cloned before the `with_static` closure takes the map.
-        .with_replicas(model_replica.clone())
         .with_static(move |model| {
             let mut facts = statics.get(&model)?.clone();
-            if let Some(live) = model_replica
+            if let Some(live) = models_for_static
                 .get(&model)
-                .and_then(|replica| live_reads.get(replica))
+                .and_then(|model_facts| model_facts.replica)
+                .and_then(|replica| live_reads.get(&replica))
                 .map(|watch| *watch.borrow())
             {
                 facts.n_ctx = if live.max_context != 0 {
@@ -547,7 +592,7 @@ pub(crate) fn basalt_backend(
     multi: bool,
     hardware: &Arc<dyn Hardware>,
     probe: &mut ProbeCtx,
-) -> Result<CheckedBackend, String> {
+) -> Result<Launched, String> {
     // 1. The engine binary (EU3): the model's OWN merged words - its entry's
     // `engine-bin`, then the `engine` section's, the command line's
     // `--engine-bin` falling back for the models that set none (the merge's
@@ -667,11 +712,14 @@ pub(crate) fn basalt_backend(
     // `/v1/messages/count_tokens` read it through `cfg.model_text`.
     let text = Arc::new(BasaltText::new(kit_tok, render)) as Arc<dyn ModelText>;
     let known = served.known_flags().cloned();
-    Ok(CheckedBackend {
+    Ok(Launched {
         backend: Arc::new(served) as Arc<dyn ReplicaBackend>,
-        caps,
+        facts: ModelFacts {
+            render_caps: caps,
+            reads_video,
+            ..ModelFacts::default()
+        },
         template_source,
-        reads_video,
         video: Some(video),
         text: Some(text),
         flags_checked,
@@ -1031,11 +1079,42 @@ fn basalt_cache_dir(var: &impl Fn(&str) -> Option<String>, info: &PackInfo) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::{basalt_cache_dir, cache_root, lazy_vision};
+    use super::{basalt_cache_dir, cache_root, lazy_vision, merge_launched};
     use flowtilla_engine::basalt::argv::Vision;
     use flowtilla_engine::basalt::pack::PackInfo;
+    use flowtilla_router::api::ReplicaId;
+    use flowtilla_server::facts::ModelFacts;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
+
+    /// A second replica of one model merges into the first's entry
+    /// without resetting facts it lacks: empty caps keep the first
+    /// replica's caps, `None` `reads_video`/`vision` keep the earlier
+    /// `Some`, and the replica is the last one booked.
+    #[test]
+    fn a_second_replica_keeps_earlier_facts_it_lacks_and_is_the_last_replica() {
+        let mut caps = serde_json::Map::new();
+        caps.insert("deepseek".to_string(), serde_json::Value::Bool(true));
+        let first = ModelFacts {
+            vision: Some(true),
+            render_caps: caps.clone(),
+            reads_video: Some(true),
+            ..ModelFacts::default()
+        };
+        let mut entry = ModelFacts::default();
+        merge_launched(&mut entry, first, ReplicaId(1));
+        // A replica carrying no caps, no dialect record and no vision
+        // (the generic adapter's shape).
+        merge_launched(&mut entry, ModelFacts::default(), ReplicaId(2));
+        assert_eq!(entry.replica, Some(ReplicaId(2)), "the replica is the last one");
+        assert_eq!(entry.render_caps, caps, "empty caps keep the first replica's caps");
+        assert_eq!(
+            entry.reads_video,
+            Some(true),
+            "a `None` reads_video keeps the earlier `Some`"
+        );
+        assert_eq!(entry.vision, Some(true), "a `None` vision keeps the earlier `Some`");
+    }
 
     /// The helper's table, task `LC5c`: a sidecar under lazy loading of a
     /// SINGLE model is dropped (`basalt @ 0db0a4faa, serve/server.py:441-442`
