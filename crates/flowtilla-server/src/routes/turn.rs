@@ -2305,6 +2305,49 @@ impl Drop for PreGrantGuard {
     }
 }
 
+/// The mid-request death line (Python's `serve/service_load.py::ServiceLoad._say_died`):
+/// the client error, then the engine's death note and the next request's
+/// restart - the note is dropped when the error already carries it, and
+/// `, log {path}` only when the replica's backend knows its log path. A
+/// backend with no death note yet still gets the restart suffix, with no
+/// note part.
+fn log_engine_death(handle: &RouterHandle, replica: ReplicaId, error: &str) {
+    let Some(backend) = handle.backend(replica) else {
+        return;
+    };
+    let Some(note) = backend.backend_death_note() else {
+        if let Some(path) = backend.log_path() {
+            tracing::warn!(
+                "[server] warning: {error} (the next request restarts it, log {})",
+                path.display()
+            );
+        } else {
+            tracing::warn!("[server] warning: {error} (the next request restarts it)");
+        }
+        return;
+    };
+    if error.contains(&note) {
+        // The suffix is always printed; only the `: {note}` part is dropped.
+        if let Some(path) = backend.log_path() {
+            tracing::warn!(
+                "[server] warning: {error} (the next request restarts it, log {})",
+                path.display()
+            );
+        } else {
+            tracing::warn!("[server] warning: {error} (the next request restarts it)");
+        }
+        return;
+    }
+    if let Some(path) = backend.log_path() {
+        tracing::warn!(
+            "[server] warning: {error}: {note} (the next request restarts it, log {})",
+            path.display()
+        );
+    } else {
+        tracing::warn!("[server] warning: {error}: {note} (the next request restarts it)");
+    }
+}
+
 /// Read the whole generation, then answer it as one JSON object.
 ///
 /// The loop runs to the engine's own end and waits for the engine's silence:
@@ -2338,6 +2381,17 @@ pub(super) async fn collect_response(answer: Answer, mut guard: TurnGuard, forma
     // `OpenAI` formats read to take the shared table's hint off a death, and
     // this handle is the app's own.
     let stopping = guard.handle.stopping();
+    // A death, worded as the client error below carries it: say why, with
+    // the engine's own note, before the answer goes out (Python's
+    // `serve/service_load.py::ServiceLoad._say_died`). A live engine's
+    // failure and a cancel are not deaths and log nothing here.
+    match &read {
+        Read::Failed(error) if engine_cause(error) == EngineCause::Died => {
+            log_engine_death(&guard.handle, guard.replica, &engine_error(error).message);
+        }
+        Read::Lost => log_engine_death(&guard.handle, guard.replica, &died(LOST_REPLY, stopping)),
+        Read::Failed(_) | Read::Done(_) => {}
+    }
     let (status, body) = collected_answer(format, writer.as_mut(), read, stopping);
     with_request_id(json_response(status, &body), &request_id)
 }
@@ -2835,8 +2889,11 @@ async fn stream_driver(
         // sequence numbers and the open items a format keeps are per answer,
         // and the driver never shares one between two.
         let mut writer = format.writer(meta);
+        // The handle and replica a mid-stream death line names: taken before
+        // `events` borrows the guard, so the pump can log without it.
+        let death = (guard.handle.clone(), guard.replica);
         let mut events = guard.events();
-        let no_end = pump(writer.as_mut(), &mut events, &frames, held).await;
+        let no_end = pump(writer.as_mut(), &mut events, &frames, held, &death).await;
         // The engine reports the end whatever stopped the reading - the reply
         // finished, the client went away, the bound ran out - and the turn ends
         // only once it has. The `Done`'s own ending is the record's; the
@@ -2867,6 +2924,7 @@ async fn pump(
     events: &mut Events<'_>,
     frames: &Frames,
     held: Vec<GenEvent>,
+    death: &(RouterHandle, ReplicaId),
 ) -> Option<NoEnd> {
     // The write bound counts from the opening and not from the body's
     // birth: nothing could have been pulled before this frame, and a grant
@@ -2943,6 +3001,9 @@ async fn pump(
             // (`serve/handler.py` 1070-1083), so a cut reply says so on the
             // stream instead of just stopping at a token (review item 2).
             None => {
+                // The engine side went away: a death, as the collected
+                // `Read::Lost` is, so say why before the error frame goes out.
+                log_engine_death(&death.0, death.1, &died(LOST_REPLY, death.0.stopping()));
                 write_every(
                     frames,
                     writer.failed(&engine_error(&EngineError::Died {
@@ -2975,6 +3036,11 @@ async fn pump(
                 return None;
             }
             Some(GenEvent::Error(err)) => {
+                // A death says why before the error frame goes out, as the
+                // collected path does; a live engine's failure logs nothing.
+                if engine_cause(&err) == EngineCause::Died {
+                    log_engine_death(&death.0, death.1, &engine_error(&err).message);
+                }
                 // Mid-stream there is no status code left to answer with:
                 // the error rides the stream, in the format's own frames and
                 // with its own terminator (`serve/handler.py` 1078-1083). It
@@ -6075,8 +6141,9 @@ mod tests {
             read: Arc::new(Reading::new()),
         };
         let mut writer = LeakAnswer::default();
+        let death = (guard.handle.clone(), guard.replica);
         let mut events = guard.events();
-        let end = pump(&mut writer, &mut events, &frames, Vec::new()).await;
+        let end = pump(&mut writer, &mut events, &frames, Vec::new(), &death).await;
         assert!(end.is_none(), "the reply ran to its Done");
         let mut streamed = Vec::new();
         while let Ok(frame) = rx.try_recv() {
