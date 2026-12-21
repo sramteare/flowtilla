@@ -23,9 +23,11 @@
 //!   clear the caller's copy, so the caller resets it the same way;
 //! - `forced_here` (S2160) and the `budget = None` of S2177: other concerns
 //!   of the loop;
-//! - the prints S2175/S2193-2200/S2209: log only. The `reopened` flag (S2197)
-//!   only picks which of those lines prints, so [`PassEnd`] carries no field
-//!   for it;
+//! - the count-only close prints of `serve/service_think.py::ServiceThink._continuation`
+//!   are now `tracing::info!` lines in `shaper_end.rs` for ended thinking,
+//!   answer-now wraps and budget wraps; the loop print and the `reopened` print
+//!   stay out. The `reopened` flag only picks which of those lines prints, so
+//!   [`PassEnd`] carries no field for it;
 //! - the close's own ids (Python's `close_ids`, S2165/S2181/S2185/S2214):
 //!   the outcome carries their count, and a caller that has the outcome and
 //!   the dialect can re-derive them with [`ShapeEncode::encode`].
