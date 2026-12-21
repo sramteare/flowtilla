@@ -10,7 +10,8 @@
 
 use flowtilla_engine::basalt::vision::prompt::{no_video_text, MediaDialect};
 use flowtilla_engine::shaping::{DialectTexts, ShapeDialect};
-use flowtilla_families::qwen4::dialect::{effort_level, EffortInput};
+use flowtilla_families::qwen4::dialect::effort_level;
+use flowtilla_models::effort::EffortInput;
 
 /// The Qwen values (`BASALT/serve/models/qwen.py` L13-14) over the base
 /// class: no answer lead (L22) and two call newlines (L26).

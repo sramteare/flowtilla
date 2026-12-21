@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 use serde_json::{Map, Value};
 
 use flowtilla_engine::shaping::{PState, ShapeParser};
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::parse::{Event, OutputParser, ParserConfig, ParserState};
 
 /// The mark of `<think>`: `frontend.py:258` (`THINK_TAGS`).
@@ -235,8 +236,6 @@ impl ShapeParser for Qwen4Parser {
         Qwen4Parser::ends_in_a_quote(self)
     }
 }
-
-pub use flowtilla_models::effort::EffortInput;
 
 /// Python `effort_level` (qwen4.py:129-133): `max` and `xhigh` become `xhigh`, `high` and `medium` become `high`, `low` stays `low`, any other string is returned unchanged; non-string levels go through [`flowtilla_models::dialect_base::effort_not_text`].
 ///

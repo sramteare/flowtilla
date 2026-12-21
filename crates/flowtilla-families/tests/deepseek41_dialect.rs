@@ -9,14 +9,15 @@
 //! compared in order.
 
 use flowtilla_families::deepseek41::dialect::{
-    effort_level, forced_opening, literal_tags, template_kwargs, EffortInput, CALLS_END, CALLS_GAP, CALLS_START, CAPS,
-    DSML_MARK, EFFORTS, EOS, FORCED_CALL_ENDS_REPLY, IMAGE_PAD, IMAGE_START, INVOKE_END, INVOKE_PREFIX, INVOKE_START,
+    effort_level, forced_opening, literal_tags, template_kwargs, CALLS_END, CALLS_GAP, CALLS_START, CAPS, DSML_MARK,
+    EFFORTS, EOS, FORCED_CALL_ENDS_REPLY, IMAGE_PAD, IMAGE_START, INVOKE_END, INVOKE_PREFIX, INVOKE_START,
     IN_ENGINE_VISION, NAME, NOTHINK_LEAD, PARAM_END, PARAM_PREFIX, PARAM_START, REASONING_CLOSE, STOP_TEXTS, THINK_END,
 };
 use flowtilla_families::deepseek41::encoding::{
     DSML_TOKEN, EOS_TOKEN, IMAGE_PLACEHOLDER, THINKING_END_TOKEN, TOOL_CALLS_BLOCK_NAME, TOOL_CALL_TAG_NAME,
     TOOL_PARAMETER_TAG_NAME,
 };
+use flowtilla_models::effort::EffortInput;
 use serde_json::Value;
 use std::path::PathBuf;
 

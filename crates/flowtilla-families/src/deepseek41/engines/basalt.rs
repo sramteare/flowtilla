@@ -7,10 +7,11 @@ use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel};
 use flowtilla_models::bpe::Bpe;
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::literals::control_literals;
 use serde_json::{json, Map, Value};
 
-use crate::deepseek41::dialect::{self, DeepseekParser, DeepseekTemplate, EffortInput};
+use crate::deepseek41::dialect::{self, DeepseekParser, DeepseekTemplate};
 
 use crate::kit::{stop_ids_of, tokenizer_of};
 
