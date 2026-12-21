@@ -310,6 +310,11 @@ lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
 reason = "the gates' HTTP tests live in the file's `#[cfg(test)] mod tests` (in-crate: they need TestServer and raw sockets; crates/flowtilla-server/tests/** has no LC3 owner)"
 
 [[allow]]
+path = "crates/flowtilla-server/src/routes/control_peer.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "the in-crate test module: a test request or response that fails to build is a test bug, so it unwraps"
+
+[[allow]]
 path = "crates/flowtilla-server/src/security.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
 reason = "unit tests in the file's `#[cfg(test)] mod tests` (like chat.rs); the start-up helpers (api_key_of, api_key_from_file, allowed_hosts_of, origins_of, pc_name, lan_addresses) are called by startup.rs since LC5 run 1, so dead_code is gone"
