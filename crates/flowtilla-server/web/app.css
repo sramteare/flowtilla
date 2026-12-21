@@ -1129,7 +1129,8 @@ html[dir="rtl"] #chat .st { unicode-bidi: plaintext; text-align: right; }
 .vtx, .cdm { font: 400 var(--fs-meta)/1.4 var(--font-mono); color: var(--fg-3); }
 .cdm .warn, .cdx .warn { color: var(--warn); }
 .cdr, .cds { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 400 var(--fs-ui)/1.4 var(--font-sans); color: var(--fg); }
-.cdr .md, .cdr .sl, .cdr .us, .cds .md, .cds .sl, .cds .us { font: 400 var(--fs-meta)/1.4 var(--font-mono); color: var(--fg-3); }
+.cdr .md, .cdr .slt, .cdr .us, .cds .md, .cds .slt, .cds .us { font: 400 var(--fs-meta)/1.4 var(--font-mono); color: var(--fg-3); }
+.cdr > *, .cds > * { white-space: nowrap; }
 .cds { padding: 8px 14px; border: 1px dashed var(--line); border-radius: 8px; background: var(--surface); }
 .cdr .ob, .cds .ob { font: 600 var(--fs-meta)/1 var(--font-mono); color: var(--warn); }
 .cdx { display: flex; flex-direction: column; gap: 6px; font: 400 var(--fs-ui)/1.5 var(--font-sans); color: var(--fg-2); }

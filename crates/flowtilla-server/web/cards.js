@@ -93,7 +93,7 @@
       }
     }
     const attr = style ? ` style="${style}"` : "";
-    return `<div class="${cls}${over ? " over" : ""}"${attr}>${BTOverview.chip(name)} <span class="nm">${esc(name)}</span>${info && info.mode ? ` <span class="md">${esc(info.mode)}${info.cards.length > 1 ? ` ${esc(info.cards.join(","))}` : ""}</span>` : ""}${info ? ` <span class="sl">${esc(t("cards.slots", { busy: info.busy, total: info.total }))}</span>` : ""}${use}${over ? ` <span class="ob">${esc(t("cards.overBudget"))}</span>` : ""}</div>`;
+    return `<div class="${cls}${over ? " over" : ""}"${attr}>${BTOverview.chip(name)} <span class="nm">${esc(name)}</span>${info && info.mode ? ` <span class="md">${esc(info.mode)}${info.cards.length > 1 ? ` ${esc(info.cards.join(","))}` : ""}</span>` : ""}${info ? ` <span class="slt">${esc(t("cards.slots", { busy: info.busy, total: info.total }))}</span>` : ""}${use}${over ? ` <span class="ob">${esc(t("cards.overBudget"))}</span>` : ""}</div>`;
   }
 
   function draw() {
