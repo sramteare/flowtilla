@@ -1,0 +1,143 @@
+{
+  "deepseek41": {
+    "dialect_name": "DeepSeek41",
+    "reads_video": false,
+    "has_render": true,
+    "caps": {
+      "supports_tool_calls": true,
+      "supports_parallel_tool_calls": true,
+      "supports_reasoning_effort": true,
+      "supports_system_role": true,
+      "supports_preserve_reasoning": true
+    },
+    "source_len": 56,
+    "source_sha256": "22b39fd7ca6dd797844f7957780b27443db93838fdc0bfcf5de40ee38786bf64",
+    "joins_text": true,
+    "media": {
+      "image_pad": "<｜deepseek_image｜>",
+      "image_start": "",
+      "video_pad": "",
+      "video_marker": "",
+      "video_max_tokens": 0
+    },
+    "forced_opening_f": "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n",
+    "forced_opening_none": "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"",
+    "effort_level": {
+      "high": {
+        "ok": "high"
+      },
+      "low": {
+        "ok": "low"
+      },
+      "minimal": {
+        "ok": "minimal"
+      }
+    },
+    "minimal_off": true,
+    "no_think_lead": "\n\n",
+    "literal_tags_count": 1289,
+    "vision_check": {
+      "dynamic": {
+        "ok": true
+      },
+      "off": {
+        "ok": true
+      },
+      "none": {
+        "ok": true
+      }
+    }
+  },
+  "glimmer": {
+    "dialect_name": "MuseGlimmer",
+    "reads_video": true,
+    "has_render": true,
+    "caps": {
+      "supports_tool_calls": true,
+      "supports_parallel_tool_calls": true,
+      "supports_reasoning_effort": true,
+      "supports_system_role": true,
+      "supports_preserve_reasoning": true
+    },
+    "source_len": 17034,
+    "source_sha256": "ea996e9c9830d740c1527fbd51a3dd88ef2633bbfce9a6e969b2d617af5f5be3",
+    "joins_text": true,
+    "media": {
+      "image_pad": "<|patch|>",
+      "image_start": "",
+      "video_pad": "<|video|>",
+      "video_marker": "<|video|>",
+      "video_max_tokens": 0
+    },
+    "forced_opening_f": " to=f<|message|><atem:function_calls>\n<atem:invoke name=\"f\">\n",
+    "forced_opening_none": " to=",
+    "effort_level": {
+      "high": {
+        "ok": "high"
+      },
+      "low": {
+        "ok": "low"
+      },
+      "minimal": {
+        "ok": "low"
+      }
+    },
+    "minimal_off": true,
+    "no_think_lead": "",
+    "literal_tags_count": 2058,
+    "vision_check": {
+      "dynamic": {
+        "ok": true
+      },
+      "off": {
+        "ok": true
+      },
+      "none": {
+        "ok": true
+      }
+    }
+  },
+  "qwen4": {
+    "dialect_name": "Qwen4",
+    "reads_video": true,
+    "has_render": true,
+    "caps": {},
+    "source_len": 46,
+    "source_sha256": "d86783433c23f00fc59dd7697bcd3f143e0327e35bfc7f93f547887098835adb",
+    "joins_text": false,
+    "media": {
+      "image_pad": "<|image_pad|>",
+      "image_start": "<|vision_start|>",
+      "video_pad": "<|video_pad|>",
+      "video_marker": "<|vision_start|><|video_pad|><|vision_end|>",
+      "video_max_tokens": 12288
+    },
+    "forced_opening_f": "<tool_call>\n<function=f>\n",
+    "forced_opening_none": "<tool_call>\n",
+    "effort_level": {
+      "high": {
+        "ok": "high"
+      },
+      "low": {
+        "ok": "low"
+      },
+      "minimal": {
+        "ok": "minimal"
+      }
+    },
+    "minimal_off": true,
+    "no_think_lead": "",
+    "literal_tags_count": 0,
+    "vision_check": {
+      "dynamic": {
+        "ok": true
+      },
+      "off": {
+        "ok": true
+      },
+      "none": {
+        "ok": true
+      }
+    }
+  }
+}
