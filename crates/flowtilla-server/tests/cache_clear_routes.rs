@@ -207,6 +207,57 @@ async fn every_replica_of_the_shown_model_is_asked() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_second_replica_error_is_a_row() -> TestResult {
+    let first = cache_engine("basalt", Some(figures(1, 2, 3, 4)));
+    let second = cache_engine("basalt", Some(failed("refused")));
+    let server = TestServer::start_pool(
+        "basalt",
+        vec![first as Arc<dyn ReplicaBackend>, second as Arc<dyn ReplicaBackend>],
+    )
+    .await?;
+    server.raise().await?;
+    let (status, body) = server.post("/v1/cache/clear", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["conversations"], 1, "{body}");
+    assert_eq!(body["ram_mib"], 2, "{body}");
+    assert_eq!(body["disk_conversations"], 3, "{body}");
+    assert_eq!(body["disk_mib"], 4, "{body}");
+    assert_eq!(
+        body["models"],
+        json!([
+            {
+                "model": "basalt",
+                "status": "ok",
+                "conversations": 1,
+                "ram_mib": 2,
+                "disk_conversations": 3,
+                "disk_mib": 4
+            },
+            {"model": "basalt", "status": "error", "error": "refused"}
+        ]),
+        "{body}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_primary_replica_error_is_raised() -> TestResult {
+    let first = cache_engine("basalt", Some(failed("refused")));
+    let second = cache_engine("basalt", Some(figures(10, 20, 30, 40)));
+    let server = TestServer::start_pool(
+        "basalt",
+        vec![first as Arc<dyn ReplicaBackend>, second as Arc<dyn ReplicaBackend>],
+    )
+    .await?;
+    server.raise().await?;
+    let (status, body) = server.post("/v1/cache/clear", json!({})).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["type"], "server_error", "{body}");
+    assert_eq!(body["error"]["message"], "refused", "{body}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn not_loaded_shown_alone_is_409() -> TestResult {
     let engine = cache_engine("basalt", Some(figures(1, 2, 3, 4)));
     let server = TestServer::start_cold_with(&["basalt"], vec![engine as Arc<dyn ReplicaBackend>], |_| {}).await?;

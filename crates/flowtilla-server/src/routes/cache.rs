@@ -106,7 +106,7 @@ pub(crate) async fn cache_clear_route(State(shared): State<Shared>, req: Request
             }
             continue;
         }
-        for replica in &model.replicas {
+        for (index, replica) in model.replicas.iter().enumerate() {
             let answer = if replica.generation.is_none() {
                 Err(ClearError::Value(NOT_LOADED.to_string()))
             } else if let Some(backend) = shared.handle.backend(replica.replica) {
@@ -127,7 +127,8 @@ pub(crate) async fn cache_clear_route(State(shared): State<Shared>, req: Request
                     if matches!(error, ClearError::Other(_)) {
                         return error_response(&error);
                     }
-                    if model.model == shown && selection.alone {
+                    // Python raises only for the shown model's own service (`r is active`), its primary replica
+                    if model.model == shown && selection.alone && index == 0 {
                         return error_response(&error);
                     }
                     rows.push(error_row(&model.model, error.text()));
