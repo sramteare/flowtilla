@@ -2,6 +2,14 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Stats frame model order (2026-12-21, P4.8 combined console metrics)
+
+- Stats frame model order: Python orders `live.models` and `loaded_models` by last grant (`Router.active` is an
+  OrderedDict, `move_to_end` on every granted turn: least recently used first); Rust uses the input's order (config
+  order of the loaded models), because Flowtilla's router keeps `residents` in load order (design rule T12) and the
+  server has no view of it. True parity needs a router last-granted view. Display only; equal-time ties in
+  `loaded_requests` follow the same order.
+
 ## swap_log task id under plain cargo test (2026-12-21, found while testing #319)
 
 - `crates/flowtilla-router/tests/swap_log.rs` `a_dead_effect_task_leaves_its_start_saying_the_lost_end` (line 1045) asserts the tokio task id in the text (`task 2`, lines 1077 and 1109); tokio task ids come from one process-wide counter, so under plain `cargo test` (all tests in one process) it reads `task 12`-`task 27` and fails; it passes only under nextest (one process per test). Match the id as any number, or read it from the panicking task's `JoinError::id()`.

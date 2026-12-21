@@ -84,7 +84,8 @@ fn service_to_combined(svc: &Value) -> CombinedModel {
             loaded: as_bool(field(svc, "loaded", "service"), "loaded"),
             asleep: as_bool(field(svc, "asleep", "service"), "asleep"),
             tok_s: as_f64(field(svc, "rate", "service"), "rate"),
-            prefill_tok_s_mean: None,
+            // Optional per-service key (case 13 only): absent -> None.
+            prefill_tok_s_mean: svc.get("prefill_tok_s_mean").and_then(Value::as_f64),
         },
         history: as_array(field(svc, "history", "service"), "history").to_vec(),
     }
@@ -180,4 +181,13 @@ golden!(combined_09_other_idle_two_loaded, "09-other-idle-two-loaded.json");
 golden!(
     combined_10_generating_base_tok_s_none,
     "10-generating-base-tok-s-none.json"
+);
+golden!(combined_11_equal_time_ties, "11-equal-time-ties.json");
+golden!(
+    combined_12_shown_not_first_in_active,
+    "12-shown-not-first-in-active.json"
+);
+golden!(
+    combined_13_reading_prefill_tok_s_mean,
+    "13-reading-prefill-tok-s-mean.json"
 );

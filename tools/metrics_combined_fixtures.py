@@ -8,7 +8,7 @@ the tool refuses to guess one.
 Usage:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_combined_fixtures.py [--check]
 
-The tool writes 10 case files into `crates/flowtilla-server/tests/data/metrics_combined/`:
+The tool writes 13 case files into `crates/flowtilla-server/tests/data/metrics_combined/`:
 
     <NN>-<name>.json   {"name", "input", "expected"}   (that key order)
 
@@ -39,7 +39,9 @@ The stubs (plain objects, never subclasses):
 
   Service stub: `model`, `status_lock` (a fresh `threading.Lock`), `history`, `status`,
       `live_reqs` as `{i: (dict, None)}` in the input's insertion order, `loading`, `engine`
-      a `types.SimpleNamespace(asleep=...)`, `loaded()` answering the input's `loaded`,
+      a `types.SimpleNamespace(asleep=..., prefill_tok_s_mean=...)` with
+      `prefill_tok_s_mean` present only when the service input carries it,
+      `loaded()` answering the input's `loaded`,
       `metrics(include_slots=True)` answering the canned base frame
       `{"live": base_live, "requests": base_requests, "slots": []}`, `telemetry_extra()`
       answering `{"tok_s": rate}`, `_tok_s()` answering `rate`, and `run_state` bound.
@@ -61,13 +63,15 @@ The case file's `input`:
                         `_tok_s()` answer), base_live (the canned `live` frame:
                         `state`, `tok_s`, `queued`, `queue`), base_requests (the canned
                         `requests` frame; `[]` in every case - `loaded_requests` comes
-                        from `history` through the real `_requests_of`, not from here).
+                        from `history` through the real `_requests_of`, not from here),
+                        and optionally `prefill_tok_s_mean`, which sets the stub
+                        engine's attribute of that name (absent in cases 01-12).
   active              the loaded models, in order: the router stub's `active`.
 
 The case file's `expected` is the WHOLE dict `RouterStatus.metrics` returned, minus the keys
 `models` / `swap` / `startup` that the stubs fill trivially (`[]`, `None`, absent).
 
-The 10 cases (each changes only what it is about):
+The 13 cases (each changes only what it is about):
 
   01 max-loaded-1                max_loaded 1 with the other model generating: combined
                                  does nothing at all.
@@ -96,6 +100,17 @@ The 10 cases (each changes only what it is about):
                                  The shown model's `rate` is still 20.0, so its
                                  `live.models` entry says 20.0 while `live.tok_s` is 3.0:
                                  the sum uses the base live frame, not the run states.
+  11 equal-time-ties             two loaded models, history records with the same `time`
+                                 on both models (two ties, plus unique times): the stable
+                                 sort keeps the active order (model-a before model-b) on
+                                 equal times, newest first overall.
+  12 shown-not-first-in-active   active = [model-b, model-a], shown = model-a, model-b
+                                 generating at 7.5: `live.tok_s` 7.5 and `live.models`
+                                 in active order (model-b first).
+  13 reading-prefill-tok-s-mean  shown busy reading (no first token) with
+                                 `prefill_tok_s_mean` 812.5 on its engine: its
+                                 `live.models` entry carries 812.5, the idle other's
+                                 entry carries null.
 
 Regenerate, never edit by hand:
     BASALT_REF=... $BASALT_REF/.venv/bin/python -I tools/metrics_combined_fixtures.py
@@ -148,7 +163,10 @@ class _ServiceStub:
         self.status = inp["status"]
         self.live_reqs = {i: (dict(st), None) for i, st in enumerate(inp["live_reqs"])}
         self.loading = inp["loading"]
-        self.engine = types.SimpleNamespace(asleep=inp["asleep"])
+        engine_kwargs = {"asleep": inp["asleep"]}
+        if "prefill_tok_s_mean" in inp:
+            engine_kwargs["prefill_tok_s_mean"] = inp["prefill_tok_s_mean"]
+        self.engine = types.SimpleNamespace(**engine_kwargs)
         self._loaded = inp["loaded"]
         self._rate = inp["rate"]
         self._base_live = inp["base_live"]
@@ -238,8 +256,9 @@ def _live(state, tok_s=None):
 
 
 def _svc(model, loaded=True, loading=False, asleep=False, status=None, live_reqs=None,
-         history=None, rate=0.0, base_live=None, base_requests=None):
-    return {
+         history=None, rate=0.0, base_live=None, base_requests=None,
+         prefill_tok_s_mean=None):
+    svc = {
         "model": model,
         "loaded": loaded,
         "loading": loading,
@@ -251,6 +270,9 @@ def _svc(model, loaded=True, loading=False, asleep=False, status=None, live_reqs
         "base_live": base_live if base_live is not None else _live("idle"),
         "base_requests": base_requests if base_requests is not None else [],
     }
+    if prefill_tok_s_mean is not None:
+        svc["prefill_tok_s_mean"] = prefill_tok_s_mean
+    return svc
 
 
 def _generating(elapsed, prompt_tokens=512, generated=128, phase="answering"):
@@ -359,6 +381,39 @@ def case_10():
     return _case(2, "model-a", [shown, other], ["model-a", "model-b"])
 
 
+def case_11():
+    # Two ties at NOW-60 and NOW-40, plus unique times on each side: on equal
+    # `time` the stable sort must keep the active order (model-a, then model-b).
+    shown = _svc("model-a", history=[
+        _rec(NOW - 100.0, 512, 64), _rec(NOW - 60.0, 512, 96),
+        _rec(NOW - 40.0, 512, 128), _rec(NOW - 20.0, 512, 160)],
+        base_live=_live("idle"))
+    other = _svc("model-b", history=[
+        _rec(NOW - 90.0, 1024, 48), _rec(NOW - 60.0, 1024, 80),
+        _rec(NOW - 40.0, 1024, 112), _rec(NOW - 30.0, 1024, 144)],
+        base_live=_live("idle"))
+    return _case(2, "model-a", [shown, other], ["model-a", "model-b"])
+
+
+def case_12():
+    shown = _svc("model-a", history=[_rec(NOW - 30.0, 512, 64), _rec(NOW - 10.0, 512, 128)],
+                 base_live=_live("idle"))
+    other = _svc("model-b", status=_generating(7.0, prompt_tokens=384, generated=96),
+                 live_reqs=[_generating(7.0, prompt_tokens=384, generated=96)],
+                 history=[_rec(NOW - 40.0, 512, 48), _rec(NOW - 20.0, 512, 96)],
+                 rate=7.5, base_live=_live("generating", 7.5))
+    # Active order is model-b first even though model-a is shown.
+    return _case(2, "model-a", [shown, other], ["model-b", "model-a"])
+
+
+def case_13():
+    shown = _svc("model-a", status=_reading(4.0), live_reqs=[_reading(4.0)],
+                 history=[_rec(NOW - 30.0, 512, 64)], base_live=_live("reading"),
+                 prefill_tok_s_mean=812.5)
+    other = _svc("model-b", history=[_rec(NOW - 15.0, 512, 96)], base_live=_live("idle"))
+    return _case(2, "model-a", [shown, other], ["model-a", "model-b"])
+
+
 CASES = [
     ("01", "max-loaded-1", case_01),
     ("02", "only-shown-loaded", case_02),
@@ -370,6 +425,9 @@ CASES = [
     ("08", "unloaded-shown-other-generating", case_08),
     ("09", "other-idle-two-loaded", case_09),
     ("10", "generating-base-tok-s-none", case_10),
+    ("11", "equal-time-ties", case_11),
+    ("12", "shown-not-first-in-active", case_12),
+    ("13", "reading-prefill-tok-s-mean", case_13),
 ]
 
 
@@ -378,7 +436,7 @@ def _render(obj) -> str:
 
 
 def build_files():
-    """Every output file as text: the 10 case files, in order."""
+    """Every output file as text: the 13 case files, in order."""
     files = {}
     for nn, slug, build in CASES:
         name = f"{nn}-{slug}"
