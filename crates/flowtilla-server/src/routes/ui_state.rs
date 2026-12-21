@@ -468,6 +468,8 @@ async fn stream_get(State(routes): State<UiStateRoutes>, req: Request) -> Respon
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    // `serve/util/ui_state.py::stream_state` sets `handler.close_connection = True`: the socket closes when the stream ends, so no keep-alive connection outlives it.
+    headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
     let mut response = Response::new(Body::from_stream(stream));
     *response.headers_mut() = headers;

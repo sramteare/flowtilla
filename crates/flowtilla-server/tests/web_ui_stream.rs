@@ -119,6 +119,21 @@ impl Frames {
 }
 
 #[tokio::test]
+async fn stream_response_carries_connection_close() {
+    let (app, _routes) = make_app(intervals(), ServerConfig::default());
+    let response = get_stream(app).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::CONNECTION)
+            .and_then(|value| value.to_str().ok()),
+        Some("close"),
+        "stream_state sets handler.close_connection = True (serve/util/ui_state.py::stream_state)"
+    );
+}
+
+#[tokio::test]
 async fn stalled_reader_gives_its_slot_back() {
     let (app, routes) = make_app(intervals(), ServerConfig::default());
     let _stalled = get_stream(app).await; // body never polled

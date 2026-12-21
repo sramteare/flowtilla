@@ -948,6 +948,8 @@ fn boot_step_m(
         );
         drop(ring_task);
         let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+        // `/api/state/stream` is still served OFF, so its publisher must close on the drain (as `serve/handler.py::Server.shutdown` closes `UIState` whatever the telemetry setting).
+        cfg.live.drain = Some(drain_rx.clone());
         (None, drain_tx, drain_rx)
     } else {
         let telemetry = boot_telemetry(cfg, hardware, watched);
