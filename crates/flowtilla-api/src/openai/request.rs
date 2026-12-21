@@ -1590,12 +1590,14 @@ fn request_grammar(fields: &Map<String, Value>, gbnf_grammar: bool) -> Result<Op
     Ok(Some(serde_json::json!({"kind": "json_schema", "schema": schema})))
 }
 
-/// `grammar_spec` (`serve/api/grammar.py` 34-58): the grammar the tools and
-/// response format ask for, or None. `enabled` is `--grammar`; the tools are
-/// the offered [`ToolSpec`]s and `raw_tools` the request's tools as received
-/// (for `strict`). On the chat route (`chat`) the tool objects are held as
-/// received: a `description` key goes in only when one was sent
-/// (`_as_function`, `serve/api/grammar.py` 28-31, 49).
+/// `grammar_spec` (`serve/api/grammar.py::grammar_spec`, Basalt v0.10.0): the
+/// grammar the tools and response format ask for, or None. `enabled` is
+/// `--grammar`; the tools are the offered [`ToolSpec`]s and `raw_tools` the
+/// request's tools as received (for `strict`). On the chat route (`chat`) the
+/// tool objects are held as received by `serve/api/grammar.py::_as_function`
+/// (Basalt v0.10.0): a `description` key goes in only when one was sent.
+/// Non-strict object parameters without `additionalProperties` are opened by
+/// adding `additionalProperties: true`; missing parameters are opened too.
 fn grammar_spec(
     chat: bool,
     enabled: bool,
@@ -1625,11 +1627,15 @@ fn grammar_spec(
     let calls: Vec<Value> = tools
         .iter()
         .map(|tool| {
-            // `chat`: `_as_function` (`serve/api/grammar.py` 28-31) passes the
-            // tool through as received - without a sent description there is
-            // no description key. The key order is the one the object built
-            // from a request that did send one has: name, description,
-            // parameters.
+            // `chat`: `_as_function` (`serve/api/grammar.py::_as_function`)
+            // passes the tool through as received - without a sent description
+            // there is no description key. Non-strict parameters objects are
+            // opened with `additionalProperties: true`; a received `strict`
+            // key follows `parameters`.
+            let strict = if chat { raw_strict(raw_fields, &tool.name) } else { None };
+            // LOW: Python truthiness for a non-bool `strict` is not reproduced;
+            // treat a non-bool as non-strict.
+            let is_strict = matches!(&strict, Some(Value::Bool(true)));
             let mut function = Map::new();
             function.insert("name".to_string(), Value::String(tool.name.clone()));
             if let Some(description) = &tool.description {
@@ -1637,10 +1643,19 @@ fn grammar_spec(
             } else if !chat {
                 function.insert("description".to_string(), Value::Null);
             }
-            function.insert(
-                "parameters".to_string(),
-                serde_json::from_str::<Value>(&tool.parameters_json).unwrap_or(Value::Object(Map::new())),
-            );
+            let mut parameters =
+                serde_json::from_str::<Value>(&tool.parameters_json).unwrap_or(Value::Object(Map::new()));
+            if !is_strict {
+                if let Value::Object(map) = &mut parameters {
+                    if !map.contains_key("additionalProperties") {
+                        map.insert("additionalProperties".to_string(), Value::Bool(true));
+                    }
+                }
+            }
+            function.insert("parameters".to_string(), parameters);
+            if let Some(strict) = strict {
+                function.insert("strict".to_string(), strict);
+            }
             let mut call = Map::new();
             call.insert("type".to_string(), Value::String("function".to_string()));
             call.insert("function".to_string(), Value::Object(function));
@@ -1669,6 +1684,24 @@ fn grammar_spec(
             ToolChoice::Named(name) => serde_json::json!({"type": "function", "function": {"name": name}}),
         };
         return Some(serde_json::json!({"kind": "tools", "tools": calls, "tool_choice": tc}));
+    }
+    None
+}
+
+/// The first matching raw tool's `strict` value, from its function wrapper
+/// when present and from the tool itself otherwise.
+fn raw_strict(raw_fields: &Map<String, Value>, name: &str) -> Option<Value> {
+    let tools = raw_fields.get("tools")?.as_array()?;
+    for tool in tools {
+        let Some(tool) = tool.as_object() else {
+            continue;
+        };
+        let function = tool.get("function").and_then(Value::as_object);
+        let object = function.unwrap_or(tool);
+        if object.get("name").and_then(Value::as_str) != Some(name) {
+            continue;
+        }
+        return object.get("strict").cloned();
     }
     None
 }
