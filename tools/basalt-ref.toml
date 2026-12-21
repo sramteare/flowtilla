@@ -50,6 +50,20 @@ rust = [
   "crates/flowtilla-models/src/bpe.rs",
 ]
 
+[goldens.cache_clear_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-engine/tests/data/cache_clear/answers.json"]
+args = []
+family = "engine"
+python = [
+  "serve/engine/process_control.py::ProcessEngine.clear_cache",
+  "serve/engine/process_run.py::EngineRun.read_output",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/wire.rs",
+  "crates/flowtilla-engine/src/basalt/backend/reader.rs",
+]
+
 [goldens.chat_defaults_fixtures]
 ref = "v0.7.1-70"
 outputs = [

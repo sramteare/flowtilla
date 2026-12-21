@@ -242,6 +242,7 @@ impl Fake {
             | Command::Sleep
             | Command::Wake
             | Command::Trace
+            | Command::CacheClear
             | Command::Enc(_)
             | Command::EncV { .. }
             | Command::Stats

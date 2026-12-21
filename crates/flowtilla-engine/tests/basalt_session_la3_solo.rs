@@ -571,6 +571,7 @@ impl Oracle {
             | EngineLine::PromptErr(_)
             | EngineLine::Pmatch { .. }
             | EngineLine::Vram(_)
+            | EngineLine::Cache(_)
             | EngineLine::TraceOk(_)
             | EngineLine::TraceErr(_)
             | EngineLine::EncOk(_)
@@ -662,6 +663,7 @@ impl Oracle {
             | EngineLine::PromptErr(_)
             | EngineLine::Pmatch { .. }
             | EngineLine::Vram(_)
+            | EngineLine::Cache(_)
             | EngineLine::TraceOk(_)
             | EngineLine::TraceErr(_)
             | EngineLine::EncOk(_)

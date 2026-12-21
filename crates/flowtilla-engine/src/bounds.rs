@@ -66,6 +66,13 @@ pub const ENGINE_OP_S: u64 = 120;
 /// `serve/engine/process_control.py`.
 pub const TRACE_S: u64 = 15;
 
+/// How long a conversation-cache clear (`CACHE CLEAR`) may take before the engine is
+/// reported as not answering.
+///
+/// Python: the `timeout: float = 300.0` default of `ProcessEngine.clear_cache`,
+/// `serve/engine/process_control.py`.
+pub const CACHE_CLEAR_S: u64 = 300;
+
 /// One `ENC`/`ENCV` encode round trip may take this long; past it the engine is
 /// retired ("a late reply leaves the command stream unsafe to reuse, so the next
 /// request restarts a fresh one").
