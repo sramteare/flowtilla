@@ -26,8 +26,8 @@ use std::time::Duration;
 use flowtilla_router::core::state::{Config, Model, Placement, Replica};
 use flowtilla_router::core::transitions::hold_is_terminal;
 use flowtilla_router::core::types::{
-    Card, Effect, Event, ModelId, Need, OpId, OpKind, OpResult, PlacementId, ReplicaId, ReplicaState, Reserve, TurnId,
-    TurnState, Unload,
+    Card, Effect, Event, ModelId, Need, OpId, OpKind, OpResult, PlacementId, ReplicaId, ReplicaState, Reserve,
+    SwapNote, TurnId, TurnState, Unload,
 };
 use flowtilla_router::driver::Driver;
 
@@ -200,6 +200,20 @@ fn queued(driver: &Driver, model: ModelId) -> bool {
         .any(|id| driver.core().turns.get(id).is_some_and(|turn| turn.model == model))
 }
 
+/// The swap notes (W3) among the driver's effects, in order.
+fn notes(effects: &[Effect]) -> Vec<SwapNote> {
+    effects
+        .iter()
+        .filter_map(|effect| {
+            if let Effect::SwapNote(note) = effect {
+                Some(note.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 /// A resident model idle past the grace moves to its preferred placement: the
 /// ending opens, the answer reloads it, and the pick lands it on the EARLIER
 /// group's placement.
@@ -233,6 +247,16 @@ fn grow_moves_an_idle_model_to_its_preferred_placement() {
     );
     assert!(driver.core().replacing.is_empty(), "the re-place is done");
     assert!(!queued(&driver, m), "no turn of M is left in the queue");
+    let grow: Vec<SwapNote> = notes(driver.effects())
+        .into_iter()
+        .filter(|note| note.kind == "grow")
+        .collect();
+    assert_eq!(grow.len(), 1, "one grow note: {grow:?}");
+    assert_eq!(grow[0].model, "M");
+    assert_eq!(grow[0].cards, "0, 1");
+    assert_eq!(grow[0].for_model, "");
+    assert!(grow[0].message.ends_with("(grow)"), "{}", grow[0].message);
+    assert!(!grow[0].message.starts_with("[server]"));
     driver.assert_invariants();
 }
 
