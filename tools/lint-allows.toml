@@ -618,6 +618,11 @@ path = "crates/flowtilla-server/tests/basalt_ds41_chat_binary.rs"
 lints = ["dead_code", "clippy::too_many_lines"]
 reason = "the rig copies basalt_qwen_chat_binary.rs's helpers whole (proc_guard::descendants belongs to the qwen rig's ended()), and the witness is one done-when test"
 
+[[allow]]
+path = "crates/flowtilla-server/tests/p47_folder_clash.rs"
+lints = ["dead_code", "clippy::unwrap_used", "clippy::expect_used"]
+reason = "P4.7 loads pk2_pack_boot/support.rs whole, allowing its unused rig items and serialization unwraps; the test-specific config and pack writers are local to this file"
+
 # --- MV1b slices 2-3: the vision pipeline's own suppressions ----------------
 
 [[allow]]

@@ -12,8 +12,6 @@ use std::time::Duration;
 use crate::backend::{Exit, Generation};
 use crate::process::stop::StopBounds;
 
-use crate::basalt::argv;
-
 /// The life-cycle time bounds, injectable for tests.
 ///
 /// Python: the three constants `close` runs its ladder with and
@@ -79,14 +77,11 @@ impl Bounds {
     }
 }
 
-/// `(flag_value(args, "--conversation-cache-disk-mib") or "0") != "0"`
-/// (process.py:302): present, non-empty, and not the single word `"0"`
-/// (Python compares the STRING: `"000" != "0"` is its disk tier too).
+/// The shared disk-tier rule of `serve/server.py::check_models` and the QUIT
+/// rung of `serve/engine/process.py::ProcessEngine`: present, non-empty, and
+/// not the single word `"0"` (a STRING compare, so `"000"` is a disk tier).
 fn disk_tier(argv: &[String]) -> bool {
-    argv::flag_value(argv, "--conversation-cache-disk-mib")
-        .filter(|value| !value.is_empty())
-        .unwrap_or("0")
-        != "0"
+    super::folders::disk_tier(argv)
 }
 
 /// The lifecycle state of the child; readers `borrow()` and clone, never
