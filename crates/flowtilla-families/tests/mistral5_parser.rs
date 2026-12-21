@@ -16,12 +16,20 @@
 //! accepts `NaN`, a lone `\u` surrogate escape, `1e400` (as inf) and nesting
 //! beyond 128 levels, and keeps integers beyond 64 bits exact, where
 //! `serde_json` rejects the first four (emitting the content text instead)
-//! and reads the last as f64. Those thirty cases (five texts, three
-//! chunkings, two `stream_tools` values) are checked for exactly those
+//! and reads the last as f64. It also reads `-0` as the integer `0`, where
+//! `serde_json` reads it as the float `-0.0`. Those thirty-six cases (six
+//! texts, three chunkings, two `stream_tools` values), listed in
+//! `support/mistral5_rust_differs.rs`, are checked for exactly those
 //! differences, every other case must match.
+
+// `pub`: the shared file holds both lists; each test binary uses one of
+// them, and a private module would leave the other dead.
+#[path = "support/mistral5_rust_differs.rs"]
+pub mod mistral5_rust_differs;
 
 use flowtilla_families::mistral5::parser::{Mistral5Parser, Mistral5State, ARGS, CALL};
 use flowtilla_models::parse::{Event, EventKind, ToolCall};
+use mistral5_rust_differs::PARSER_RUST_DIFFERS;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -223,6 +231,22 @@ fn rust_differs_finish_ok(name: &str, got_finish: &[Event], want_finish: &[Event
                 a.is_some_and(Value::is_i64) || a.is_some_and(Value::is_u64)
             });
     }
+    if name.starts_with("neg_zero_args") {
+        // Python: a tool_call with `a` the integer 0. Rust: a tool_call
+        // whose `a` is the f64 -0.0, not an integer.
+        return want_call.arguments.get("a").is_some_and(|a| a.is_i64() || a.is_u64())
+            && got_finish.len() == 1
+            && got_finish[0].kind == EventKind::ToolCall
+            && got_finish[0]
+                .call
+                .as_ref()
+                .is_some_and(|call| call.name == want_call.name)
+            && got_finish[0].call.as_ref().is_some_and(|call| {
+                call.arguments
+                    .get("a")
+                    .is_some_and(|a| a.is_f64() && a.as_f64().is_some_and(|f| f == 0.0 && f.is_sign_negative()))
+            });
+    }
     // Python: a tool_call. Rust: the content text.
     got_finish.len() == 1
         && got_finish[0].kind == EventKind::Content
@@ -243,17 +267,7 @@ fn check_case(case: &Value) -> (Vec<String>, bool) {
             .as_bool()
             .unwrap_or_else(|| panic!("{name}: missing `stream_tools`"));
         let differs = case.get("rust_differs").and_then(Value::as_str);
-        if differs.is_some()
-            && ![
-                "nan_args",
-                "bigint_args",
-                "lone_surrogate_args",
-                "huge_float_args",
-                "deep_nesting_args",
-            ]
-            .iter()
-            .any(|base| name.starts_with(base))
-        {
+        if differs.is_some() && !PARSER_RUST_DIFFERS.iter().any(|(base, _)| name.starts_with(base)) {
             fails.push(format!("{name}: rust_differs on a non-decoder case"));
         }
         let deltas = case["deltas"]
@@ -336,7 +350,16 @@ fn parser_matches_corpus() {
     );
     let mut fails: Vec<String> = Vec::new();
     let mut differs_count = 0usize;
+    let mut differs_bases: Vec<String> = Vec::new();
     for case in cases {
+        if case.get("rust_differs").is_some() {
+            if let Some(name) = case["name"].as_str() {
+                let base = name.split('/').next().unwrap_or(name);
+                if !differs_bases.iter().any(|seen| seen == base) {
+                    differs_bases.push(base.to_owned());
+                }
+            }
+        }
         let (case_fails, differs) = check_case(case);
         if differs {
             differs_count += 1;
@@ -344,8 +367,21 @@ fn parser_matches_corpus() {
         fails.extend(case_fails);
     }
     assert_eq!(
-        differs_count, 30,
-        "the five decoder cases' chunkings/streaming variants carry rust_differs"
+        differs_count, 36,
+        "the six decoder cases' chunkings/streaming variants carry rust_differs"
+    );
+    // Every listed base is present in the corpus, and `check_case` has
+    // already required each of its rows to differ as declared.
+    for (base, reason) in PARSER_RUST_DIFFERS {
+        assert!(
+            differs_bases.iter().any(|seen| seen == base),
+            "PARSER_RUST_DIFFERS lists {base} ({reason}) but no corpus case carries it"
+        );
+    }
+    assert_eq!(
+        differs_bases.len(),
+        PARSER_RUST_DIFFERS.len(),
+        "the corpus carries rust_differs bases beyond PARSER_RUST_DIFFERS"
     );
     assert!(
         fails.is_empty(),

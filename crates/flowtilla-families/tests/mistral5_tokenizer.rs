@@ -27,8 +27,10 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+// `pub`: the shared file holds both lists; each test binary uses one of
+// them, and a private module would leave the other dead.
 #[path = "support/mistral5_rust_differs.rs"]
-mod mistral5_rust_differs;
+pub mod mistral5_rust_differs;
 
 use mistral5_rust_differs::RENDER_RUST_DIFFERS;
 
@@ -210,7 +212,10 @@ fn check_prompt(bpe: &Bpe, fails: &mut Vec<String>, idx: usize, row: &Value, cas
         kw("enable_thinking").and_then(Value::as_bool),
         kw("reasoning_effort").and_then(Value::as_str),
         kw("preserve_thinking").and_then(Value::as_bool),
-        kw("json_schema"),
+        // Not null-filtered, as in `tests/mistral5_render.rs`: an explicit
+        // `null` is Python's `None` and reaches `render_spans` as
+        // `Some(&Value::Null)`.
+        kwargs.as_object().and_then(|o| o.get("json_schema")),
     );
     let Ok((prompt, plain, cuts)) = rendered else {
         fails.push(format!(

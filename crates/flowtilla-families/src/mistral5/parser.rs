@@ -105,7 +105,8 @@ impl Mistral5Parser {
     /// `tool_call` reuses the `tool_start`/`tool_args` call's id.
     ///
     /// `rust_differs`: this decodes with `serde_json::from_str` where Python
-    /// uses `json.loads`, so five shapes differ. `NaN`, `Infinity` and
+    /// uses `json.loads`, so six shapes differ. `-0` is the integer `0` in
+    /// Python but the float `-0.0` here. `NaN`, `Infinity` and
     /// `-Infinity` are accepted by Python and rejected here, so such
     /// arguments go back out as content text. Integers beyond the i64/u64
     /// range parse here as f64 (this `serde_json` has no

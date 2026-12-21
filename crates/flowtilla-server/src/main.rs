@@ -851,7 +851,7 @@ fn drain_gate(
     // `_image_access` reads the handler's own `client_address`).
     let served = axum::serve(
         listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        app.into_make_service_with_connect_info::<flowtilla_server::conn::ConnInfo>(),
     )
     .with_graceful_shutdown(async move {
         let mut gate = drain_rx;

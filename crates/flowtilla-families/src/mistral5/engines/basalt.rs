@@ -32,20 +32,20 @@ impl Renderer for Mistral5Renderer {
     }
 
     /// `Mistral5Template.render_spans`
-    /// (`serve/models/mistral5.py::Mistral5Template.render_spans`).
-    ///
-    /// `rust_differs`: `json_schema` is `None` here because `RenderInput`
-    /// carries no response format yet, so a `json_schema`/`json_object`
-    /// request renders without the schema in `[MODEL_SETTINGS]` until the
-    /// request carries it; [`dialect::format_kwargs`] is ready for it.
+    /// (`serve/models/mistral5.py::Mistral5Template.render_spans`), with the
+    /// schema [`dialect::format_kwargs`] states for the request's response
+    /// format (`serve/models/mistral5.py::Mistral5.format_kwargs`).
     fn render(&self, _model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
+        let kwargs =
+            dialect::format_kwargs(input.response_format).map_err(flowtilla_engine::basalt::render::request_error)?;
+        let json_schema = kwargs.as_ref().and_then(|out| out.get("json_schema"));
         crate::mistral5::render::render_spans(
             input.messages,
             input.tools,
             if input.thinking { None } else { Some(false) },
             input.effort,
             input.preserve,
-            None,
+            json_schema,
         )
         .map_err(flowtilla_engine::basalt::render::request_error)
     }
