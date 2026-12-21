@@ -335,6 +335,13 @@ fn hold_on(core: &Core, card: Card) -> Option<&Hold> {
 /// VRAM in the 8 GiB steps [`free_step`] uses, then the lowest card number.
 #[must_use]
 pub fn pick_for_hold(core: &Core, count: u32) -> Option<BTreeSet<Card>> {
+    fn stuck_resident_touches(core: &Core, set: &BTreeSet<Card>) -> bool {
+        core.replicas.iter().any(|(replica_id, replica)| {
+            core.residents.contains(&replica.model)
+                && crate::holds::replica_cannot_end(replica)
+                && set.iter().any(|card| replica_touches(core, *replica_id, *card))
+        })
+    }
     if count == 0 {
         return None;
     }
@@ -351,6 +358,9 @@ pub fn pick_for_hold(core: &Core, count: u32) -> Option<BTreeSet<Card>> {
     };
     let mut eligible: Vec<(BTreeSet<Card>, bool, f64)> = Vec::new();
     for set in candidates {
+        if stuck_resident_touches(core, &set) {
+            continue;
+        }
         if let Some(has_resident) = eligible_has_resident(core, &set) {
             let mut step = BEST_STEP;
             for card in &set {
@@ -366,6 +376,10 @@ pub fn pick_for_hold(core: &Core, count: u32) -> Option<BTreeSet<Card>> {
             .then_with(|| a.first().copied().cmp(&b.first().copied()))
     });
     eligible.into_iter().next().map(|(set, _, _)| set)
+}
+
+pub(crate) fn known_card_count(core: &Core) -> usize {
+    known_cards(core).len()
 }
 
 /// Whether `set` is eligible for a placed hold, and whether any resident

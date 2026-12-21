@@ -103,22 +103,27 @@ async fn place_requires_the_server_option_but_reserve_does_not() {
 #[tokio::test]
 async fn cards_show_waiting_places_when_option_is_on() {
     let server = placed_server(true).await;
-    let (_status, body) = server
-        .post("/v1/cards", json!({"place": {"cards": 3}, "holder": "job"}))
+    let _ = server
+        .post("/v1/cards", json!({"place": {"cards": 2}, "holder": "occupier"}))
         .await;
+    let handle = server.handle();
+    let turn = handle.ids().next_turn();
+    let Ok(_waiter) = handle.place(turn, 1, "job".to_string(), None, Some(Duration::from_secs(60)), None) else {
+        panic!("place");
+    };
     let (status, state) = server.get_json("/v1/cards").await;
     assert!(
-        body["error"].is_null()
+        state["error"].is_null()
             && status == 200
             && state["places"].as_array().is_some_and(|places| {
                 places.len() == 1
                     && places[0]["holder"] == "job"
-                    && places[0]["cards"].as_u64() == Some(3)
+                    && places[0]["cards"].as_u64() == Some(1)
                     && places[0]["waited_s"].is_number()
                     && places[0]["wait_left_s"].is_number()
             })
             && state["place_errors"].is_object(),
-        "body={body}; state={state}"
+        "state={state}"
     );
 }
 
@@ -129,5 +134,39 @@ async fn cards_hide_places_when_option_is_off() {
     assert!(
         status == 200 && state.get("places").is_none() && state.get("place_errors").is_none(),
         "{state}"
+    );
+}
+
+#[tokio::test]
+async fn place_rejects_durations_above_the_seven_day_cap() {
+    let server = placed_server(true).await;
+    let (status, body) = server
+        .post("/v1/cards", json!({"place": {"wait-s": 1e18}, "holder": "job"}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["error"]["message"], "\"place.wait-s\": seconds, a positive number up to 604800",
+        "{body}"
+    );
+    let (status, body) = server
+        .post("/v1/cards", json!({"place": {"max-s": 1e18}, "holder": "job"}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["error"]["message"], "\"place.max-s\": seconds, a positive number up to 604800",
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn place_rejects_a_count_between_one_and_all_cards() {
+    let server = placed_server(true).await;
+    let (status, body) = server
+        .post("/v1/cards", json!({"place": {"cards": 3}, "holder": "job"}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["error"]["message"], "\"place.cards\": 1 or all 2 cards on this server",
+        "{body}"
     );
 }

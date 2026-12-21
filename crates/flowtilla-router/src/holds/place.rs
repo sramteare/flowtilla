@@ -48,16 +48,26 @@ pub(crate) fn on_place(core: &mut Core, place: &Place, now: Instant) -> Vec<Effe
     if place.count == 0 {
         return refused(place.turn, BAD_COUNT);
     }
+    let known = choice::known_card_count(core);
+    if place.count != 1 && !usize::try_from(place.count).is_ok_and(|count| count == known) {
+        return refused(place.turn, &format!("\"cards\": 1 or all {known} cards on this server"));
+    }
     if place.pid == Some(0) {
         return refused(place.turn, BAD_PID);
+    }
+    let wait_until = match place.wait {
+        Some(wait) => now.checked_add(wait),
+        None => now.checked_add(PLACE_WAIT_DEFAULT),
+    };
+    let Some(wait_until) = wait_until else {
+        return refused(place.turn, "\"wait-s\" is too large");
+    };
+    if place.max.is_some_and(|max| now.checked_add(max).is_none()) {
+        return refused(place.turn, "\"max-s\" is too large");
     }
     let mut place = place.clone();
     let turn = place.turn;
     place.holder = name.to_string();
-    let wait_until = match place.wait {
-        Some(wait) => now + wait,
-        None => now + PLACE_WAIT_DEFAULT,
-    };
     core.place_errors.remove(name);
     core.pending_places.push_back(PendingPlace {
         place,
@@ -83,30 +93,83 @@ pub(crate) fn on_place(core: &mut Core, place: &Place, now: Instant) -> Vec<Effe
     place_step(core, now)
 }
 
+fn refusal_message(answer: &ReserveAnswer) -> Option<String> {
+    match answer {
+        ReserveAnswer::ModelBusy { message } | ReserveAnswer::Invalid { message } => Some(message.clone()),
+        ReserveAnswer::Failed(message) | ReserveAnswer::Released(message) | ReserveAnswer::Held(message) => {
+            Some(message.clone())
+        }
+        ReserveAnswer::Stuck(models) => Some(format!("models that cannot be ended: {}", models.join(", "))),
+        ReserveAnswer::HeldPid(pid) => Some(format!("held by pid {pid}")),
+        ReserveAnswer::Ok | ReserveAnswer::Pending => None,
+    }
+}
+
+pub(crate) fn record_placed_turns(core: &mut Core, effects: &[Effect]) {
+    for effect in effects {
+        let Effect::Reply(Reply::Reserved { turn, answer, .. }) = effect else {
+            continue;
+        };
+        let Some(holder) = core.placed_turns.get(turn).cloned() else {
+            continue;
+        };
+        if let Some(message) = refusal_message(answer) {
+            core.place_errors.insert(holder, message);
+            core.placed_turns.remove(turn);
+        } else if matches!(answer, ReserveAnswer::Ok) {
+            core.placed_turns.remove(turn);
+        }
+    }
+}
+
+fn expire_places(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
+    let queued = std::mem::take(&mut core.pending_places);
+    for pending in queued {
+        if now >= pending.wait_until {
+            let holder = pending.place.holder.trim().to_string();
+            let reason = if pending.place.wait.is_some() {
+                "no free or idle card within wait-s".to_string()
+            } else {
+                "no free or idle card within the default wait bound".to_string()
+            };
+            core.place_errors.insert(holder, reason.clone());
+            if core.pending.remove(&pending.place.turn).is_some() {
+                effects.push(Effect::Reply(Reply::Reserved {
+                    turn: pending.place.turn,
+                    hold: NO_HOLD,
+                    answer: ReserveAnswer::Held(reason),
+                }));
+            }
+        } else {
+            core.pending_places.push_back(pending);
+        }
+    }
+}
+
 /// Try the front of the queue, FIFO, stopping at the first place that
 /// cannot place (no overtaking): an expired front is removed with its
 /// record and the next is tried, a placeable front books through
 /// `booking::reserve` and the next is tried, an unplaceable front waits.
 pub(crate) fn place_step(core: &mut Core, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
+    expire_places(core, now, &mut effects);
+    if core.sleep.external_sleep.is_some() || core.sleep.op.is_some() {
+        return effects;
+    }
     loop {
         let Some(front) = core.pending_places.front().cloned() else {
             return effects;
         };
-        if now >= front.wait_until {
+        if front.place.max.is_some_and(|max| now.checked_add(max).is_none()) {
             core.pending_places.pop_front();
             let holder = front.place.holder.trim().to_string();
-            let reason = if front.place.wait.is_some() {
-                "no free or idle card within wait-s".to_string()
-            } else {
-                "no free or idle card within the default wait bound".to_string()
-            };
-            core.place_errors.insert(holder, reason.clone());
+            let message = "\"max-s\" is too large".to_string();
+            core.place_errors.insert(holder, message.clone());
             if core.pending.remove(&front.place.turn).is_some() {
                 effects.push(Effect::Reply(Reply::Reserved {
                     turn: front.place.turn,
                     hold: NO_HOLD,
-                    answer: ReserveAnswer::Held(reason),
+                    answer: ReserveAnswer::Invalid { message },
                 }));
             }
             continue;
@@ -125,15 +188,7 @@ pub(crate) fn place_step(core: &mut Core, now: Instant) -> Vec<Effect> {
         };
         let booking_effects = super::booking::reserve(core, &reserve, now);
         let refusal = booking_effects.iter().find_map(|effect| match effect {
-            Effect::Reply(Reply::Reserved { answer, .. }) => match answer {
-                ReserveAnswer::ModelBusy { message } | ReserveAnswer::Invalid { message } => Some(message.clone()),
-                ReserveAnswer::Failed(message) | ReserveAnswer::Released(message) | ReserveAnswer::Held(message) => {
-                    Some(message.clone())
-                }
-                ReserveAnswer::Stuck(models) => Some(format!("models that cannot be ended: {}", models.join(", "))),
-                ReserveAnswer::HeldPid(pid) => Some(format!("held by pid {pid}")),
-                ReserveAnswer::Ok | ReserveAnswer::Pending => None,
-            },
+            Effect::Reply(Reply::Reserved { answer, .. }) => refusal_message(answer),
             Effect::Reply(_)
             | Effect::StartOp { .. }
             | Effect::Kill { .. }
@@ -145,17 +200,37 @@ pub(crate) fn place_step(core: &mut Core, now: Instant) -> Vec<Effect> {
             | Effect::TotalsReset { .. }
             | Effect::Log { .. } => None,
         });
+        let answered_ok = booking_effects.iter().any(|effect| {
+            matches!(
+                effect,
+                Effect::Reply(Reply::Reserved {
+                    turn,
+                    answer: ReserveAnswer::Ok,
+                    ..
+                }) if *turn == front.place.turn
+            )
+        });
         effects.extend(booking_effects);
         if let Some(message) = refusal {
             core.place_errors.insert(holder.clone(), message);
+            core.pending.remove(&front.place.turn);
+            continue;
+        }
+        if front.place.pid.is_some() {
+            if answered_ok {
+                core.placed_turns.remove(&front.place.turn);
+            } else {
+                core.placed_turns.insert(front.place.turn, holder.clone());
+            }
         }
         if let Some(max) = front.place.max {
             if let Some(id) = booked_hold(core, &before, &holder, &cards) {
-                let until = now + max;
-                if let Some(hold) = core.holds.get_mut(&id) {
-                    hold.until = Some(until);
+                if let Some(until) = now.checked_add(max) {
+                    if let Some(hold) = core.holds.get_mut(&id) {
+                        hold.until = Some(until);
+                    }
+                    reply::arm(core, now, until);
                 }
-                reply::arm(core, now, until);
             }
         }
     }

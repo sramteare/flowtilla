@@ -311,6 +311,8 @@ async fn reserve_cards(
     reserved_answer(shared, reply).await
 }
 
+const PLACE_BOUND_MAX_S: f64 = 604_800.0;
+
 fn place_duration(value: &serde_json::Value, key: &str) -> Result<Option<std::time::Duration>, Response> {
     let invalid = || {
         json_response(
@@ -321,14 +323,26 @@ fn place_duration(value: &serde_json::Value, key: &str) -> Result<Option<std::ti
             ),
         )
     };
+    let too_large = || {
+        json_response(
+            StatusCode::BAD_REQUEST,
+            &err_body(
+                "invalid_request_error",
+                &format!("\"place.{key}\": seconds, a positive number up to 604800"),
+            ),
+        )
+    };
     let Some(value) = value.get(key) else {
         return Ok(None);
     };
     let Some(seconds) = value.as_f64() else {
         return Err(invalid());
     };
-    if !seconds.is_finite() || seconds <= 0.0 || seconds > std::time::Duration::MAX.as_secs_f64() {
+    if !seconds.is_finite() || seconds <= 0.0 {
         return Err(invalid());
+    }
+    if seconds > PLACE_BOUND_MAX_S {
+        return Err(too_large());
     }
     Ok(Some(std::time::Duration::from_secs_f64(seconds)))
 }
@@ -351,6 +365,18 @@ async fn place_cards(
             ),
         )
     };
+    let invalid_count = || {
+        json_response(
+            StatusCode::BAD_REQUEST,
+            &err_body(
+                "invalid_request_error",
+                &format!(
+                    "\"place.cards\": 1 or all {} cards on this server",
+                    shared.cfg.card_count
+                ),
+            ),
+        )
+    };
     let count = match value.get("cards") {
         None => 1,
         Some(serde_json::Value::Number(n)) => match n.as_u64() {
@@ -362,6 +388,9 @@ async fn place_cards(
         },
         Some(_) => return invalid_cards(),
     };
+    if count != 1 && count != shared.cfg.card_count {
+        return invalid_count();
+    }
     let wait = match place_duration(value, "wait-s") {
         Ok(value) => value,
         Err(deny) => return deny,

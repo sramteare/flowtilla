@@ -254,8 +254,9 @@ fn both_free_takes_most_free_vram_then_the_other_card() {
 fn telemetry_shows_waiting_places_and_sorted_expiry_errors() {
     let mut waiting = driver_placed();
     sample(&mut waiting, &[(0, 32768), (1, 8192)]);
-    place(&mut waiting, 3, "waiting", None, Some(Duration::from_secs(60)), None);
-    place(&mut waiting, 3, "second", None, Some(Duration::from_secs(60)), None);
+    place(&mut waiting, 2, "occupier", None, None, None);
+    place(&mut waiting, 1, "waiting", None, Some(Duration::from_secs(60)), None);
+    place(&mut waiting, 1, "second", None, Some(Duration::from_secs(60)), None);
     let waiting_view = telemetry(&mut waiting);
 
     let now = waiting.now();
@@ -268,16 +269,17 @@ fn telemetry_shows_waiting_places_and_sorted_expiry_errors() {
 
     let mut expired = driver_placed();
     sample(&mut expired, &[(0, 32768), (1, 8192)]);
-    place(&mut expired, 3, "zeta", None, Some(Duration::from_secs(0)), None);
-    place(&mut expired, 3, "alpha", None, Some(Duration::from_secs(0)), None);
+    place(&mut expired, 2, "occupier", None, None, None);
+    place(&mut expired, 1, "zeta", None, Some(Duration::from_secs(0)), None);
+    place(&mut expired, 1, "alpha", None, Some(Duration::from_secs(0)), None);
     let expired_view = telemetry(&mut expired);
 
     assert!(
         waiting_view.places.len() == 2
             && waiting_view.places[0].holder == "waiting"
-            && waiting_view.places[0].cards == 3
+            && waiting_view.places[0].cards == 1
             && waiting_view.places[1].holder == "second"
-            && waiting_view.places[1].cards == 3
+            && waiting_view.places[1].cards == 1
             && waiting_view.place_errors.is_empty()
             && saturated_view.places.len() == 2
             && saturated_view.places[0].waited_s >= 5.0
@@ -293,22 +295,27 @@ fn telemetry_shows_waiting_places_and_sorted_expiry_errors() {
 }
 
 #[test]
-fn a_refused_placed_booking_records_the_model_busy_message() {
+fn a_place_waits_while_the_gpu_control_is_held_then_books() {
     let mut driver = driver_placed();
     sample(&mut driver, &[(0, 32768), (1, 8192)]);
     driver.core_mut().sleep.op = Some(OpId(0));
-    let named = reserve(&mut driver, &[0], "blocked", None);
-    let message = reserved(&named)
-        .into_iter()
-        .find_map(|(_, answer)| {
-            let ReserveAnswer::ModelBusy { message } = answer else {
-                return None;
-            };
-            Some(message)
-        })
-        .expect("the GPU control is held");
-    place(&mut driver, 1, "blocked", None, Some(Duration::from_secs(60)), None);
-    assert_eq!(driver.core().place_errors.get("blocked"), Some(&message));
+    let (turn, effects) = place(&mut driver, 1, "job", None, Some(Duration::from_secs(60)), None);
+    assert!(reserved(&effects).is_empty(), "no booking reply while held");
+    assert!(driver.core().holds.is_empty(), "no booking while held");
+    assert!(!driver.core().place_errors.contains_key("job"), "no refusal recorded");
+    assert_eq!(driver.core().pending_places.len(), 1, "the place stays queued");
+    assert_eq!(
+        driver.core().pending_places[0].place.turn,
+        turn,
+        "the queued turn is kept"
+    );
+    driver.core_mut().sleep.op = None;
+    driver.step(Event::Tick);
+    assert_eq!(holds_for(&driver, "job").len(), 1, "the place books after release");
+    assert!(
+        driver.core().pending_places.is_empty(),
+        "the booked place leaves the queue"
+    );
 }
 
 /// Pins: a free card beats a card with an idle resident, and the idle
@@ -728,4 +735,149 @@ fn fifo_first_place_gets_the_idle_card() {
     answer_open(&mut driver);
     assert_eq!(holds_for(&driver, "first")[0].2, HoldState::Resident);
     assert_eq!(holds_for(&driver, "second").len(), 0);
+}
+
+#[test]
+fn huge_place_durations_are_refused_and_the_core_keeps_running() {
+    let mut driver = driver_placed();
+    sample(&mut driver, &[(0, 32768), (1, 8192)]);
+    let (_, wait_effects) = place(&mut driver, 1, "wait-too-large", None, Some(Duration::MAX), None);
+    let wait_message = reserved(&wait_effects)
+        .into_iter()
+        .find_map(|(_, answer)| {
+            if let ReserveAnswer::Invalid { message } = answer {
+                Some(message)
+            } else {
+                None
+            }
+        })
+        .expect("wait-s refusal");
+    assert_eq!(wait_message, "\"wait-s\" is too large");
+    let (_, max_effects) = place(&mut driver, 1, "max-too-large", None, None, Some(Duration::MAX));
+    let max_message = reserved(&max_effects)
+        .into_iter()
+        .find_map(|(_, answer)| {
+            if let ReserveAnswer::Invalid { message } = answer {
+                Some(message)
+            } else {
+                None
+            }
+        })
+        .expect("max-s refusal");
+    assert_eq!(max_message, "\"max-s\" is too large");
+    reserve(&mut driver, &[0], "after", None);
+    assert_eq!(
+        holds_for(&driver, "after").len(),
+        1,
+        "the core still books named reserves"
+    );
+}
+
+#[test]
+fn a_count_between_one_and_all_cards_is_refused() {
+    let mut driver = driver_placed();
+    sample(&mut driver, &[(0, 32768), (1, 8192)]);
+    let (_, effects) = place(&mut driver, 3, "too-many", None, None, None);
+    let message = reserved(&effects)
+        .into_iter()
+        .find_map(|(_, answer)| {
+            if let ReserveAnswer::Invalid { message } = answer {
+                Some(message)
+            } else {
+                None
+            }
+        })
+        .expect("count refusal");
+    assert_eq!(message, "\"cards\": 1 or all 2 cards on this server");
+    assert!(
+        driver.core().pending_places.is_empty(),
+        "the invalid place is not queued"
+    );
+}
+
+#[test]
+fn a_later_place_expires_while_the_front_waits() {
+    let mut driver = driver_placed();
+    sample(&mut driver, &[(0, 32768), (1, 8192)]);
+    place(&mut driver, 2, "occupier", None, None, None);
+    place(&mut driver, 1, "front", None, Some(Duration::from_secs(60)), None);
+    let (second_turn, _) = place(&mut driver, 1, "second", None, Some(Duration::from_secs(5)), None);
+    assert_eq!(driver.core().pending_places.len(), 2);
+    let now = driver.now();
+    driver
+        .core_mut()
+        .pending_places
+        .get_mut(1)
+        .expect("second place")
+        .wait_until = now.checked_sub(Duration::from_secs(1)).expect("recent instant");
+    let effects = driver.step(Event::Tick);
+    assert_eq!(driver.core().pending_places.len(), 1, "only the front remains");
+    assert_eq!(driver.core().pending_places[0].place.holder, "front");
+    assert_eq!(
+        driver.core().place_errors.get("second").map(String::as_str),
+        Some("no free or idle card within wait-s")
+    );
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Reply(Reply::Reserved {
+                turn,
+                answer: ReserveAnswer::Held(message),
+                ..
+            }) if *turn == second_turn && message == "no free or idle card within wait-s"
+        )),
+        "the expired place receives its full refusal reply"
+    );
+}
+
+#[test]
+fn a_stuck_resident_card_is_not_chosen() {
+    let mut driver = driver_placed();
+    sample(&mut driver, &[(0, 16384)]);
+    let (_model, replica, generation) = resident(&mut driver, "stuck", Some(BTreeSet::from([0])));
+    driver.core_mut().replicas.get_mut(&replica).expect("replica").state =
+        ReplicaState::Stuck { pid: 4242, generation };
+    place(&mut driver, 1, "job", None, Some(Duration::from_secs(60)), None);
+    assert!(driver.core().holds.is_empty(), "the stuck card is not booked");
+    assert_eq!(driver.core().pending_places.len(), 1, "the place waits");
+    assert!(
+        !driver.core().place_errors.contains_key("job"),
+        "no refusal is recorded"
+    );
+}
+
+#[test]
+fn a_dead_pid_records_the_provisional_place_refusal() {
+    let mut driver = driver_placed();
+    sample(&mut driver, &[(0, 16384), (1, 16384)]);
+    let (turn, _) = place(&mut driver, 1, "job", Some(4242), Some(Duration::from_secs(60)), None);
+    assert_eq!(driver.core().placed_turns.get(&turn).map(String::as_str), Some("job"));
+    assert_eq!(holds_for(&driver, "job").len(), 1, "the pid place books provisionally");
+    liveness(&mut driver, 4242, 7, false);
+    assert_eq!(
+        driver.core().place_errors.get("job").map(String::as_str),
+        Some("pid 4242 is not running")
+    );
+    assert!(driver.core().placed_turns.is_empty(), "the provisional turn is cleared");
+    assert!(driver.core().pending_places.is_empty(), "the place is gone");
+    assert!(driver.core().holds.is_empty(), "the refused provisional hold is gone");
+}
+
+#[cfg(feature = "internals")]
+#[test]
+fn an_orphan_empty_pending_place_is_an_invariant_violation() {
+    let mut driver = driver_placed();
+    sample(&mut driver, &[(0, 16384)]);
+    driver.core_mut().sleep.op = Some(OpId(0));
+    let (turn, _) = place(&mut driver, 1, "job", None, Some(Duration::from_secs(60)), None);
+    driver.core_mut().pending_places.clear();
+    let result = flowtilla_router::core::invariants::check(driver.core());
+    assert!(
+        matches!(
+            result,
+            Err(flowtilla_router::core::invariants::Violation::PendingHoldGone { turn: actual })
+                if actual == turn
+        ),
+        "{result:?}"
+    );
 }

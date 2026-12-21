@@ -15,6 +15,8 @@ mod release;
 mod reply;
 mod state;
 
+pub(crate) use booking::replica_cannot_end;
+
 /// The unreadable-pid marker: the actor's pid probe reports an alive-but-
 /// unreadable process under it so the drain gate lets the hold through while
 /// the reap still matches it by pid (`holds::reap`, R2.2 step 6, R2.7).
@@ -72,6 +74,7 @@ pub fn on_release(core: &mut Core, release: &Release, now: Instant) -> Vec<Effec
 pub fn on_holder_exited(core: &mut Core, identity: PidIdentity, _now: Instant) -> Vec<Effect> {
     let mut effects = reap::reap_identity(core, identity);
     effects.extend(place::drop_pending_for_pid(core, identity));
+    place::record_placed_turns(core, &effects);
     effects
 }
 
@@ -85,6 +88,7 @@ pub fn on_pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, now:
     if !alive {
         effects.extend(place::drop_pending_for_pid(core, identity));
     }
+    place::record_placed_turns(core, &effects);
     effects
 }
 

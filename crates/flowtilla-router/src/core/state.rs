@@ -605,6 +605,8 @@ pub struct Core {
     pub pending: BTreeMap<TurnId, PendingReply>,
     /// Placed reserves waiting for eligible cards, FIFO (P6.10 slice 1).
     pub pending_places: VecDeque<PendingPlace>,
+    /// Provisional placed bookings awaiting a pid answer: turn -> holder.
+    pub placed_turns: BTreeMap<TurnId, String>,
     /// The last reason a place of each holder ended without a hold, read
     /// later by `GET /v1/cards` (P6.10 slice 1).
     pub place_errors: BTreeMap<String, String>,
@@ -744,6 +746,7 @@ impl Core {
             ops: BTreeMap::new(),
             pending: BTreeMap::new(),
             pending_places: VecDeque::new(),
+            placed_turns: BTreeMap::new(),
             place_errors: BTreeMap::new(),
             over_budget: BTreeMap::new(),
             free: BTreeMap::new(),
