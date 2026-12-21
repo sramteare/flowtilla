@@ -1226,12 +1226,10 @@ fn stop_step(state: StopState, event: StopEvent) -> (StopState, Act) {
         | StopEvent::SettleDone { .. }
         | StopEvent::DrainTimedOut => false,
     };
-    if event == StopEvent::Term {
-        if state.term_armed {
-            next.term_armed = false;
-        } else if state.phase != Phase::Done && state.phase != Phase::Settling {
-            act.set(Act::IGNORED);
-        }
+    if event == StopEvent::Term && state.term_armed {
+        next.term_armed = false;
+    } else if event == StopEvent::Term && state.phase != Phase::Done && state.phase != Phase::Settling {
+        act.set(Act::IGNORED);
     }
     match (state.phase, event) {
         (Phase::Done, _) => {}
@@ -1252,10 +1250,9 @@ fn stop_step(state: StopState, event: StopEvent) -> (StopState, Act) {
             }
         }
         (Phase::Running, StopEvent::Int | StopEvent::Term) if raises => {
-            // Beyond Python: the first signal drains first (`Settling`),
-            // instead of `serve/router.py::Router.stop` cutting running
-            // replies at once (`serve/server.py::main`).
+            // Beyond Python: drain first (`Settling`), not `Router.stop` cutting replies.
             next.phase = Phase::Settling;
+            let _ = (state.rc == 0).then(|| act.set(Act::STOPPING_LINE));
             act.set(Act::START_SETTLE);
         }
         (Phase::BootWait, StopEvent::Int | StopEvent::Term) if raises => {
@@ -5710,8 +5707,8 @@ mod tests {
             (Draining, OFF, 0, OPEN, Int, Done, 0, OFF, OPEN, Act::FORCE, "865, 888-894: an INT after a first TERM forces in the drain too"),
             (Stopping, ARMED, 0, GONE, StopClosed, Done, 1, ARMED, GONE, Act::OPEN_DRAIN, "deviation: rc 1, and nothing left to drain"),
             (BootWait, ARMED, 0, GONE, BootWaitOver, Stopping, 1, ARMED, GONE, Act::START_STOP, "878-879: rc = 1 even with the HTTP server gone"),
-            (Running, ARMED, 0, OPEN, Int, Settling, 0, ARMED, OPEN, Act::START_SETTLE, "beyond Python: the first Ctrl+C drains before router.stop() (serve/server.py::main, serve/router.py::Router.stop)"),
-            (Running, ARMED, 0, OPEN, Term, Settling, 0, OFF, OPEN, Act::START_SETTLE, "beyond Python: the first TERM drains before router.stop()"),
+            (Running, ARMED, 0, OPEN, Int, Settling, 0, ARMED, OPEN, Act::STOPPING_LINE | Act::START_SETTLE, "beyond Python: the first Ctrl+C drains before router.stop() (serve/server.py::main, serve/router.py::Router.stop)"),
+            (Running, ARMED, 0, OPEN, Term, Settling, 0, OFF, OPEN, Act::STOPPING_LINE | Act::START_SETTLE, "beyond Python: the first TERM drains before router.stop()"),
             (Settling, ARMED, 0, OPEN, SettleDone { cut: 0 }, Stopping, 0, ARMED, OPEN, Act::START_STOP, "drained: the router stop runs as a first signal's would"),
             (Settling, ARMED, 0, OPEN, SettleDone { cut: 2 }, Stopping, 0, ARMED, OPEN, Act::START_STOP, "cut at the bound: the router stop runs, the active ones are cut"),
             (Settling, ARMED, 0, OPEN, Int, Stopping, 0, ARMED, OPEN, Act::START_STOP, "a second Ctrl+C skips the drain wait at once"),
