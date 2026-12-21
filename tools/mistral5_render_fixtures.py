@@ -124,6 +124,7 @@ def build_cases():
     add("effort_invalid_none", [_user("Hi")], kwargs={"reasoning_effort": "none"})
     add("effort_invalid_xhigh", [_user("Hi")], kwargs={"reasoning_effort": "xhigh"})
     add("effort_invalid_LOW", [_user("Hi")], kwargs={"reasoning_effort": "LOW"})
+    add("effort_invalid_nbsp", [_user("Hi")], kwargs={"reasoning_effort": "\u00a0"})
 
     # Tools.
     weather = {
@@ -149,6 +150,7 @@ def build_cases():
     schema_object = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
     schema_anyof = {"anyOf": [{"type": "object"}, {"type": "array"}]}
     add("json_schema_object", [_user("Hi")], kwargs={"json_schema": schema_object})
+    add("json_schema_null", [_user("Hi")], kwargs={"json_schema": None})
     add("json_schema_anyof", [_user("Hi")], kwargs={"json_schema": schema_anyof})
     add("json_schema_with_tools", [_user("Hi")], tools=[ping], kwargs={"json_schema": schema_object})
 
@@ -217,6 +219,8 @@ def build_cases():
     add("tool_call_bigint_arguments",
         [_user("Weather?"), _assistant(None, tool_calls=[_call("get_weather", '{"a": 123456789012345678901234567890, "b": -9223372036854775809}')]),
          _user("Thanks")])
+    add("tool_call_neg_zero_arguments",
+        [_user("Weather?"), _assistant(None, tool_calls=[_call("get_weather", '{"a": -0}')])])
     add("tool_call_without_function_wrapper",
         [_user("Hi"), _assistant(None, tool_calls=[_call("bare", '{"x": 1}', wrapped=False)])])
     add("tool_call_two_in_one_message",
@@ -237,6 +241,8 @@ def build_cases():
     add("unknown_role_developer", [{"role": "developer", "content": "Follow the style guide."}])
     add("missing_role", [{"content": "Hi"}])
     add("numeric_role", [{"role": 42, "content": "Hi"}])
+    add("unknown_role_nbsp", [{"role": "\u00a0", "content": "x"}])
+    add("unknown_role_e_acute", [{"role": "\u00e9", "content": "x"}])
 
     # Non-ASCII / control text: code-point offsets differ from byte offsets.
     add("control_text_user", [_user("\t\n\r\u000b\u000c\u001c\u001f\u0085\u00a0\u2028 x ")])

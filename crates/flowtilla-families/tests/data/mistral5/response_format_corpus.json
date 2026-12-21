@@ -1,0 +1,255 @@
+{
+ "header": {
+  "generated_by": "tools/response_format_fixtures.py",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/response_format_fixtures.py [--check]",
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429"
+ },
+ "cases": [
+  {
+   "name": "chat_json_object",
+   "api": "chat",
+   "request_format": {
+    "type": "json_object"
+   },
+   "chat_format": {
+    "type": "json_object"
+   },
+   "mistral5_kwargs": {
+    "json_schema": {
+     "anyOf": [
+      {
+       "type": "object"
+      },
+      {
+       "type": "array"
+      }
+     ]
+    }
+   },
+   "mistral5_prompt": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"anyOf\": [{\"type\": \"object\"}, {\"type\": \"array\"}]}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Give me JSON.[/INST]",
+   "base_kwargs": {}
+  },
+  {
+   "name": "chat_json_schema",
+   "api": "chat",
+   "request_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "r",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "b": {
+        "type": "integer"
+       },
+       "a": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "b"
+      ]
+     },
+     "strict": true
+    }
+   },
+   "chat_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "r",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "b": {
+        "type": "integer"
+       },
+       "a": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "b"
+      ]
+     },
+     "strict": true
+    }
+   },
+   "mistral5_kwargs": {
+    "json_schema": {
+     "type": "object",
+     "properties": {
+      "b": {
+       "type": "integer"
+      },
+      "a": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "b"
+     ]
+    }
+   },
+   "mistral5_prompt": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"type\": \"object\", \"properties\": {\"b\": {\"type\": \"integer\"}, \"a\": {\"type\": \"string\"}}, \"required\": [\"b\"]}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Give me JSON.[/INST]",
+   "base_kwargs": {}
+  },
+  {
+   "name": "chat_text",
+   "api": "chat",
+   "request_format": {
+    "type": "text"
+   },
+   "chat_format": {
+    "type": "text"
+   },
+   "mistral5_kwargs": {},
+   "mistral5_prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Give me JSON.[/INST]",
+   "base_kwargs": {}
+  },
+  {
+   "name": "responses_json_schema",
+   "api": "responses",
+   "request_format": {
+    "type": "json_schema",
+    "name": "r",
+    "schema": {
+     "type": "object",
+     "properties": {
+      "b": {
+       "type": "integer"
+      },
+      "a": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "b"
+     ]
+    },
+    "strict": true
+   },
+   "chat_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "r",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "b": {
+        "type": "integer"
+       },
+       "a": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "b"
+      ]
+     },
+     "strict": true
+    }
+   },
+   "mistral5_kwargs": {
+    "json_schema": {
+     "type": "object",
+     "properties": {
+      "b": {
+       "type": "integer"
+      },
+      "a": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "b"
+     ]
+    }
+   },
+   "mistral5_prompt": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"type\": \"object\", \"properties\": {\"b\": {\"type\": \"integer\"}, \"a\": {\"type\": \"string\"}}, \"required\": [\"b\"]}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Give me JSON.[/INST]",
+   "base_kwargs": {}
+  },
+  {
+   "name": "responses_json_object",
+   "api": "responses",
+   "request_format": {
+    "type": "json_object"
+   },
+   "chat_format": {
+    "type": "json_object"
+   },
+   "mistral5_kwargs": {
+    "json_schema": {
+     "anyOf": [
+      {
+       "type": "object"
+      },
+      {
+       "type": "array"
+      }
+     ]
+    }
+   },
+   "mistral5_prompt": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"anyOf\": [{\"type\": \"object\"}, {\"type\": \"array\"}]}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Give me JSON.[/INST]",
+   "base_kwargs": {}
+  },
+  {
+   "name": "anthropic_json_schema",
+   "api": "anthropic",
+   "request_format": {
+    "type": "json_schema",
+    "schema": {
+     "type": "object",
+     "properties": {
+      "b": {
+       "type": "integer"
+      },
+      "a": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "b"
+     ]
+    }
+   },
+   "chat_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "output",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "b": {
+        "type": "integer"
+       },
+       "a": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "b"
+      ]
+     }
+    }
+   },
+   "mistral5_kwargs": {
+    "json_schema": {
+     "type": "object",
+     "properties": {
+      "b": {
+       "type": "integer"
+      },
+      "a": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "b"
+     ]
+    }
+   },
+   "mistral5_prompt": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"type\": \"object\", \"properties\": {\"b\": {\"type\": \"integer\"}, \"a\": {\"type\": \"string\"}}, \"required\": [\"b\"]}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Give me JSON.[/INST]",
+   "base_kwargs": {}
+  }
+ ]
+}

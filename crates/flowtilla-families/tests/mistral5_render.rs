@@ -9,8 +9,10 @@
 use flowtilla_families::mistral5::render::render_spans;
 use serde_json::Value;
 
+// `pub`: the shared file holds both lists; each test binary uses one of
+// them, and a private module would leave the other dead.
 #[path = "support/mistral5_rust_differs.rs"]
-mod mistral5_rust_differs;
+pub mod mistral5_rust_differs;
 
 use mistral5_rust_differs::RENDER_RUST_DIFFERS as RUST_DIFFERS;
 
@@ -46,7 +48,10 @@ fn mistral5_render_matches_the_corpus() {
         let enable_thinking = kw("enable_thinking").and_then(Value::as_bool);
         let reasoning_effort = kw("reasoning_effort").and_then(Value::as_str);
         let preserve_thinking = kw("preserve_thinking").and_then(Value::as_bool);
-        let json_schema = kw("json_schema");
+        // `json_schema` is not null-filtered: an explicit `null` in the
+        // corpus is Python's `None` and must reach `render_spans` as
+        // `Some(&Value::Null)`, which it treats as absent.
+        let json_schema = kwargs.as_object().and_then(|o| o.get("json_schema"));
         let tools = case.get("tools").filter(|t| !t.is_null());
         let got = render_spans(
             &case["messages"],
