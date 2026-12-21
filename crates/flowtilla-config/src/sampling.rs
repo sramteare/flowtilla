@@ -446,8 +446,9 @@ pub fn sampling_items(effective: &[(&str, SamplingValue)]) -> Vec<String> {
         .collect()
 }
 
-/// The startup slot line: the slots and the context each one can reach (the
-/// KV pool) or holds (`--no-kv-pool`) — `serve.config.slots_text`.
+/// The startup slot line: the slots and the context each one can reach
+/// (`pool`, always true from `ModelSettings::kv_pool` since Basalt 0.8+ has
+/// no `--kv-pool off`) — `serve.config.slots_text`.
 #[must_use]
 pub fn slots_text(slots: u32, per_slot: i64, pool: bool) -> String {
     format!(
@@ -483,6 +484,18 @@ pub fn budget_count(text: &str) -> Result<Seed, String> {
     }
 }
 
+/// A `--vram-budget-mib` value: a whole number of MiB `> 0`.
+///
+/// # Errors
+/// The refusal text for anything else (0, negative, float, non-number).
+pub fn vram_budget_count(text: &str) -> Result<u64, String> {
+    match text.parse::<u64>() {
+        Ok(n) if n > 0 => Ok(n),
+        Ok(n) => Err(format!("expected an integer MiB > 0, not {n}")),
+        Err(_) => Err(format!("expected an integer MiB > 0, not '{text}'")),
+    }
+}
+
 /// The merged source words against the option types the Python's re-parse of
 /// `parse_settings` puts on every word: a sampling value, the slot count,
 /// the thinking and the loop budgets, the answer room. Every occurrence
@@ -504,6 +517,8 @@ pub fn check_launch_values(words: &[String]) -> Result<(), ConfigError> {
             budget_count(value).map_err(|e| refused(name, e))?;
         } else if name == "answer-room" {
             schema::answer_room(value).map_err(|e| refused(name, e))?;
+        } else if name == "vram-budget-mib" {
+            vram_budget_count(value).map_err(|e| refused(name, e))?;
         }
     }
     Ok(())

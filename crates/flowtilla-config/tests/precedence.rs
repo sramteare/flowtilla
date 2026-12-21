@@ -382,15 +382,13 @@ fn test_the_equals_form_replaces_a_repeatable_option() {
 }
 
 /// Python: `argparse` refuses an explicit argument on a switch (`argparse.
-/// BooleanOptionalAction` / `store_true`): `--kv-pool=false` is
-/// "ignored explicit argument 'false'", not the switch staying on.
+/// BooleanOptionalAction` / `store_true`). `--kv-pool` is no longer a
+/// switch: `--kv-pool=false` is a value, refused by the Basalt 0.8+
+/// `kv-pool` check instead.
 #[test]
 fn test_a_switch_refuses_an_explicit_argument() {
     let msg = refused("eq_kvpool", &["--kv-pool=false"], &json!({"engine": {"kv-pool": true}}));
-    assert!(
-        msg.contains("argument --kv-pool/--no-kv-pool: ignored explicit argument 'false'"),
-        "got: {msg}"
-    );
+    assert!(msg.contains("false/off is gone since Basalt 0.8"), "got: {msg}");
     for (flag, word) in [("lazy", "--lazy=1"), ("mock-engine", "--mock-engine=1")] {
         let msg = refused("eq_switch", &[word], &json!({"server": {"port": 9000}}));
         assert!(
@@ -449,16 +447,17 @@ fn test_a_bad_file_value_is_refused_like_the_cli_s() {
     assert!(msg.contains("argument --port: invalid int value: 'abc'"), "got: {msg}");
 }
 
-/// Python: `argparse` applies a switch and its `--no-` form in the order the
-/// words stand, the last one winning.
+/// The last `--kv-pool` value wins; `--no-kv-pool` is gone since Basalt 0.8.
 #[test]
-fn test_the_last_switch_word_wins() {
-    let a = parse("sw_off_last", &["--kv-pool", "--no-kv-pool"], None);
-    assert!(!a.kv_pool());
-    assert_eq!(schema::flag_value(&a.cli_words, "--kv-pool"), Some("off"));
-    let a = parse("sw_on_last", &["--no-kv-pool", "--kv-pool"], None);
+fn test_the_last_kv_pool_value_wins() {
+    let a = parse("sw_off_last", &["--kv-pool", "on", "--kv-pool", "full"], None);
     assert!(a.kv_pool());
-    assert!(a.cli_words.iter().all(|w| w != "--kv-pool"), "{:?}", a.cli_words);
+    assert_eq!(schema::flag_value(&a.cli_words, "--kv-pool"), Some("full"));
+    let a = parse("sw_on_last", &["--kv-pool", "full", "--kv-pool", "on"], None);
+    assert!(a.kv_pool());
+    assert_eq!(schema::flag_value(&a.cli_words, "--kv-pool"), Some("on"));
+    let msg = refused("sw_no_kv_pool", &["--no-kv-pool"], &json!({}));
+    assert!(msg.contains("false/off is gone since Basalt 0.8"), "got: {msg}");
 }
 
 /// Python: `serve.config.parse_settings` gives the engine's `--max-running`

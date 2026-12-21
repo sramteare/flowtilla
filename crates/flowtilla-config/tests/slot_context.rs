@@ -197,18 +197,18 @@ fn test_kv_pool_setting() {
         !words.iter().any(|word| word == "--kv-pool"),
         "on by default: no engine word"
     );
-    let a = line_settings(&["--max-running", "4", "--max-context", "65536", "--no-kv-pool"]);
-    assert!(!a.kv_pool());
-    assert_eq!(schema::flag_value(&a.cli_words, "--kv-pool"), Some("off"));
+    let a = line_settings(&["--max-running", "4", "--max-context", "65536", "--kv-pool", "full"]);
+    assert!(a.kv_pool());
+    assert_eq!(schema::flag_value(&a.cli_words, "--kv-pool"), Some("full"));
     assert_eq!(schema::flag_value(&a.cli_words, "--max-running"), Some("4"));
     assert_eq!(schema::flag_value(&a.cli_words, "--max-context"), Some("65536"));
     let a = file_settings(
         "kv_entry",
-        &json!({"models": [{"model": "a.basalt", "max-running": 2, "kv-pool": false}]}),
+        &json!({"models": [{"model": "a.basalt", "max-running": 2, "kv-pool": true}]}),
         &[],
     );
-    assert!(!a.kv_pool());
-    assert_eq!(schema::flag_value(&a.file_words, "--kv-pool"), Some("off"));
+    assert!(a.kv_pool());
+    assert_eq!(schema::flag_value(&a.file_words, "--kv-pool"), Some("on"));
     assert_eq!(sampling::slots_text(4, 65_536, true), "slots 4 \u{d7} up to 65536 ctx");
     assert_eq!(sampling::slots_text(4, 65_536, false), "slots 4 \u{d7} 65536 ctx");
 }

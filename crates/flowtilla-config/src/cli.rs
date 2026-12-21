@@ -29,6 +29,9 @@ pub struct ServerArgs {
     /// let a model whose cards are all free load beside the loaded ones
     #[arg(long)]
     pub co_resident: bool,
+    /// let two models share a card when their vram budgets fit; needs --co-resident
+    #[arg(long)]
+    pub card_share: bool,
     /// a process the router did not start holding more of this on a card takes it; 0 = off
     #[arg(long, default_value_t = 4096, allow_hyphen_values = true)]
     pub outside_mib: i64,
@@ -124,7 +127,7 @@ fn long_options() -> Vec<(String, bool)> {
 
 /// The words in `--flag value` form: every `--flag=VALUE` word becomes two.
 /// `argparse` reads the two forms the same, and one lookup (`flag_value`,
-/// `last_switch`, a sampling key) then finds every value the command line gave.
+/// a sampling key) then finds every value the command line gave.
 fn normalise(words: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(words.len());
     for word in words {
@@ -181,6 +184,18 @@ pub fn parse_server_cli(cli: &[String]) -> Result<Parsed, ConfigError> {
             continue;
         };
         let explicit = word.split_once('=').map(|(_, value)| value);
+        if name == "no-kv-pool" && explicit.is_none() {
+            return Err(error(schema::KV_POOL_USAGE.to_string()));
+        }
+        if name == "kv-pool" {
+            let value = explicit
+                .map(str::to_string)
+                .or_else(|| cli.get(i + 1).filter(|next| is_value(next)).cloned());
+            let Some(value) = value else {
+                return Err(error(schema::KV_POOL_USAGE.to_string()));
+            };
+            schema::kv_pool_value(&value).map_err(error)?;
+        }
         let takes = if let Some(takes) = known.iter().find(|(opt, _)| opt == name).map(|(_, takes)| *takes) {
             if !takes {
                 if let Some(value) = explicit {
@@ -444,22 +459,6 @@ fn cli_flag(words: &[String], name: &str) -> Option<String> {
     })
 }
 
-/// The state a `--name` / `--no-name` switch pair ends in in `words`, the
-/// last occurrence winning; `None` leaves it at its default (on).
-fn last_switch(words: &[String], name: &str) -> Option<bool> {
-    let yes = format!("--{name}");
-    let no = format!("--no-{name}");
-    match (
-        words.iter().rposition(|w| w == &yes),
-        words.iter().rposition(|w| w == &no),
-    ) {
-        (None, None) => None,
-        (Some(_), None) => Some(true),
-        (None, Some(_)) => Some(false),
-        (Some(y), Some(n)) => Some(y > n),
-    }
-}
-
 /// One model's settings as the router will read them: the config file's
 /// words for this model with the command line over them (`serve.config.
 /// parse_settings`). The engine reads flags in order and a later one wins,
@@ -620,6 +619,15 @@ impl ModelSettings {
         sampling::given(&self.argv, "--max-running").and_then(|text| sampling::running_count(text).ok())
     }
 
+    /// The model's `--vram-budget-mib` in MiB, the last occurrence winning
+    /// (like [`ModelSettings::max_running`]): the most VRAM the model may
+    /// hold on each of its cards. Router-only - never an engine word.
+    /// `None` when neither side set it.
+    #[must_use]
+    pub fn vram_budget_mib(&self) -> Option<u64> {
+        sampling::given(&self.argv, "--vram-budget-mib").and_then(|text| sampling::vram_budget_count(text).ok())
+    }
+
     /// The model's `--idle-sleep` in seconds (Python `a.idle_sleep`, read at
     /// `serve/server.py:507`): the merged words' last occurrence - the
     /// command line over the entry's over the file's `"server"` section, as
@@ -647,11 +655,12 @@ impl ModelSettings {
         sampling::given(&self.argv, "--reasoning-budget-tokens").and_then(|text| sampling::budget_count(text).ok())
     }
 
-    /// True when every slot's KV comes from the pool (Python `a.kv_pool`):
-    /// on by default, `--no-kv-pool` gives each slot its own.
+    /// True when every slot's KV comes from the pool: Basalt 0.8+ takes no
+    /// `--kv-pool off`, so every accepted value (`on`, `full`, a token
+    /// count) keeps it on, as does leaving it unset.
     #[must_use]
     pub fn kv_pool(&self) -> bool {
-        last_switch(&self.argv, "kv-pool").unwrap_or(true)
+        true
     }
 
     /// The output room kept for closing the thinking and the answer (Python
@@ -749,6 +758,40 @@ fn idle_seconds(argv: &[String], flag: &str) -> Option<f64> {
 /// the config file's words carry (the same narrowing [`py_int`] documents).
 fn py_float(text: &str) -> Option<f64> {
     text.trim_matches(|c: char| c.is_ascii_whitespace()).parse::<f64>().ok()
+}
+
+/// Every `--kv-pool` occurrence in the merged words validates through
+/// [`schema::kv_pool_value`] (the one check the file path uses too), and
+/// `--no-kv-pool` refuses: Basalt 0.8+ has no off.
+///
+/// # Errors
+/// [`schema::KV_POOL_USAGE`] for a missing, bad or `off` value.
+fn check_kv_pool_values(merged: &[String]) -> Result<(), ConfigError> {
+    let mut i = 0;
+    let mut passes = merged.len();
+    while i < merged.len() {
+        if passes == 0 {
+            break;
+        }
+        passes -= 1;
+        let word = &merged[i];
+        if word == "--no-kv-pool" || word.starts_with("--no-kv-pool=") {
+            return Err(error(schema::KV_POOL_USAGE.to_string()));
+        }
+        if word == "--kv-pool" {
+            let Some(value) = merged.get(i + 1).filter(|v| is_value(v)) else {
+                return Err(error(schema::KV_POOL_USAGE.to_string()));
+            };
+            schema::kv_pool_value(value).map_err(error)?;
+            i += 2;
+            continue;
+        }
+        if let Some(value) = word.strip_prefix("--kv-pool=") {
+            schema::kv_pool_value(value).map_err(error)?;
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 /// Every occurrence of the two float options in the merged words validates as
@@ -1013,7 +1056,7 @@ pub fn model_settings(file: &ConfigFile, cli: &Cli) -> Result<Vec<ModelSettings>
 /// command line's words last so they win - the one exception being
 /// `--engine-bin`, which the file's per-model value beats and the command
 /// line falls back to (EU3); then the engine words each side
-/// adds, `--max-running` and `--kv-pool off` going to the side that gave
+/// adds, `--max-running` and `--kv-pool VALUE` going to the side that gave
 /// them (`serve.config.parse_settings`, its `argparse` re-parse included).
 ///
 /// # Errors
@@ -1149,9 +1192,11 @@ fn merge_once(
             }
         }
     }
-    if last_switch(&merged, "kv-pool") == Some(false) {
-        let words = ["--kv-pool".to_string(), "off".to_string()];
-        if cli_gave_flag(&cli.words, "no-kv-pool") {
+    check_kv_pool_values(&merged)?;
+    if let Some(value) = schema::flag_value(&merged, "--kv-pool") {
+        let word = schema::kv_pool_value(value).map_err(error)?;
+        let words = ["--kv-pool".to_string(), word];
+        if cli_gave_flag(&cli.words, "kv-pool") {
             cli_words.extend(words);
         } else {
             file_words.extend(words);
