@@ -292,6 +292,26 @@ rust = [
   "crates/flowtilla-models/src/parse.rs",
 ]
 
+[goldens.glm5next_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/glm5next/parser_corpus.json",
+  "crates/flowtilla-families/tests/data/glm5next/render_corpus.json",
+]
+args = []
+family = "render"
+python = [
+  "serve/models/glm5next.py::GlmParser.feed",
+  "serve/models/glm5next.py::GlmParser.finish",
+  "serve/models/glm5next.py::Glm5Next.effort_level",
+  "serve/models/glm5next.py::Glm5Next.template_kwargs",
+  "serve/models/glm5next.py::Glm5Next.forced_opening",
+  "serve/frontend.py::ChatTemplate.render",
+]
+rust = [
+  "crates/flowtilla-families/src/glm5next/dialect.rs",
+]
+
 [goldens.grammar_open_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-api/tests/data/grammar_open/cases.json"]
