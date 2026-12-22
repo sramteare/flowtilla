@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use axum::body::to_bytes;
 use flowtilla_engine::fake::{FakeBackend, FakeForward};
 use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::testing::{fake_backend, TestServer};
@@ -27,6 +28,35 @@ async fn service_server(answer: FakeForward) -> (TestServer, Arc<FakeBackend>) {
         panic!("server");
     };
     (server, embed)
+}
+
+#[tokio::test]
+async fn a_service_reply_keeps_its_content_type() {
+    let (server, _fake) = service_server(FakeForward::ReplyTyped {
+        status: 200,
+        content_type: "text/plain; charset=utf-8".into(),
+        body: b"hello".to_vec(),
+    })
+    .await;
+    let response = server
+        .response(server.build_post(
+            "/v1/embeddings",
+            json!({"model": "embed", "input": "hi"}).to_string().into_bytes(),
+            &[],
+        ))
+        .await;
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    let Ok(body) = to_bytes(response.into_body(), usize::MAX).await else {
+        panic!("could not read response body");
+    };
+    assert_eq!(body.as_ref(), b"hello");
 }
 
 #[tokio::test]

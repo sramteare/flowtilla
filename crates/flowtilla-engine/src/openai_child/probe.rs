@@ -84,7 +84,11 @@ enum Stopped {
     TooBig { status: u16, cap: usize },
     /// A status line and a body - under `Body::None` the body is empty,
     /// because it was never read.
-    Reply { status: u16, body: Vec<u8> },
+    Reply {
+        status: u16,
+        content_type: Option<String>,
+        body: Vec<u8>,
+    },
 }
 
 /// GET or POST `path` on `addr` with an empty body under one `bound`: the
@@ -133,11 +137,17 @@ async fn exchange(
             Err(e) => return Stopped::Broken(format!("the engine broke the connection: {e}")),
         };
         let status = resp.status().as_u16();
+        let content_type = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         if let Body::None = body {
             // The status is in hand; the body is left for the aborted
             // connection to drop - health never reads one.
             return Stopped::Reply {
                 status,
+                content_type,
                 body: Vec::new(),
             };
         }
@@ -146,7 +156,11 @@ async fn exchange(
             Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => return Stopped::TooBig { status, cap },
             Err(e) => return Stopped::Broken(format!("the engine broke the body read: {e}")),
         };
-        Stopped::Reply { status, body: read }
+        Stopped::Reply {
+            status,
+            content_type,
+            body: read,
+        }
     };
     match tokio::time::timeout(bound, step).await {
         Ok(stopped) => stopped,
@@ -237,7 +251,7 @@ fn map_stopped<T>(
             kind: op.to_string(),
             message: format!("the reply is larger than {} MiB", cap / (1024 * 1024)),
         }),
-        Stopped::Reply { status, body } => reply(status, body),
+        Stopped::Reply { status, body, .. } => reply(status, body),
     }
 }
 
@@ -270,8 +284,8 @@ async fn call_parsed<T>(
     )
 }
 
-/// POST `body` to `path` and return the reply's status and body whatever the
-/// status (P6.10 slice 2a: the services' pass-through).
+/// POST `body` to `path` and return the reply's status, Content-Type and body
+/// whatever the status (P6.10 slice 2b: the services' pass-through).
 ///
 /// # Errors
 /// The same mapping as [`call_parsed`] for a timeout, a refused or broken
@@ -283,24 +297,32 @@ pub async fn post_through(
     content_type: &str,
     body: Vec<u8>,
     bound: Duration,
-) -> Result<(u16, Vec<u8>), EngineError> {
+) -> Result<(u16, Option<String>, Vec<u8>), EngineError> {
     let op = "forward";
-    map_stopped(
+    let stopped = exchange(
         addr,
-        exchange(
-            addr,
-            Method::POST,
-            path,
-            bound,
-            FORWARD_MAX_BODY,
-            Body::Read,
-            Some((content_type, Bytes::from(body))),
-        )
-        .await,
-        op,
+        Method::POST,
+        path,
         bound,
-        |status, body| Ok((status, body)),
+        FORWARD_MAX_BODY,
+        Body::Read,
+        Some((content_type, Bytes::from(body))),
     )
+    .await;
+    match stopped {
+        Stopped::Reply {
+            status,
+            content_type,
+            body,
+        } => Ok((status, content_type, body)),
+        other @ (Stopped::Refused | Stopped::Broken(_) | Stopped::TimedOut | Stopped::TooBig { .. }) => map_stopped(
+            addr,
+            other,
+            op,
+            bound,
+            |_, _| -> Result<(u16, Option<String>, Vec<u8>), EngineError> { unreachable!("reply is handled above") },
+        ),
+    }
 }
 
 /// GET `endpoint.path` and read the engine's slot table ([`parse_slots`]

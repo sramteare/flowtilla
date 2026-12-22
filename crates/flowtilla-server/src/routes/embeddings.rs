@@ -172,7 +172,8 @@ pub(crate) async fn embeddings(State(shared): State<Shared>, req: Request) -> Re
             match forwarded {
                 Ok(forwarded) => {
                     let status = StatusCode::from_u16(forwarded.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                    (status, [(header::CONTENT_TYPE, "application/json")], forwarded.body).into_response()
+                    let content_type = forwarded.content_type.unwrap_or_else(|| "application/json".to_string());
+                    (status, [(header::CONTENT_TYPE, content_type)], forwarded.body).into_response()
                 }
                 Err(flowtilla_engine::outcome::EngineError::Died { note }) => {
                     server_error(StatusCode::BAD_GATEWAY, &format!("the embeddings engine died: {note}"))

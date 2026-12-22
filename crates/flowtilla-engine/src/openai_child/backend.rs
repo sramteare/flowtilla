@@ -2065,7 +2065,7 @@ impl Backend for OpenAiChildBackend {
         body: Vec<u8>,
     ) -> impl Future<Output = EngineResult<Forwarded>> + Send {
         let addr = self.leased_addr(&lease);
-        let stall = self.bounds.stall;
+        let bound = std::time::Duration::from_secs(self.profile.service_timeout_s);
         let run = self.run.subscribe();
         let path = path.to_string();
         let model = self
@@ -2087,8 +2087,12 @@ impl Backend for OpenAiChildBackend {
         let content_type = content_type.to_string();
         async move {
             let addr = addr?;
-            match probe::post_through(addr, &path, &content_type, body, stall).await {
-                Ok((status, body)) => Ok(Forwarded { status, body }),
+            match probe::post_through(addr, &path, &content_type, body, bound).await {
+                Ok((status, content_type, body)) => Ok(Forwarded {
+                    status,
+                    content_type,
+                    body,
+                }),
                 Err(e) => Err(error_or_death(run, e).await),
             }
         }
