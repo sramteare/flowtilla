@@ -29,9 +29,11 @@ use tokio::sync::watch;
 use tower::Layer as _;
 
 mod body;
+mod cache;
 mod cards;
 mod chat;
 mod control;
+pub(crate) mod control_peer;
 pub mod drain;
 mod error_map;
 pub mod events;
@@ -54,7 +56,7 @@ pub mod web;
 /// What the routes need beyond the router handle: the configured models and
 /// their never-reused ids (assigned with the `Core` by the start-up wiring),
 /// the key, the origin policy and the body bound of every router answer.
-#[allow(clippy::struct_excessive_bools)] // tools/lint-allows.toml: four separate switches (card_share, co_resident, gbnf_grammar, monitor)
+#[allow(clippy::struct_excessive_bools)] // tools/lint-allows.toml: separate switches (card_share, co_resident, gbnf_grammar, monitor, placed_holds)
 #[derive(Clone)]
 pub struct ServerConfig {
     /// The configured models: each alias with the `ModelId` the `Core` gave it.
@@ -67,6 +69,8 @@ pub struct ServerConfig {
     pub events_dir: Option<std::path::PathBuf>,
     /// The `--card-share` option (docs/card-share-design.md).
     pub card_share: bool,
+    /// The `--placed-holds` option (P6.10 slice 1)
+    pub placed_holds: bool,
     /// The `--co-resident` option (rule R5.2, R2.2 step 5).
     pub co_resident: bool,
     /// How many cards the server has, as nvidia-smi numbers them (rule R2.2
@@ -179,6 +183,7 @@ pub struct ServerConfig {
     /// [`TRACE_S`](flowtilla_engine::bounds::TRACE_S); a test arms a short
     /// one so a hung engine fails fast instead of standing for the real 15 s.
     pub trace_timeout: Duration,
+    pub cache_timeout: Duration,
     /// The bound of the graceful-stop drain (`--stop-drain-s`, default 300 s):
     /// how long the first signal's `Settling` phase waits for admitted turn
     /// requests to finish before the router stop cuts them. Python has no
@@ -241,6 +246,7 @@ impl Default for ServerConfig {
             api_key: String::new(),
             events_dir: None,
             card_share: false,
+            placed_holds: false,
             co_resident: false,
             card_count: 1,
             trusted_origins: Vec::new(),
@@ -263,6 +269,7 @@ impl Default for ServerConfig {
             video_max_tokens: std::collections::BTreeMap::default(),
             recorder: None,
             trace_timeout: Duration::from_secs(flowtilla_engine::bounds::TRACE_S),
+            cache_timeout: Duration::from_secs(flowtilla_engine::bounds::CACHE_CLEAR_S),
             stop_drain: Duration::from_secs(300),
             drain: Arc::new(drain::DrainState::default()),
             live_requests: Arc::new(live::LiveRegistry::new()),
@@ -427,6 +434,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
             .route("/unload", post(control::unload_route))
             .route("/v1/vram", post(ops::vram_route))
             .route("/v1/trace", post(ops::trace_route))
+            .route("/v1/cache/clear", post(cache::cache_clear_route))
             .route("/v1/answer_now", post(ops::answer_now_route))
             .route(
                 "/v1/load",
@@ -481,6 +489,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     let app = app
         .fallback(fallback)
         .method_not_allowed_fallback(fallback)
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), control_peer::gate))
         .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
         .with_state(shared);
     // RC1b: the recorder wraps the whole app when configured; `None` is the

@@ -88,6 +88,11 @@ pub(crate) fn settle(core: &mut Core) -> Vec<Effect> {
 /// half. `None` while the holds are all live and not every one is resident:
 /// the answer is not due yet.
 fn decide(core: &Core, pending: &PendingReply) -> Option<ReserveAnswer> {
+    // A waiting placed reserve has booked nothing yet (P6.10 slice 1): it
+    // is not ok, and only its answer window makes it `pending`.
+    if pending.holds.is_empty() {
+        return None;
+    }
     for id in &pending.holds {
         match core.holds.get(id) {
             // A hold leaves the map only after the settle that answered every
@@ -137,17 +142,17 @@ pub(crate) fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
     for turn in due {
         if let Some(pending) = core.pending.remove(&turn) {
             let answer = decide(core, &pending).unwrap_or(ReserveAnswer::Pending);
-            if let Some(named) = pending.holds.first().copied() {
-                let released = matches!(answer, ReserveAnswer::Failed(_) | ReserveAnswer::Released(_));
-                effects.push(Effect::Reply(Reply::Reserved {
-                    turn,
-                    hold: named,
-                    answer,
-                }));
-                if released {
-                    release_booked(core, &pending);
-                    crate::holds::state::finalize(core);
-                }
+            // A waiting placed reserve names no hold yet (P6.10 slice 1).
+            let named = pending.holds.first().copied().unwrap_or(NO_HOLD);
+            let released = matches!(answer, ReserveAnswer::Failed(_) | ReserveAnswer::Released(_));
+            effects.push(Effect::Reply(Reply::Reserved {
+                turn,
+                hold: named,
+                answer,
+            }));
+            if released {
+                release_booked(core, &pending);
+                crate::holds::state::finalize(core);
             }
         }
     }

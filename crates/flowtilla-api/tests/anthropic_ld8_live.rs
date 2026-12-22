@@ -41,6 +41,9 @@ use flowtilla_engine::generate::{
 };
 use serde_json::{json, Map, Value};
 
+#[path = "support/grammar_v010.rs"]
+mod grammar_v010;
+
 /// The captured request bodies, and the expectations beside them.
 const LIVE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/anthropic/live");
 
@@ -457,6 +460,7 @@ fn grammar_choice(choice: &ToolChoice) -> Value {
 /// answered, and everything else about it - a tools grammar that is missing, another
 /// kind, another tool, another choice, a grammar where the route answers none - is a
 /// difference this fails on.
+/// The recorded tools' parameters are also opened like Basalt v0.10.0's `_as_function`.
 fn check_grammar(name: &str, case: &Value, grammar: Option<&str>) {
     let recorded = &case["grammar_for"];
     let expected = if recorded.is_null() {
@@ -467,6 +471,7 @@ fn check_grammar(name: &str, case: &Value, grammar: Option<&str>) {
             .cloned()
             .unwrap_or_else(|| panic!("{name}: the recorded grammar must be an object or null"));
         spec.insert("tool_choice".to_string(), grammar_choice(&expected_choice(case)));
+        grammar_v010::open_like_v010(&mut spec);
         canonical(&Value::Object(spec))
     };
     let got = grammar.map_or(Value::Null, parsed);

@@ -1136,7 +1136,8 @@ impl Run {
                 | Effect::PersistRamNeeds
                 | Effect::PidProbe { .. }
                 | Effect::RequestAccounted { .. }
-                | Effect::TotalsReset { .. } => {}
+                | Effect::TotalsReset { .. }
+                | Effect::SwapNote(_) => {}
             }
         }
     }
@@ -1328,7 +1329,8 @@ impl Run {
                 | Effect::ApplyVramReserve { .. }
                 | Effect::RequestAccounted { .. }
                 | Effect::TotalsReset { .. }
-                | Effect::Log { .. } => None,
+                | Effect::Log { .. }
+                | Effect::SwapNote(_) => None,
             })
             .expect("the read answers its rows");
         // The read is an oracle's read, not a reply the harness is answering:
@@ -2527,6 +2529,7 @@ fn describe_event(event: &Event) -> String {
         Event::Load(load) => format!("/v1/load {:?} on turn {:?}", load.model, load.turn),
         Event::Unload(unload) => format!("/unload {:?}", unload.model),
         Event::Reserve(reserve) => format!("reserve {:?} by {:?}", reserve.cards, reserve.holder),
+        Event::Place(place) => format!("place {} by {:?}", place.count, place.holder),
         Event::Release(release) => format!("release {:?} by {:?}", release.cards, release.holder),
         Event::VramReserve { reserve_mib, .. } => format!("every engine keeps {reserve_mib:?} MiB free"),
         Event::VramApplied { replica } => format!("vram apply on {replica:?} finished"),
@@ -2571,6 +2574,7 @@ fn event_kind(event: &Event) -> &'static str {
         Event::Load(_) => "Load",
         Event::Unload(_) => "Unload",
         Event::Reserve(_) => "Reserve",
+        Event::Place(_) => "Place",
         Event::Release(_) => "Release",
         Event::SleepControl(_) => "SleepControl",
         Event::VramReserve { .. } => "VramReserve",

@@ -75,7 +75,7 @@ fn a_sent_description_reaches_the_grammar_in_order() {
     let function = first_function(&text);
     assert_eq!(function.get("description"), Some(&json!("d")));
     assert!(
-        text.contains(r#"{"name":"f","description":"d","parameters":{}}"#),
+        text.contains(r#"{"name":"f","description":"d","parameters":{"additionalProperties":true}}"#),
         "the key order is name, description, parameters: {text}"
     );
 }

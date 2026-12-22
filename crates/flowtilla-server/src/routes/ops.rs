@@ -4,9 +4,8 @@
 //!
 //! A control route in the Python's own shape: the gates in `do_POST`'s
 //! order, the control body, the shown model, then the engine seam. The
-//! Basalt engine's own `TRACE` command is out of scope (wire/session pump,
-//! another lane), so the Basalt backend keeps the trait default and the
-//! route answers it as Python's engine-without-trace 409.
+//! Basalt backend now answers the engine's `TRACE` command through the
+//! session's side command, so `/v1/trace` uses the real backend dump path.
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -373,7 +372,7 @@ fn first_backend_in_view(
 
 /// The router's telemetry view, or the router's own answer when it cannot
 /// be read - never folded into "no backend".
-async fn telemetry_view(shared: &Shared, route: &str) -> Result<TelemetryView, Response> {
+pub(crate) async fn telemetry_view(shared: &Shared, route: &str) -> Result<TelemetryView, Response> {
     let waiter = match shared.handle.views(Views::Telemetry) {
         Ok(waiter) => waiter,
         Err(err) => return Err(router_error_response(err)),

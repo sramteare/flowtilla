@@ -56,6 +56,8 @@ pub struct Lines {
     pub conv: UnboundedReceiver<RoutedLine>,
     /// `self.trace_q` (process.py:443): the flight recorder's answers.
     pub trace: UnboundedReceiver<RoutedLine>,
+    /// The `CACHE CLEAR` answers (`serve/engine/process_run.py::EngineRun.read_output`).
+    pub cache: UnboundedReceiver<RoutedLine>,
     /// The `FATAL_PREFIXES` line that ended the engine (process.py:546-554).
     pub fatal: UnboundedReceiver<RoutedLine>,
     /// The generation of the process these queues belong to: Python's `restart` builds one
@@ -92,6 +94,8 @@ pub(crate) struct Sinks {
     pub conv: UnboundedSender<RoutedLine>,
     /// The trace queue's sender.
     pub trace: UnboundedSender<RoutedLine>,
+    /// The cache queue's sender.
+    pub cache: UnboundedSender<RoutedLine>,
     /// The fatal line's sender.
     pub fatal: UnboundedSender<RoutedLine>,
     /// The two shared counters `route` stamps.
@@ -135,6 +139,7 @@ pub(crate) fn split_lines(
     let (info_tx, info) = mpsc::unbounded_channel();
     let (conv_tx, conv) = mpsc::unbounded_channel();
     let (trace_tx, trace) = mpsc::unbounded_channel();
+    let (cache_tx, cache) = mpsc::unbounded_channel();
     let (fatal_tx, fatal) = mpsc::unbounded_channel();
     let mut slots = Vec::with_capacity(batch_slots);
     let mut slot_tx = Vec::with_capacity(batch_slots);
@@ -152,6 +157,7 @@ pub(crate) fn split_lines(
         info,
         conv,
         trace,
+        cache,
         fatal,
         generation,
         can_stop,
@@ -166,6 +172,7 @@ pub(crate) fn split_lines(
         info: info_tx,
         conv: conv_tx,
         trace: trace_tx,
+        cache: cache_tx,
         fatal: fatal_tx,
         counters,
     };
@@ -203,6 +210,7 @@ pub(crate) fn deliver(text: String, routed: super::reader::Routed, sinks: &Sinks
         Dest::Info(_) => sinks.info.send(line),
         Dest::Conv => sinks.conv.send(line),
         Dest::Trace => sinks.trace.send(line),
+        Dest::Cache => sinks.cache.send(line),
         Dest::Fatal => sinks.fatal.send(line),
         Dest::Prompt => sinks.prompt.send(line),
         // `MV1b` slice 5: the encode replies have their own queue (reader.rs's

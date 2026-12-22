@@ -38,6 +38,215 @@ pub fn facts(line: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CacheValue {
+    /// Python's `int`. The engine prints these with `%zu`/`%llu`, so `u64` holds every value it can
+    /// send. An all-digit value past `u64::MAX` (which the engine cannot print) is a refusal here,
+    /// where Python returns a bigger int: `rust_differs`.
+    Int(u64),
+    /// A value Python leaves as a string.
+    Text(String),
+}
+
+/// Why a `CACHE CLEAR` answer is not figures: the engine's refusal or Python's `int()` error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CacheRefusal {
+    /// The engine's `CACHE ERR` refusal.
+    Refused(String),
+    /// Python's `int()` `ValueError` message.
+    BadNumber(String),
+}
+
+impl std::fmt::Display for CacheRefusal {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(text) | Self::BadNumber(text) => out.write_str(text),
+        }
+    }
+}
+
+impl std::error::Error for CacheRefusal {}
+
+/// Generated from Python's `unicodedata` (see the golden's `python_version`); the `cache_clear` golden
+/// test fails if they drift.
+const PY_DECIMAL_DIGIT_RANGES: &[(u32, u32)] = &[
+    (48, 57),
+    (1632, 1641),
+    (1776, 1785),
+    (1984, 1993),
+    (2406, 2415),
+    (2534, 2543),
+    (2662, 2671),
+    (2790, 2799),
+    (2918, 2927),
+    (3046, 3055),
+    (3174, 3183),
+    (3302, 3311),
+    (3430, 3439),
+    (3558, 3567),
+    (3664, 3673),
+    (3792, 3801),
+    (3872, 3881),
+    (4160, 4169),
+    (4240, 4249),
+    (6112, 6121),
+    (6160, 6169),
+    (6470, 6479),
+    (6608, 6617),
+    (6784, 6793),
+    (6800, 6809),
+    (6992, 7001),
+    (7088, 7097),
+    (7232, 7241),
+    (7248, 7257),
+    (42528, 42537),
+    (43216, 43225),
+    (43264, 43273),
+    (43472, 43481),
+    (43504, 43513),
+    (43600, 43609),
+    (44016, 44025),
+    (65296, 65305),
+    (66720, 66729),
+    (68912, 68921),
+    (69734, 69743),
+    (69872, 69881),
+    (69942, 69951),
+    (70096, 70105),
+    (70384, 70393),
+    (70736, 70745),
+    (70864, 70873),
+    (71248, 71257),
+    (71360, 71369),
+    (71472, 71481),
+    (71904, 71913),
+    (72016, 72025),
+    (72784, 72793),
+    (73040, 73049),
+    (73120, 73129),
+    (73552, 73561),
+    (92768, 92777),
+    (92864, 92873),
+    (93008, 93017),
+    (120_782, 120_831),
+    (123_200, 123_209),
+    (123_632, 123_641),
+    (124_144, 124_153),
+    (125_264, 125_273),
+    (130_032, 130_041),
+];
+
+/// Generated from Python's `unicodedata` (see the golden's `python_version`); the `cache_clear` golden
+/// test fails if they drift.
+const PY_OTHER_DIGIT_RANGES: &[(u32, u32)] = &[
+    (178, 179),
+    (185, 185),
+    (4969, 4977),
+    (6618, 6618),
+    (8304, 8304),
+    (8308, 8313),
+    (8320, 8329),
+    (9312, 9320),
+    (9332, 9340),
+    (9352, 9360),
+    (9450, 9450),
+    (9461, 9469),
+    (9471, 9471),
+    (10102, 10110),
+    (10112, 10120),
+    (10122, 10130),
+    (68160, 68163),
+    (69216, 69224),
+    (69714, 69722),
+    (127_232, 127_242),
+];
+
+#[doc(hidden)]
+#[must_use]
+pub fn py_decimal_digit_ranges() -> &'static [(u32, u32)] {
+    PY_DECIMAL_DIGIT_RANGES
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn py_other_digit_ranges() -> &'static [(u32, u32)] {
+    PY_OTHER_DIGIT_RANGES
+}
+
+fn py_decimal_digit(c: char) -> Option<u32> {
+    let cp = c as u32;
+    PY_DECIMAL_DIGIT_RANGES.iter().find_map(|&(start, end)| {
+        if (start..=end).contains(&cp) {
+            Some((cp - start) % 10)
+        } else {
+            None
+        }
+    })
+}
+
+fn py_isdigit(c: char) -> bool {
+    let cp = c as u32;
+    py_decimal_digit(c).is_some()
+        || PY_OTHER_DIGIT_RANGES
+            .iter()
+            .any(|&(start, end)| (start..=end).contains(&cp))
+}
+
+fn py_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+fn bad_number(text: &str) -> CacheRefusal {
+    CacheRefusal::BadNumber(format!(
+        "invalid literal for int() with base 10: {}",
+        flowtilla_models::pyfmt::py_repr_str(text)
+    ))
+}
+
+fn cache_value(text: &str) -> Result<CacheValue, CacheRefusal> {
+    if text.is_empty() || !text.chars().all(py_isdigit) {
+        return Ok(CacheValue::Text(text.to_string()));
+    }
+    let mut value = 0_u64;
+    for c in text.chars() {
+        let Some(digit) = py_decimal_digit(c) else {
+            return Err(bad_number(text));
+        };
+        value = value
+            .checked_mul(10)
+            .and_then(|n| n.checked_add(u64::from(digit)))
+            .ok_or_else(|| bad_number(text))?;
+    }
+    Ok(CacheValue::Int(value))
+}
+
+/// Parse a `CACHE CLEAR` answer as `serve/engine/process_control.py::ProcessEngine.clear_cache` does.
+///
+/// # Errors
+/// Returns the engine's refusal or Python's `int()` conversion error.
+pub fn cache_answer(line: &str) -> Result<Vec<(String, CacheValue)>, CacheRefusal> {
+    let line = line.trim_matches(py_space);
+    if let Some(rest) = line.strip_prefix("CACHE ERR") {
+        let rest = rest.trim_matches(py_space);
+        return Err(CacheRefusal::Refused(if rest.is_empty() {
+            "the engine refused to clear the cache".to_string()
+        } else {
+            rest.to_string()
+        }));
+    }
+    let mut out: Vec<(String, CacheValue)> = Vec::new();
+    for token in py_split(line).into_iter().skip(1) {
+        let (key, value) = token.split_once('=').unwrap_or((token, ""));
+        let value = cache_value(value)?;
+        if let Some((_, old)) = out.iter_mut().find(|(candidate, _)| candidate == key) {
+            *old = value;
+        } else {
+            out.push((key.to_string(), value));
+        }
+    }
+    Ok(out)
+}
+
 /// `auto flags: ...`, printed once before READY (process.py:117).
 pub const AUTO_FLAGS: &str = "auto flags: ";
 
@@ -257,6 +466,8 @@ pub enum EngineLine {
     TraceOk(String),
     /// `TRACE ERR <why>` (process.py:887-888).
     TraceErr(String),
+    /// The whole stripped `CACHE ...` answer (`serve/engine/process_control.py::ProcessEngine.clear_cache`).
+    Cache(String),
     /// `ENC OK <n> <nx> <ny> <ms>` per image (process.py:946-947).
     EncOk(String),
     /// `ENC ERR <why>` (process.py:944-945).
@@ -425,6 +636,9 @@ fn parse_startup(s: &str) -> Option<EngineLine> {
     }
     if s.starts_with("VRAM ") {
         return Some(EngineLine::Vram(facts(s)));
+    }
+    if s.starts_with("CACHE ") {
+        return Some(EngineLine::Cache(s.trim().to_string()));
     }
     if let Some(rest) = s.strip_prefix("TRACE path=") {
         return Some(EngineLine::TraceOk(rest.trim().to_string()));
@@ -808,6 +1022,8 @@ pub enum Command {
     Wake,
     /// `TRACE`: the flight recorder's dump, asked any time (process.py:874).
     Trace,
+    /// `CACHE CLEAR`: empty the conversation cache (`serve/engine/process_control.py::ProcessEngine.clear_cache`).
+    CacheClear,
     /// `ENC <img> <out> ...`: one pair per image (process.py:898).
     Enc(Vec<(String, String)>),
     /// `ENCV <video> <out>[ <words>]`, right-trimmed (process.py:903).
@@ -913,6 +1129,7 @@ impl Command {
             Command::Sleep => ("SLEEP".to_string(), None),
             Command::Wake => ("WAKE".to_string(), None),
             Command::Trace => ("TRACE".to_string(), None),
+            Command::CacheClear => ("CACHE CLEAR".to_string(), None),
             Command::Enc(jobs) => (
                 format!(
                     "ENC {}",

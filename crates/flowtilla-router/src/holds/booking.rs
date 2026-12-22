@@ -29,9 +29,9 @@ use flowtilla_hw::hardware::PidIdentity;
 
 use crate::bounds::PID_PROBE_WAIT;
 use crate::choice;
-use crate::core::state::{Core, PendingReply, Replica};
+use crate::core::state::{Core, PendingReply};
 use crate::core::types::{
-    Card, Effect, Hold, HoldId, HoldState, ModelId, ReplicaState, Reply, Reserve, ReserveAnswer, Turn, TurnId, TurnKind,
+    Card, Effect, Hold, HoldId, HoldState, ModelId, Reply, Reserve, ReserveAnswer, Turn, TurnId, TurnKind,
 };
 use crate::holds::reply::{self, NO_HOLD};
 use crate::holds::state;
@@ -583,6 +583,7 @@ fn book(
             reason: None,
             turn,
             drain: None,
+            until: None,
         },
     );
     let stamped = pid.map_or_else(Vec::new, |identity| stamp_covers(core, covering, name, identity));
@@ -665,7 +666,8 @@ fn stuck_models(core: &Core, wanted: &BTreeSet<Card>) -> Vec<String> {
         };
         let cannot = entry.replicas.iter().any(|replica| {
             core.replicas.get(replica).is_some_and(|replica| {
-                replica_cannot_end(replica) && replica.cards.as_ref().is_some_and(|cards| !cards.is_disjoint(wanted))
+                crate::core::transitions::replica_cannot_end(replica)
+                    && replica.cards.as_ref().is_some_and(|cards| !cards.is_disjoint(wanted))
             })
         });
         if cannot && !names.contains(&entry.name) {
@@ -675,16 +677,7 @@ fn stuck_models(core: &Core, wanted: &BTreeSet<Card>) -> Vec<String> {
     names
 }
 
-/// True where the engine cannot be ended on a card the hold needs (R2.2 step
-/// 9, `_cannot_end` `serve/router.py` L1182-1190): the state that says the
-/// engine survived every means of ending it.
-///
-/// One source for both readers of the question: the reserve's `stuck` scan and
-/// the drain's guard (R2.4 step 2), so a model that cannot be ended is refused
-/// the same way wherever it is met.
-pub(crate) fn replica_cannot_end(replica: &Replica) -> bool {
-    matches!(replica.state, ReplicaState::Stuck { .. })
-}
+pub(crate) use crate::core::transitions::replica_cannot_end;
 
 /// Register the awaited answer (R2.5): the booked hold first, then the
 /// covering ones, and arm the actor's `Tick` for the end of the window. The

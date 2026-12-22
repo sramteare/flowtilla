@@ -5,6 +5,8 @@
 //! L49-56); the replica table says which states carry a live op and what each
 //! carries, so the invariants and the feature modules read one source.
 
+use std::collections::BTreeSet;
+
 use crate::core::state::Core;
 use crate::core::types::{
     Effect, Generation, HoldState, ModelId, OpId, OpKind, PlacementId, ReplicaId, ReplicaState, TurnState,
@@ -162,6 +164,19 @@ pub fn may_end_model(core: &Core, model: ModelId) -> bool {
         .is_none_or(|entry| entry.replicas.iter().all(|replica| may_end(core, *replica)))
 }
 
+use crate::core::state::Replica;
+
+/// True where the engine cannot be ended on a card the hold needs (R2.2 step
+/// 9, `_cannot_end` `serve/router.py` L1182-1190): the state that says the
+/// engine survived every means of ending it.
+///
+/// One source for both readers of the question: the reserve's `stuck` scan and
+/// the drain's guard (R2.4 step 2), so a model that cannot be ended is refused
+/// the same way wherever it is met.
+pub(crate) fn replica_cannot_end(replica: &Replica) -> bool {
+    matches!(replica.state, ReplicaState::Stuck { .. })
+}
+
 /// The process a replica's state names, or `None` where it names none.
 #[must_use]
 pub fn replica_pid(state: &ReplicaState) -> Option<u32> {
@@ -179,6 +194,25 @@ pub fn replica_pid(state: &ReplicaState) -> Option<u32> {
         | ReplicaState::Parking { .. }
         | ReplicaState::Sleeping { .. } => None,
     }
+}
+
+/// The pids of one model's engines, as `choice::own_pids` reads them but for one
+/// model: the process trees in `Core::pids` for its replicas, plus the pid
+/// each replica's state carries now.
+pub(crate) fn model_pids(core: &Core, model: ModelId) -> BTreeSet<u32> {
+    let mut pids = BTreeSet::new();
+    let Some(entry) = core.models.get(&model) else {
+        return pids;
+    };
+    for replica in &entry.replicas {
+        if let Some(tree) = core.pids.get(replica) {
+            pids.extend(tree.iter().copied());
+        }
+        if let Some(replica) = core.replicas.get(replica) {
+            pids.extend(replica_pid(&replica.state));
+        }
+    }
+    pids
 }
 
 /// The generation a replica's state is at.

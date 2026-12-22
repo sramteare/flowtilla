@@ -144,7 +144,8 @@ fn reserve_lines(effects: &[Effect]) -> Vec<String> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }

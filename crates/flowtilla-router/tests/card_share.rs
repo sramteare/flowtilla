@@ -22,8 +22,8 @@ use flowtilla_router::bounds::{QUEUE_DEADLINE, WORKER_BACKOFF_S};
 use flowtilla_router::choice;
 use flowtilla_router::core::state::{Config, Placement};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, Hold, HoldState, ModelId, OpKind, OpResult, ReplicaId, ReplicaState, Turn, TurnId, TurnKind,
-    TurnState,
+    Card, CardUsage, Effect, Event, Hold, HoldState, ModelId, OpKind, OpResult, ReplicaId, ReplicaState, SwapNote,
+    Turn, TurnId, TurnKind, TurnState,
 };
 use flowtilla_router::driver::Driver;
 
@@ -182,7 +182,8 @@ fn started_op(driver: &Driver) -> Option<(flowtilla_router::core::types::OpId, O
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .find(|(op, _)| core.ops.contains_key(op))
 }
@@ -240,6 +241,20 @@ fn fallback_lines(effects: &[Effect]) -> Vec<String> {
         .lines()
         .filter(|line| line.contains("card-share:") && line.contains("cannot join"))
         .map(str::to_string)
+        .collect()
+}
+
+/// The swap notes (W3) among the driver's effects, in order.
+fn notes(effects: &[Effect]) -> Vec<SwapNote> {
+    effects
+        .iter()
+        .filter_map(|effect| {
+            if let Effect::SwapNote(note) = effect {
+                Some(note.clone())
+            } else {
+                None
+            }
+        })
         .collect()
 }
 
@@ -625,6 +640,17 @@ fn grown_resident_swaps_with_the_free_fallback_line_and_shares_again_when_free()
         vec!["[server] card-share: B cannot join A on card 0: free 1000 MiB < budget 40000 MiB; swapping".to_string()],
         "the fallback line names the free reading, read before A was ended"
     );
+    assert_eq!(
+        notes(driver.effects_since(mark)),
+        vec![SwapNote {
+            kind: "cannot_join",
+            model: "B".to_string(),
+            cards: "0".to_string(),
+            for_model: "A".to_string(),
+            message: "card-share: B cannot join A on card 0: free 1000 MiB < budget 40000 MiB; swapping".to_string(),
+        }],
+        "the fallback says one cannot-join note beside its line"
+    );
     answer_open(&mut driver);
     assert_eq!(driver.core().residents, vec![b], "B replaced A");
 
@@ -677,6 +703,7 @@ fn booked_hold(driver: &mut Driver, card: Card) -> ModelId {
             reason: None,
             turn,
             drain: None,
+            until: None,
         },
     );
     model
@@ -814,6 +841,15 @@ fn over_budget_logs_once_and_the_cards_row_names_the_model() {
     let rows = cards_view(&mut driver);
     assert_eq!(rows.len(), 1, "one card");
     assert_eq!(rows[0].over_budget, vec!["A".to_string()]);
+    assert_eq!(
+        rows[0].usage,
+        vec![CardUsage {
+            model: "A".to_string(),
+            budget_mib: Some(50_000),
+            used_mib: Some(50_001)
+        }],
+        "the row carries A's budget and its measured VRAM (W2)"
+    );
     let _ = a;
 
     // A second identical snapshot logs nothing new.
@@ -850,6 +886,24 @@ fn over_budget_logs_once_and_the_cards_row_names_the_model() {
     );
     assert_eq!(cards_view(&mut driver)[0].over_budget, Vec::<String>::new());
     driver.assert_invariants();
+}
+
+#[test]
+fn usage_says_null_for_an_unknown_budget_or_reading() {
+    let mut driver = share_driver(0);
+    let (_a, _replica) = resident_on(&mut driver, "A", 0, None);
+    // a reading whose process list is unknown: used_mib stays None, never zero
+    sample(&mut driver, Some(90_000), Some(100_000));
+    let rows = cards_view(&mut driver);
+    assert_eq!(
+        rows[0].usage,
+        vec![CardUsage {
+            model: "A".to_string(),
+            budget_mib: None,
+            used_mib: None
+        }],
+        "no budget and no process list read as null, never zero"
+    );
 }
 
 #[test]
@@ -905,6 +959,10 @@ fn over_budget_is_silent_while_card_share_is_off() {
     );
     assert!(!logs(driver.effects_since(mark)).contains("over its budget"));
     assert_eq!(cards_view(&mut driver)[0].over_budget, Vec::<String>::new());
+    assert!(
+        cards_view(&mut driver)[0].usage.is_empty(),
+        "no usage while card-share is off"
+    );
     let _ = a;
 }
 

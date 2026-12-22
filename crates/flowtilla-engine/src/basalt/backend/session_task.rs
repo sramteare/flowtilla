@@ -316,6 +316,26 @@ pub enum SessionJob {
     /// An `ENC`/`ENCV` line and where its replies go (`MV1b` slice 5): the one
     /// encode job in flight per engine, `process.py`'s `_encode` (P930-965).
     Encode(EncodeCommand),
+    Side(SideCommand),
+}
+
+pub struct SideCommand {
+    pub(super) kind: SideKind,
+    pub(super) line: String,
+    pub(super) reply: oneshot::Sender<SideOutcome>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideKind {
+    Cache,
+    Trace,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SideOutcome {
+    Cache(String),
+    Trace(String),
+    Dead(String),
 }
 
 /// One control-line command for the session task: Python's `_vram_command`
@@ -529,6 +549,16 @@ impl SessionHandle {
                 timeout,
                 reply,
             }))
+            .map(|()| answered)
+            .map_err(|_| self.gone())
+    }
+
+    /// # Errors
+    /// [`EngineError::Died`] with [`NOT_SENT`]: the task ended with its engine process.
+    pub(super) fn side(&self, kind: SideKind, line: String) -> Result<oneshot::Receiver<SideOutcome>, EngineError> {
+        let (reply, answered) = oneshot::channel();
+        self.tx
+            .send(SessionJob::Side(SideCommand { kind, line, reply }))
             .map(|()| answered)
             .map_err(|_| self.gone())
     }

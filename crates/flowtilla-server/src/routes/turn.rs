@@ -1110,6 +1110,7 @@ fn open_live(
     session_text: Option<String>,
     client_id: Option<String>,
     track: bool,
+    monitor_id: Option<String>,
 ) -> (LiveHandle, AnswerNow, String) {
     let flag = AnswerNow::new();
     let request_id = format.id(turn);
@@ -1117,6 +1118,9 @@ fn open_live(
         .cfg
         .live_requests
         .open(request_id.clone(), session_text, client_id, None, flag.clone());
+    if let Some(monitor_id) = monitor_id {
+        shared.cfg.live_requests.set_monitor_id(id, monitor_id);
+    }
     (
         LiveHandle::new(Arc::clone(&shared.cfg.live_requests), id, track),
         flag,
@@ -1205,6 +1209,11 @@ pub(super) struct MonitorFinish {
 }
 
 impl MonitorFinish {
+    /// The `/api/monitor` row id used for answer-now lookup.
+    fn id(&self) -> String {
+        self.feed.id.clone()
+    }
+
     /// Send `MonitorReply` for one JSON reply body.
     fn reply(&self, code: i64, obj: Value) {
         self.feed.reply(code, obj);
@@ -1450,7 +1459,15 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
     // validation) hands it in; otherwise begin now, before the grant
     // wait, so a queued request shows state "queued". Its Drop finishes it.
     let monitor = monitor.or_else(|| monitor_begin(shared, model, format.path(), monitor_req.as_ref()));
-    let (live, flag, request_id) = open_live(shared, turn, format, session_text, client_id, track_thinking);
+    let (live, flag, request_id) = open_live(
+        shared,
+        turn,
+        format,
+        session_text,
+        client_id,
+        track_thinking,
+        monitor.as_ref().map(MonitorFinish::id),
+    );
     gen_request.answer_now = Some(flag);
     let waiter = match join_command(shared, turn, model, prefix, session) {
         Ok(waiter) => waiter,
@@ -3751,6 +3768,7 @@ async fn grant_stream(
         ask.session_text.clone(),
         ask.client_id.clone(),
         ask.track_thinking,
+        monitor.as_ref().map(MonitorFinish::id),
     );
     let waiter = match join_command(shared, turn, ask.model, ask.prefix.clone(), ask.session) {
         Ok(waiter) => waiter,

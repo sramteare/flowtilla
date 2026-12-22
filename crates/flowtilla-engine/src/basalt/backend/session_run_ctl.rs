@@ -102,6 +102,7 @@ impl Task {
             // Python's `_encode` waits for the FIFO and the `ctl` lock rather
             // than being refused (process.py:934-940), so this queues it.
             SessionJob::Encode(command) => self.enc_job(command).await,
+            SessionJob::Side(command) => self.side_job(command).await,
             // The slot table read (R6): the board answers as it stands - the
             // `/slots` view never waits on the run, it reports it.
             SessionJob::Slots(reply) => {
@@ -160,6 +161,8 @@ impl Task {
             | Event::Closed(_)
             | Event::Encoded(_)
             | Event::Enc(_)
+            | Event::Cache(_)
+            | Event::Trace(_)
             | Event::Media(..) => {}
         }
         self.on_event(event).await;

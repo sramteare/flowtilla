@@ -778,7 +778,8 @@ fn lines(effects: &[Effect]) -> Vec<String> {
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
-            | Effect::TotalsReset { .. } => None,
+            | Effect::TotalsReset { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -844,6 +845,7 @@ fn booked_hold(driver: &mut Driver, card: u32) -> HoldId {
             reason: None,
             turn,
             drain: None,
+            until: None,
         },
     );
     hold

@@ -12,13 +12,29 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use crate::core::state::Core;
-use crate::core::types::{Card, Effect, HoldState, Outcome, Release, Reply};
+use crate::core::types::{Card, Effect, HoldId, HoldState, Outcome, Release, Reply};
 use crate::holds::state::hold_to;
 
 /// The message the Python raises for a holder that is not a name (R2.6).
 ///
 /// Python: `serve/router.py` L1041.
 const BAD_HOLDER: &str = "\"holder\": the name of the work that takes the cards";
+
+/// A placed hold whose `max` bound ran out (P6.10 slice 1): released
+/// through the same single setter, with the reason recorded on every
+/// card it stood for. Nothing is killed.
+pub(crate) fn release_expired(core: &mut Core, id: HoldId) -> Vec<Effect> {
+    let Some(cards) = core.holds.get(&id).map(|hold| hold.cards.clone()) else {
+        return Vec::new();
+    };
+    let reason = "the hold ran past its max-s";
+    let mut effects = Vec::new();
+    let _ = hold_to(core, id, HoldState::Released, Some(reason.to_string()), &mut effects);
+    for card in &cards {
+        core.card_errors.insert(*card, reason.to_string());
+    }
+    effects
+}
 
 /// Cards given back (rule R2.6).
 pub(crate) fn release(core: &mut Core, release: &Release, _now: Instant) -> Vec<Effect> {

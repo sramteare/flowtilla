@@ -245,6 +245,14 @@ impl Backend for ServedBasalt {
         self.backend.vram(reserve_mib)
     }
 
+    fn clear_cache(&self) -> impl Future<Output = EngineResult<crate::backend::CacheFigures>> + Send {
+        self.backend.clear_cache()
+    }
+
+    fn trace(&self) -> impl Future<Output = EngineResult<crate::backend::TraceDump>> + Send {
+        self.backend.trace()
+    }
+
     /// Delegates to [`BasaltBackend`]'s `health` (the trait method): the `RunState` read.
     fn health(&self) -> impl Future<Output = EngineResult<Health>> + Send {
         self.backend.health()

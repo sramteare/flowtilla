@@ -166,6 +166,7 @@ fn resident_hold(driver: &mut Driver, holder: &str) -> ModelId {
             reason: None,
             turn,
             drain: None,
+            until: None,
         },
     );
     driver.core_mut().residents.push(model);

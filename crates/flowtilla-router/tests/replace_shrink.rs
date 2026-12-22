@@ -23,7 +23,7 @@ use flowtilla_router::core::state::{Config, Model, Placement, Replica};
 use flowtilla_router::core::transitions::hold_is_terminal;
 use flowtilla_router::core::types::{
     Card, Effect, Event, ModelId, Need, OpId, OpKind, OpResult, PlacementId, Release, ReplicaId, ReplicaState, Reserve,
-    TurnId, TurnState, Unload,
+    SwapNote, TurnId, TurnState, Unload,
 };
 use flowtilla_router::driver::Driver;
 
@@ -225,6 +225,20 @@ fn unload(driver: &mut Driver, model: ModelId) {
     driver.assert_invariants();
 }
 
+/// The swap notes (W3) among the driver's effects, in order.
+fn notes(effects: &[Effect]) -> Vec<SwapNote> {
+    effects
+        .iter()
+        .filter_map(|effect| {
+            if let Effect::SwapNote(note) = effect {
+                Some(note.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 /// A swap to another model ends M; M shrinks to its smaller placement
 /// instead of staying unloaded.
 #[test]
@@ -248,6 +262,20 @@ fn shrink_for_another_models_load() {
     assert_eq!(count_since(&driver, mark, OpKind::Unload), 1, "exactly one Unload");
     assert_eq!(count_since(&driver, mark, OpKind::Load), 2, "two Load ops in total");
     assert_eq!(loads_for_since(&driver, m, mark), 1, "one of them is M's shrink reload");
+    let shrink: Vec<SwapNote> = notes(driver.effects())
+        .into_iter()
+        .filter(|note| note.kind == "shrink")
+        .collect();
+    assert_eq!(shrink.len(), 1, "one shrink note: {shrink:?}");
+    assert_eq!(shrink[0].model, "M");
+    assert_eq!(shrink[0].cards, "1");
+    assert_eq!(shrink[0].for_model, "");
+    assert!(
+        shrink[0].message.ends_with("once it is ended (shrink)"),
+        "{}",
+        shrink[0].message
+    );
+    assert!(!shrink[0].message.starts_with("[server]"));
     driver.assert_invariants();
 }
 

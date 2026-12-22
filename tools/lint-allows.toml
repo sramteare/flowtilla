@@ -112,6 +112,11 @@ lints = ["clippy::too_many_arguments", "clippy::too_many_lines"]
 reason = "after_ready takes the post-READY set-up's eight distinct inputs; start_engine is the one claim-through-handshake body"
 
 [[allow]]
+path = "crates/flowtilla-engine/src/basalt/backend/life.rs"
+lints = ["clippy::disallowed_types"]
+reason = "Python's cache_lock and trace_lock are backend-wide state shared by concurrent CACHE CLEAR and TRACE calls and deliberately survive session restarts; each tokio mutex is held only for one command wait, not used as router state"
+
+[[allow]]
 path = "crates/flowtilla-engine/src/basalt/backend/wire_tap.rs"
 lints = [
   "clippy::disallowed_types",
@@ -282,7 +287,7 @@ reason = "the shared proc_guard support module is included whole; this binary us
 [[allow]]
 path = "crates/flowtilla-server/src/routes/mod.rs"
 lints = ["clippy::struct_excessive_bools"]
-reason = "ServerConfig: card_share, co_resident, gbnf_grammar and monitor are four separate switches; they do not form states"
+reason = "ServerConfig: card_share, co_resident, gbnf_grammar, monitor and placed_holds are separate switches; they do not form states"
 
 [[allow]]
 path = "crates/flowtilla-server/src/routes/live.rs"
@@ -303,6 +308,11 @@ reason = "the route's unit test lives in this file's `#[cfg(test)] mod tests`: t
 path = "crates/flowtilla-server/src/routes/gates.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
 reason = "the gates' HTTP tests live in the file's `#[cfg(test)] mod tests` (in-crate: they need TestServer and raw sockets; crates/flowtilla-server/tests/** has no LC3 owner)"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/control_peer.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "the in-crate test module: a test request or response that fails to build is a test bug, so it unwraps"
 
 [[allow]]
 path = "crates/flowtilla-server/src/security.rs"
@@ -612,6 +622,11 @@ reason = "the shared shaper_dialect helper module is loaded whole and only its m
 path = "crates/flowtilla-server/tests/basalt_ds41_chat_binary.rs"
 lints = ["dead_code", "clippy::too_many_lines"]
 reason = "the rig copies basalt_qwen_chat_binary.rs's helpers whole (proc_guard::descendants belongs to the qwen rig's ended()), and the witness is one done-when test"
+
+[[allow]]
+path = "crates/flowtilla-server/tests/p47_folder_clash.rs"
+lints = ["dead_code", "clippy::unwrap_used", "clippy::expect_used"]
+reason = "P4.7 loads pk2_pack_boot/support.rs whole, allowing its unused rig items and serialization unwraps; the test-specific config and pack writers are local to this file"
 
 # --- MV1b slices 2-3: the vision pipeline's own suppressions ----------------
 

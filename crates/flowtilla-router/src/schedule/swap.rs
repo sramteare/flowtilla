@@ -18,7 +18,7 @@ use crate::core::state::Core;
 use crate::core::transitions::{carried_placement, replica_carries_op, replica_generation, replica_op};
 use crate::core::types::{
     Effect, Generation, LoadKind, ModelId, Op, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState,
-    Reply, RoomCheck, Swap, SwapPhase,
+    Reply, RoomCheck, Swap, SwapNote, SwapPhase,
 };
 use crate::ram;
 use crate::schedule::coresident;
@@ -767,7 +767,7 @@ fn settle_resident(core: &mut Core, model: ModelId) {
 /// reads before it decides whether the swap may start at all (T13 step 5d).
 /// A load beside (T14) reaches here with a head that conflicts with no
 /// resident, so its list is empty and the swap opens on the load itself.
-fn olds_and_refusals(core: &Core, head: ModelId) -> (Vec<ModelId>, Vec<String>) {
+fn olds_and_refusals(core: &Core, head: ModelId) -> (Vec<ModelId>, Vec<(String, SwapNote)>) {
     // S5: a head is never its own old. The restart of a resident whose engine
     // died (round 2's item 1) reaches here with the head itself resident, and
     // an old that is the head would open an ending on an engine the core has
@@ -797,7 +797,7 @@ fn olds_and_refusals(core: &Core, head: ModelId) -> (Vec<ModelId>, Vec<String>) 
         core.current,
         &facts,
     );
-    let mut refusal_lines: Vec<String> = Vec::new();
+    let mut refusal_lines: Vec<(String, SwapNote)> = Vec::new();
     for old in &olds {
         if let Some((card, why)) = choice::share_refusal_card(core, head, *old) {
             let head_name = core
@@ -808,9 +808,16 @@ fn olds_and_refusals(core: &Core, head: ModelId) -> (Vec<ModelId>, Vec<String>) 
                 .models
                 .get(old)
                 .map_or_else(|| old.0.to_string(), |entry| entry.name.clone());
-            refusal_lines.push(format!(
-                "[server] card-share: {head_name} cannot join {old_name} on card {card}: {why}; swapping"
-            ));
+            let line =
+                format!("[server] card-share: {head_name} cannot join {old_name} on card {card}: {why}; swapping");
+            let note = SwapNote {
+                kind: "cannot_join",
+                model: head_name.clone(),
+                cards: card.to_string(),
+                for_model: old_name.clone(),
+                message: line.strip_prefix("[server] ").unwrap_or(&line).to_string(),
+            };
+            refusal_lines.push((line, note));
         }
     }
     (olds, refusal_lines)
@@ -1003,8 +1010,9 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
     // head on a card the pair would have shared had only the total or the
     // free-VRAM rule (or a third model) not failed says so, once per old. The
     // lines were read at the top, before the ending above changed state.
-    for line in refusal_lines {
+    for (line, note) in refusal_lines {
         effects.push(Effect::Log { line });
+        effects.push(Effect::SwapNote(note));
     }
     effects.extend(parked);
     // S1 step 3 runs on every swap, with olds or not: the target's replicas are

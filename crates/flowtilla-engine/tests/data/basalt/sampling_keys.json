@@ -1,8 +1,8 @@
 {
  "header": {
-  "generated_by": "crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py",
-  "command": "BASALT/.venv/bin/python -I crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py --basalt BASALT [--check]",
-  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "generated_by": "tools/basalt_wire_goldens_fixtures.py",
+  "command": "BASALT/.venv/bin/python -I tools/basalt_wire_goldens_fixtures.py --basalt BASALT [--check]",
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
   "sources": [
    "serve/engine/process.py:968-1050",
    "prototype/basalt-engine/tests/fixtures/sampling.json",
@@ -3640,7 +3640,7 @@
      ]
     ]
    ],
-   "keys": " logit_bias=0:1.5,3:-100,5:0.1,1000:0.000123457"
+   "keys": " logit_bias=0:1.5,3:-100,5:0.1,1000:0.0001234567"
   },
   {
    "name": "bias-empty",
@@ -3727,7 +3727,7 @@
      ]
     ]
    ],
-   "keys": " logit_bias=1:1e-09,2:1.23457e+08,3:-0.000123457"
+   "keys": " logit_bias=1:1e-09,2:123456789,3:-0.0001234567"
   },
   {
    "name": "logprobs-0",
@@ -4752,7 +4752,7 @@
      ]
     ]
    ],
-   "keys": " logit_bias=1:0.000123457,12:-100"
+   "keys": " logit_bias=1:0.0001234567,12:-100"
   },
   {
    "name": "random-11",
@@ -5274,7 +5274,7 @@
      ]
     ]
    ],
-   "keys": " top_k=1 min_p=0.0 dyna_lo=1.0 dyna_hi=2.0 cvec=1 logit_bias=1:0.000123457,12:-100"
+   "keys": " top_k=1 min_p=0.0 dyna_lo=1.0 dyna_hi=2.0 cvec=1 logit_bias=1:0.0001234567,12:-100"
   },
   {
    "name": "random-23",
@@ -6084,7 +6084,7 @@
      ]
     ]
    ],
-   "keys": " penalty_present=2.0 penalty_last_n=64 seed=7 relax=0.5 logit_bias=1:0.000123457,12:-100"
+   "keys": " penalty_present=2.0 penalty_last_n=64 seed=7 relax=0.5 logit_bias=1:0.0001234567,12:-100"
   },
   {
    "name": "random-37",

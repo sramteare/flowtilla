@@ -400,11 +400,11 @@ fn parser_corpus() {
         }
         panic!("{} mismatches against the recorded Python", mismatches.len());
     }
-    assert_eq!(*replayed, 142, "the corpus holds 142 DeepseekParser sessions");
+    assert_eq!(*replayed, 147, "the corpus holds 147 DeepseekParser sessions");
     assert_eq!(
         per_module.get("test_deepseek41_dialect"),
-        Some(&74),
-        "the corpus holds 74 reference-test sessions"
+        Some(&79),
+        "the corpus holds 79 reference-test sessions"
     );
     assert_eq!(
         per_module.get("synthetic"),

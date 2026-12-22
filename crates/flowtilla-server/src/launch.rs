@@ -12,7 +12,9 @@ use crate::{book_settings, config_multi, vision_word_of, Booked};
 use flowtilla_config::cli::{AnswerRoom, ModelSettings};
 use flowtilla_config::profile::BackendKind;
 use flowtilla_config::schema::{LoadedConfig, ModelSpec};
-use flowtilla_engine::basalt::argv::{flag_value, vision_of_mode, BasaltOptions, Vision};
+use flowtilla_engine::backend::LaunchSpec;
+use flowtilla_engine::basalt::argv::{self, flag_value, vision_of_mode, BasaltOptions, Vision};
+use flowtilla_engine::basalt::backend::folders::{check_conversation_folders, ModelLaunches};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::pack::{cache_dir as pack_cache_dir, pack_info, Pack, PackInfo};
 use flowtilla_engine::basalt::probe;
@@ -64,6 +66,9 @@ pub(crate) struct Launched {
     /// EU8: the `--list-flags` set the built backend was handed (read back
     /// from it, so a `None` passed to `BasaltBackend::new` shows here).
     pub(crate) known: Option<std::collections::BTreeSet<String>>,
+    /// The final launch argv of every replica, for the start-up folder clash
+    /// check (`serve/server.py::check_models`).
+    pub(crate) launches: ModelLaunches,
 }
 
 /// The parked-footprint reader every Basalt engine gets (CC1 sleep slice A):
@@ -176,6 +181,13 @@ pub(crate) fn check_model(
                 text: None,
                 flags_checked: None,
                 known: None,
+                launches: ModelLaunches {
+                    alias: spec.name.clone(),
+                    // Python's check reads `getattr(replica.engine, "spawn", (None, []))[1]`
+                    // (`serve/server.py::check_models`): without a Basalt spawn this is `[]`,
+                    // so a generic adapter never holds a conversation folder.
+                    replicas: Vec::new(),
+                },
             }
         }
     };
@@ -361,6 +373,7 @@ pub(crate) fn checked_books_with_probe(
     let multi = config_multi(settings);
     let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
     let mut failures: Vec<Option<String>> = Vec::with_capacity(booked.len());
+    let mut folder_models: Vec<ModelLaunches> = Vec::new();
     // ENGINE-FACTS: each replica's live-facts watch, taken where its backend is
     // built - keyed per replica, so a pool's replicas keep their own. A model
     // whose checks fail has no backend and so no watch.
@@ -443,7 +456,15 @@ pub(crate) fn checked_books_with_probe(
                 text: model_text,
                 flags_checked,
                 known: _known,
+                launches,
             }) => {
+                let mut candidates = folder_models.clone();
+                candidates.push(launches.clone());
+                if let Some(why) = check_conversation_folders(&candidates).err() {
+                    failures.push(Some(why));
+                    continue;
+                }
+                folder_models.push(launches);
                 // B2: the model's text port, keyed by the booked model - the four
                 // text routes (`/tokenize`, `/detokenize`, `/apply-template`,
                 // `/v1/messages/count_tokens`) read it from `cfg.model_text`, and a
@@ -566,6 +587,54 @@ pub(crate) fn checked_books_with_probe(
 /// 256 (`basalt @ 0db0a4faa, serve/config.py:864`).
 const DEFAULT_THINKING_LOOP_TOKENS: i64 = 256;
 
+/// The final argv of every replica, rendered by the same [`argv::launch`] path
+/// the engine uses (`serve/server.py::replica_configs`). Placement variants
+/// carry their own cards and words; a pool's base launch gets one argv per
+/// card, including its per-card conversation-folder suffix.
+fn conversation_launches(
+    spec: &ModelSpec,
+    model: Option<&ModelSettings>,
+    engine_bin: &str,
+    known: Option<&std::collections::BTreeSet<String>>,
+    opts: &BasaltOptions,
+    multi: bool,
+) -> ModelLaunches {
+    let mut replicas = Vec::new();
+    if let Some(model) = model.filter(|model| !model.placements.is_empty() && !model.variants.is_empty()) {
+        for (placement, variant) in model.placements.iter().zip(&model.variants) {
+            let launch_spec = crate::placement_launch(spec, placement, variant, multi);
+            replicas.extend(
+                argv::launch(&launch_spec, engine_bin, known, opts)
+                    .into_iter()
+                    .map(|launch| launch.argv),
+            );
+        }
+    } else {
+        let mut launch_spec = LaunchSpec::from_model_spec(spec);
+        if launch_spec.gpu_mode.as_deref() == Some("pool") {
+            let cards = model
+                .and_then(|model| flag_value(&model.argv, "--gpu"))
+                .map(|cards| {
+                    cards
+                        .split(',')
+                        .filter_map(|card| card.parse::<u32>().ok())
+                        .collect::<Vec<u32>>()
+                })
+                .unwrap_or_default();
+            launch_spec = launch_spec.with_cards(if cards.is_empty() { vec![0] } else { cards });
+        }
+        replicas.extend(
+            argv::launch(&launch_spec, engine_bin, known, opts)
+                .into_iter()
+                .map(|launch| launch.argv),
+        );
+    }
+    ModelLaunches {
+        alias: spec.name.clone(),
+        replicas,
+    }
+}
+
 /// One Basalt model's backend (task `LC5b` step 2, `PK2`): the pieces `build_model`
 /// assembles for it (`basalt @ 0db0a4faa, serve/server.py:419-500`) - the
 /// engine binary the command line names, the pack's tokenizer, dialect and
@@ -661,6 +730,7 @@ pub(crate) fn basalt_backend(
         vision: basalt_vision(spec, model, multi),
         cache_dir,
     };
+    let launches = conversation_launches(spec, model, engine_bin, known.as_ref(), &opts, multi);
     // 7. The backend and its served wrapper: the log name is the model's, the
     // inbox is the one `BasaltBackend::new` answered beside the backend, and
     // the sink maker is the kit for every request of this model.
@@ -724,6 +794,7 @@ pub(crate) fn basalt_backend(
         text: Some(text),
         flags_checked,
         known,
+        launches,
     })
 }
 

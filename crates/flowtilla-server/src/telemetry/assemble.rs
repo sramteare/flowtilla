@@ -2411,6 +2411,13 @@ fn engine_block(asm: &mut Assembler, svc: &ServiceIn, in_ptr: &str) -> EngineBlo
     if svc.engine.flags_checked == Some(false) {
         engine.insert("flags_checked".to_string(), Value::from(false));
     }
+    // Flowtilla's own word too, like `engine_bin`: the backend kind every
+    // configured model carries (`"basalt"` / `"openai_child"`), so a page
+    // names the engine without guessing; Python's engine block has no such
+    // key, and an input without one (every corpus case) gets none.
+    if let Some(backend) = &svc.engine.backend {
+        engine.insert("backend".to_string(), Value::from(backend.clone()));
+    }
     // the two keys the port stands over at their own output keys: any hole
     // the INFO carry recorded there is stale, the port is the last writer
     asm.overwrite("/engine/spill");

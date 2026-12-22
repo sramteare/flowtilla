@@ -131,7 +131,8 @@ fn started(effects: &[Effect]) -> Vec<(OpId, ReplicaId, OpKind)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }

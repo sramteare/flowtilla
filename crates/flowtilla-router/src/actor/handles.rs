@@ -23,7 +23,7 @@ use crate::actor::core_task::{Actor, Clock, ReplyRouter};
 use crate::bounds::{stop_wait_for, WORK_QUEUE_CAPACITY};
 use crate::core::state::Core;
 use crate::core::types::{
-    Card, Event, Generation, IdSource, Join, Load, ModelId, PlacementId, Preload, Release, ReplicaId, Reserve,
+    Card, Event, Generation, IdSource, Join, Load, ModelId, Place, PlacementId, Preload, Release, ReplicaId, Reserve,
     SleepControl, TurnId, TurnStart, Unload, Views,
 };
 use crate::records::RequestSummary;
@@ -438,6 +438,37 @@ impl RouterHandle {
                 cards,
                 holder,
                 pid,
+                turn,
+            }),
+            ReplyOwner::Reserve(turn),
+        )
+    }
+
+    /// A placed reserve (P6.10 slice 1): the router chooses `count` cards,
+    /// waiting for free or idle ones; `wait` bounds the wait and `max`
+    /// bounds the booked hold, both `None` for the defaults. Mirrors
+    /// [`Self::reserve`]: the awaited answer is keyed to `turn`.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Busy`] when the bounded work channel is full
+    /// (design.md §3.3), or [`RouterError::Closed`] once the actor has ended.
+    pub fn place(
+        &self,
+        turn: TurnId,
+        count: u32,
+        holder: String,
+        pid: Option<u32>,
+        wait: Option<Duration>,
+        max: Option<Duration>,
+    ) -> Result<ReplyWaiter, RouterError> {
+        self.command(
+            Event::Place(Place {
+                count,
+                holder,
+                pid,
+                wait,
+                max,
                 turn,
             }),
             ReplyOwner::Reserve(turn),

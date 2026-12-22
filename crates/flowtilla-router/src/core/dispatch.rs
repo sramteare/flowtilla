@@ -86,6 +86,7 @@ impl Core {
             Event::Load(load) => effects.extend(crate::placements::on_load(self, &load, now)),
             Event::Unload(unload) => effects.extend(crate::schedule::on_unload(self, unload, now)),
             Event::Reserve(reserve) => effects.extend(crate::holds::on_reserve(self, &reserve, now)),
+            Event::Place(place) => effects.extend(crate::holds::on_place(self, &place, now)),
             Event::Release(release) => effects.extend(crate::holds::on_release(self, &release, now)),
             // The machine-wide reserve is a figure the books keep for the
             // next start; it decides nothing now.
@@ -208,6 +209,7 @@ impl Core {
             // event and before the worker pass, so a re-place's preload and
             // its ending are picked up by the same pass.
             effects.extend(crate::replace::after_event(self, now));
+            effects.extend(crate::holds::place_step(self, now));
             effects.extend(crate::schedule::pass(self, now));
             // A swap opens inside the pass, so the shrink it makes is marked here.
             effects.extend(crate::replace::after_pass(self));

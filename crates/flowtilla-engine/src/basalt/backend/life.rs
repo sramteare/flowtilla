@@ -20,15 +20,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::watch;
 
 use crate::backend::{
-    Backend, EngineView, Exit, Generation, Health, LaunchSpec, LiveFacts, Metrics, NotUnderstood, ParkCheck,
-    ParkOutcome, Ready, SlotRow, SlotTable, SpawnReport,
+    Backend, CacheFigures, EngineView, Exit, Generation, Health, LaunchSpec, LiveFacts, Metrics, NotUnderstood,
+    ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable, SpawnReport, TraceDump,
 };
 use crate::basalt::backend::session_task::SessionHandle;
 use crate::basalt::metrics_agg::{new_cell, Tm9Cell};
+use crate::bounds;
 use crate::capabilities::Capabilities;
 use crate::generate::{GenRequest, GenStream, Lease};
 use crate::outcome::{EngineError, EngineResult};
@@ -116,6 +118,13 @@ pub struct BasaltBackend {
     /// to the request path - the running generation is asked first - so an end
     /// needs no clear (and a restart's task replaces it).
     pub(super) session: watch::Sender<Option<SessionHandle>>,
+    /// Python's `cache_lock`: one CACHE CLEAR at a time, not tied to a session generation, so it survives a restart.
+    #[allow(clippy::disallowed_types)]
+    pub(super) cache_lock: tokio::sync::Mutex<()>,
+    /// Python's `trace_lock`: one TRACE dump at a time, independent of the CACHE CLEAR lock and
+    /// of any session generation.
+    #[allow(clippy::disallowed_types)]
+    pub(super) trace_lock: tokio::sync::Mutex<()>,
     /// The silent note of the live process (R6): Python's `self.silent_note`
     /// (P216) - the `KillEngine` and FATAL paths store it before the kill,
     /// the owner thread reports it in the `Exited` note, and
@@ -190,6 +199,7 @@ impl BasaltBackend {
     /// `<log_dir>/<log_name>.log`, and the inbox that will carry each
     /// started process's [`Lines`] to the session task.
     #[must_use]
+    #[allow(clippy::disallowed_types)]
     pub fn new(
         engine_bin: impl Into<String>,
         log_dir: PathBuf,
@@ -230,6 +240,8 @@ impl BasaltBackend {
                 launch,
                 video,
                 session,
+                cache_lock: tokio::sync::Mutex::new(()),
+                trace_lock: tokio::sync::Mutex::new(()),
                 silent,
                 facts,
                 last_reported: AtomicU64::new(0),
@@ -633,6 +645,14 @@ impl Backend for BasaltBackend {
     /// The machine's VRAM reserve: `VRAM <mib>` through the session task (P778-781).
     fn vram(&self, reserve_mib: Option<u64>) -> impl Future<Output = EngineResult<()>> + Send {
         self.vram_engine(reserve_mib)
+    }
+
+    fn clear_cache(&self) -> impl Future<Output = EngineResult<CacheFigures>> + Send {
+        self.clear_cache_engine(Duration::from_secs(bounds::CACHE_CLEAR_S))
+    }
+
+    fn trace(&self) -> impl Future<Output = EngineResult<TraceDump>> + Send {
+        self.trace_engine(Duration::from_secs(bounds::TRACE_S))
     }
 
     /// Resolves with the next exit not yet reported; each exit is reported

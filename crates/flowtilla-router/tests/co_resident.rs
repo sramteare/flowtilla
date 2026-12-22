@@ -177,7 +177,8 @@ fn engine_events(driver: &Driver) -> Vec<String> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -257,7 +258,8 @@ fn started_op(driver: &Driver) -> Option<(OpId, OpKind)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .find(|(op, _)| core.ops.contains_key(op))
 }

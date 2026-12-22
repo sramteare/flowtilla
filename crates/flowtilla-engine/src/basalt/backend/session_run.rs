@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::backend::Ready;
 use crate::basalt::argv::Vision;
@@ -35,7 +35,8 @@ pub(super) use super::session_run_live::{Bound, Live, RequestSide, SinkStops};
 use super::session_run_mark::Mark;
 use super::session_run_side;
 use super::session_task::{
-    EncodeCommand, PendingCtl, PendingEnc, SessionHandle, SessionJob, SessionRequest, SilenceBounds, SinkMaker,
+    EncodeCommand, PendingCtl, PendingEnc, SessionHandle, SessionJob, SessionRequest, SideOutcome, SilenceBounds,
+    SinkMaker,
 };
 use super::sleep_book::SuspendState;
 
@@ -102,9 +103,8 @@ impl SessionTask {
     ///
     /// The side channels have no core to read them: the `INFO ` after READY is the backend's own
     /// (R6), the `CONV ` figures are fed into the backend's [`ConvFigures`](super::conv::ConvFigures)
-    /// (R5a, P532-541), a `TRACE ` answer belongs to R6's `trace` command and the `FATAL ` line
-    /// already ended the engine through the reader - so those four queues are read out, which is
-    /// all the task owes them while they keep nothing waiting.
+    /// (R5a, P532-541), and the `FATAL ` line already ended the engine through the reader. The
+    /// `TRACE ` and `CACHE ` answers instead go through pumps into this task for their own commands.
     ///
     /// The wiring's way in is [`BasaltBackend::spawn_session`](super::session_wiring::BasaltBackend::spawn_session),
     /// which knows the stdin door and the live generation.
@@ -132,6 +132,7 @@ impl SessionTask {
             info,
             conv,
             trace,
+            cache,
             fatal,
             // The wiring (fix run fb2 M7) has dropped any set of another generation before the
             // task is built; the task's own generation is the `generation` parameter - the one
@@ -145,7 +146,13 @@ impl SessionTask {
             slot_ends,
         } = lines;
         let (tx, events) = mpsc::unbounded_channel();
-        for (which, rx) in [(Channel::Ctl, control), (Channel::Prompt, prompt), (Channel::Enc, enc)] {
+        for (which, rx) in [
+            (Channel::Ctl, control),
+            (Channel::Prompt, prompt),
+            (Channel::Enc, enc),
+            (Channel::Cache, cache),
+            (Channel::Trace, trace),
+        ] {
             let tx = tx.clone();
             tokio::spawn(pump(rx, which, tx));
         }
@@ -153,9 +160,7 @@ impl SessionTask {
             let tx = tx.clone();
             tokio::spawn(pump(rx, Channel::Slot(index), tx));
         }
-        tokio::spawn(session_run_side::side(
-            info, conv, trace, fatal, figures, tm9, generation,
-        ));
+        tokio::spawn(session_run_side::side(info, conv, fatal, figures, tm9, generation));
         let (requests_tx, requests) = mpsc::unbounded_channel();
         let mut task = Task::new(handles, ready, can_stop, sinks, slot_ends, bounds, generation);
         // C1a: the render comes in `handles`. It is set here and not read by `Task::new`, so the
@@ -184,6 +189,8 @@ async fn pump(rx: mpsc::UnboundedReceiver<RoutedLine>, which: Channel, tx: mpsc:
             Channel::Ctl => Event::Ctl(line),
             Channel::Prompt => Event::Prompt(line),
             Channel::Enc => Event::Enc(line),
+            Channel::Cache => Event::Cache(line),
+            Channel::Trace => Event::Trace(line),
             Channel::Slot(index) => Event::Slot(index, line),
         };
         if tx.send(event).is_err() {
@@ -203,6 +210,8 @@ pub(super) enum Event {
     /// off the `Dest::Enc` queue Python's FIFO kept to itself (process.py:571,
     /// 930-965).
     Enc(RoutedLine),
+    Cache(RoutedLine),
+    Trace(RoutedLine),
     Closed(Channel),
     /// The background encode of a rendered prompt's ids finished (C1a round 3b): the ids (or the
     /// encode's error text) are in the cell the request's sink reads, and the request that PARKED
@@ -288,6 +297,8 @@ pub(super) enum Channel {
     Prompt,
     /// The encode replies' queue (`MV1b` slice 5).
     Enc,
+    Cache,
+    Trace,
 }
 
 /// The session task: every live core, the board they share, and the routing that gives each core
@@ -315,6 +326,13 @@ pub(super) struct Task {
     /// [`enc_event`](super::session_run_enc)): Python's caller holding the FIFO
     /// and the control lines across `_encode` (process.py:930-965).
     pub(super) enc_pending: Option<PendingEnc>,
+    /// Engine answers carry no id: a call that timed out leaves its sender here, and the next CACHE Side replaces it. A late answer that arrives BEFORE the next send is dropped; one that arrives AFTER the next send is taken as the new call's answer. Python has the same window: `ProcessEngine.clear_cache` drains `cache_q` only of answers that came before its send. Parity, documented, not fixed.
+    pub(super) side_pending: Option<oneshot::Sender<SideOutcome>>,
+    /// The one TRACE command in flight. An earlier timed-out call's dump can finish during this
+    /// one, and the engine drops a TRACE while one is outstanding, so this call returns that
+    /// dump's path. This is the same parity window as CACHE: a late answer before the next send
+    /// is dropped, while one after it is taken as the new call's answer. Parity, documented, not fixed.
+    pub(super) trace_pending: Option<oneshot::Sender<SideOutcome>>,
     /// The encode jobs waiting for the lines to be free (`MV1b` slice 5):
     /// Python's service FIFO holds them until the encode's turn (process.py:934-940).
     pub(super) enc_q: VecDeque<EncodeCommand>,
@@ -436,6 +454,8 @@ impl Task {
             pending_ctl: VecDeque::new(),
             ctl_pending: None,
             enc_pending: None,
+            side_pending: None,
+            trace_pending: None,
             enc_q: VecDeque::new(),
             prompt_q: VecDeque::new(),
             slot_owner: vec![None; batch],

@@ -95,6 +95,7 @@ fn engine_flags() -> Vec<(&'static str, usize)> {
         ("--pool-workers", 1),
         ("--vram-reserve-mib", 1),
         ("--conversation-cache-disk-mib", 1),
+        ("--conversation-cache-disk-queue-mib", 1),
         ("--x", 1),
     ]
 }

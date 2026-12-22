@@ -549,6 +549,8 @@ pub enum ParkOutcome {
 /// again. The reason a refusal has lives in the core's own RAM books.
 pub type ParkCheck = Box<dyn FnOnce(Parked) -> bool + Send>;
 
+use crate::basalt::wire::CacheValue;
+
 /// The flight-recorder dump of one engine: where the engine wrote it.
 ///
 /// Python: the `{"path": <file>}` `ProcessEngine.trace` returns for a
@@ -559,6 +561,19 @@ pub type ParkCheck = Box<dyn FnOnce(Parked) -> bool + Send>;
 pub struct TraceDump {
     /// The file the dump was written to.
     pub path: String,
+}
+
+/// The conversation-cache figures returned by one engine.
+///
+/// Python: `serve/service_load.py::ServiceLoad.clear_cache` raises
+/// `ValueError("this engine has no conversation cache")` when the engine has no
+/// such method. `serve/engine/process_control.py::ProcessEngine.clear_cache`
+/// returns the dictionary sent by `CACHE CLEAR`; its engine keys are
+/// `conversations`, `ram_mib`, `disk_conversations`, and `disk_mib`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheFigures {
+    /// The engine's keys and values, in the order sent.
+    pub fields: Vec<(String, CacheValue)>,
 }
 
 /// One replica's engine: the only surface the router's actor sees of it
@@ -798,6 +813,20 @@ pub trait Backend: Send + Sync + 'static {
     /// which the route answers as Python's engine-without-trace 409.
     fn trace(&self) -> impl Future<Output = EngineResult<TraceDump>> + Send {
         std::future::ready(Err(EngineError::Unsupported("trace")))
+    }
+
+    /// The engine's conversation-cache figures after a `CACHE CLEAR` command.
+    ///
+    /// Python: `serve/service_load.py::ServiceLoad.clear_cache` raises
+    /// `ValueError("this engine has no conversation cache")` for an engine without
+    /// the method. `serve/engine/process_control.py::ProcessEngine.clear_cache`
+    /// (`timeout: float = 300.0`, bounded by
+    /// [`bounds::CACHE_CLEAR_S`](crate::bounds::CACHE_CLEAR_S)) returns the dictionary
+    /// with `conversations`, `ram_mib`, `disk_conversations`, and `disk_mib`. The
+    /// default answers [`EngineError::Unsupported`], which the route answers as
+    /// Python's engine-without-cache 409.
+    fn clear_cache(&self) -> impl Future<Output = EngineResult<CacheFigures>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("clear_cache")))
     }
 
     /// Resolves once, when the engine's process is gone: the pid, the

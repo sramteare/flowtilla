@@ -395,6 +395,7 @@ fn solo_line(line: L) -> SoloLine {
         | L::PromptErr(_)
         | L::Pmatch { .. }
         | L::Vram(_)
+        | L::Cache(_)
         | L::TraceOk(_)
         | L::TraceErr(_)
         | L::EncOk(_)

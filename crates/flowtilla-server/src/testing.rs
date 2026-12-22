@@ -8,11 +8,12 @@
 //! listener still serves real connections for a live client.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use axum::Router;
@@ -25,7 +26,22 @@ use flowtilla_router::api::{
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use crate::conn::ConnInfo;
 use crate::routes::{app, ServerConfig};
+
+#[must_use]
+fn with_loopback_peer(mut req: Request) -> Request {
+    if !crate::routes::control_peer::is_control_post(req.method(), req.uri().path()) {
+        return req;
+    }
+    if req.extensions().get::<ConnectInfo<ConnInfo>>().is_none()
+        && req.extensions().get::<ConnectInfo<SocketAddr>>().is_none()
+    {
+        req.extensions_mut()
+            .insert(ConnectInfo(ConnInfo::from_peer(SocketAddr::from(([127, 0, 0, 1], 0)))));
+    }
+    req
+}
 
 /// The pid base the test's resident replicas carry: the fake engine's pid,
 /// `TEST_PID_BASE + card`, unique per replica and never a real process (the
@@ -371,7 +387,7 @@ impl TestServer {
 
     /// Drive one request through the app in-process (axum's tower `oneshot`).
     pub async fn request(&self, req: Request) -> (u16, Value) {
-        let response = self.app.clone().oneshot(req).await;
+        let response = self.app.clone().oneshot(with_loopback_peer(req)).await;
         match response {
             Ok(response) => read_response(response).await,
             Err(_) => (
@@ -389,7 +405,7 @@ impl TestServer {
     /// only the response's own lifetime can say when. The returned
     /// [`Response`] owns the body, so letting it go ends the stream.
     pub async fn response(&self, req: Request) -> Response {
-        match self.app.clone().oneshot(req).await {
+        match self.app.clone().oneshot(with_loopback_peer(req)).await {
             Ok(response) => response,
             Err(_) => Response::new(Body::from("the app refused the request")),
         }
@@ -406,7 +422,7 @@ impl TestServer {
     /// map can say it stands.
     pub async fn get_headers(&self, path: &str) -> (u16, Value, HeaderMap) {
         let req = self.build(&Method::GET, path, Vec::new(), &[]);
-        let response = self.app.clone().oneshot(req).await;
+        let response = self.app.clone().oneshot(with_loopback_peer(req)).await;
         match response {
             Ok(response) => {
                 let headers = response.headers().clone();

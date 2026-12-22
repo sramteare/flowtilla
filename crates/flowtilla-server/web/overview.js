@@ -17,6 +17,8 @@ const BTOverview = (() => {
   let events = null;
   let timer = null;
   let running = false;
+  let pinned = null;
+  let pinBound = false;
 
   function tags(models) {
     const list = Array.isArray(models) ? models : [];
@@ -94,6 +96,42 @@ const BTOverview = (() => {
       return a.index - b.index;
     });
     return loaded.concat(entries.filter(entry => !entry.loaded));
+  }
+
+  function isExpertRow(entry) {
+    const block = blocks[entry.id];
+    const engine = block && block.engine;
+    return !!(entry.loaded && engine && num(engine.expert_total) && engine.expert_total > 0);
+  }
+
+  function expertsSource(M) {
+    const candidates = modelRows(M).filter(isExpertRow);
+    if (pinned !== null && !candidates.some(entry => entry.id === pinned)) pinned = null;
+    if (candidates.length === 0) return null;
+    // a single loaded model: the state frame's own map (once a second) is fresher than the 2 s block
+    if (pinned === null && modelRows(M).filter(entry => entry.loaded).length <= 1) return null;
+    const busy = entry => entry.slots.filter(slot => slot.is_processing).length;
+    const newest = entry => {
+      const block = blocks[entry.id];
+      const requests = block && Array.isArray(block.requests) ? block.requests : [];
+      const first = requests[0];
+      return first && num(first.time) ? first.time : 0;
+    };
+    let selected;
+    if (pinned !== null) {
+      selected = candidates.find(entry => entry.id === pinned);
+    } else {
+      selected = candidates[0];
+      for (const candidate of candidates.slice(1)) {
+        const candidateBusy = busy(candidate);
+        const selectedBusy = busy(selected);
+        if (candidateBusy > selectedBusy || (candidateBusy === selectedBusy && newest(candidate) > newest(selected))) {
+          selected = candidate;
+        }
+      }
+    }
+    const block = blocks[selected.id];
+    return { id: selected.id, engine: block.engine, experts_map: block.experts_map ?? null, requests: Array.isArray(block.requests) ? block.requests : [] };
   }
 
   function rowState(entry, M) {
@@ -218,12 +256,35 @@ const BTOverview = (() => {
       const rates = modelRates(entry, M);
       const busyCount = entry.slots.filter(slot => slot.is_processing).length;
       const busy = entry.loaded ? `${busyCount}/${entry.slots.length}` : "-";
-      markup += `<tr class="ovr st-${state}"><td>${chip(entry.id)}</td><td>${esc(entry.id)}</td><td><i class="dot"></i>${label(`ov.st.${state}`)}</td><td>${modeText(entry)}</td><td class="n">${busy}</td><td class="n">${rates.prefill}</td><td class="n">${rates.gen}</td><td class="n">${modelCache(entry)}</td><td class="n">${modelRequests(entry)}</td></tr>`;
+      markup += `<tr class="ovr st-${state}${entry.id === pinned ? " pinned" : ""}">${isExpertRow(entry) ? `<td><span class="pin" role="button" tabindex="0" data-pin="${esc(entry.id)}" title="${label("ov.pinTitle")}">${chip(entry.id)}</span></td>` : `<td>${chip(entry.id)}</td>`}<td>${esc(entry.id)}</td><td><i class="dot"></i>${label(`ov.st.${state}`)}</td><td>${modeText(entry)}</td><td class="n">${busy}</td><td class="n">${rates.prefill}</td><td class="n">${rates.gen}</td><td class="n">${modelCache(entry)}</td><td class="n">${modelRequests(entry)}</td></tr>`;
     }
     const total = object(M && M.total);
     const busy = `${num(total.busy) ? total.busy : 0}/${num(total.slots) ? total.slots : 0}`;
     markup += `<tr class="ovtot"><td></td><td>${label("ov.total")}</td><td></td><td></td><td class="n">${busy}</td><td class="n">${rateText(total.prefill_tok_s)}</td><td class="n">${rateText(total.decode_tok_s)}</td><td></td><td></td></tr></table>`;
+    const active = document.activeElement;
+    const focusPin = active && el.contains(active) && active.hasAttribute("data-pin") ? active.getAttribute("data-pin") : null;
     html(el, markup);
+    if (focusPin !== null) {
+      for (const node of el.querySelectorAll("[data-pin]")) {
+        if (node.getAttribute("data-pin") === focusPin) { node.focus(); break; }
+      }
+    }
+    if (!pinBound) {
+      pinBound = true;
+      const onPin = event => {
+        const target = event.target.closest("[data-pin]");
+        if (!target) return;
+        if (event.type === "keydown") {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+        }
+        const id = target.getAttribute("data-pin");
+        pinned = pinned === id ? null : id;
+        draw(lastM);
+      };
+      el.addEventListener("click", onPin);
+      el.addEventListener("keydown", onPin);
+    }
   }
 
   function hardwareFor(M, card) {
@@ -495,5 +556,5 @@ const BTOverview = (() => {
     running = false;
   }
 
-  return { draw, start, stop, tags, chip, swapOps, replaceOf };
+  return { draw, start, stop, tags, chip, swapOps, replaceOf, expertsSource };
 })();

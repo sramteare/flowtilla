@@ -416,7 +416,8 @@ impl Rig {
                 | Effect::ApplyVramReserve { .. }
                 | Effect::RequestAccounted { .. }
                 | Effect::TotalsReset { .. }
-                | Effect::Log { .. } => None,
+                | Effect::Log { .. }
+                | Effect::SwapNote(_) => None,
             })
             .collect()
     }
@@ -482,7 +483,8 @@ impl Rig {
                 | Effect::ApplyVramReserve { .. }
                 | Effect::RequestAccounted { .. }
                 | Effect::TotalsReset { .. }
-                | Effect::Log { .. } => None,
+                | Effect::Log { .. }
+                | Effect::SwapNote(_) => None,
             })
             .collect()
     }
@@ -510,7 +512,8 @@ impl Rig {
                 | Effect::PidProbe { .. }
                 | Effect::ApplyVramReserve { .. }
                 | Effect::RequestAccounted { .. }
-                | Effect::TotalsReset { .. } => None,
+                | Effect::TotalsReset { .. }
+                | Effect::SwapNote(_) => None,
             })
             .collect()
     }
@@ -1562,7 +1565,8 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 
@@ -1581,7 +1585,8 @@ fn started(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -1601,7 +1606,8 @@ fn failed(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -1625,7 +1631,8 @@ fn credit_of(effects: &[Effect], replica: ReplicaId) -> Option<u64> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 

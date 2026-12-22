@@ -55,17 +55,35 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
     assert_eq!(body, disk);
     let text = String::from_utf8(body).expect("utf-8");
     assert!(text.contains("<title>Flowtilla</title>"));
-    assert!(!text.to_lowercase().contains("basalt"));
+    let without_copy: String = text
+        .lines()
+        .filter(|line| !line.contains("copy any old one forward"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !without_copy.to_lowercase().contains("basalt"),
+        "no basalt name on the page beyond the old storage-key copy"
+    );
+    assert!(
+        text.contains("\"flowtilla.\" + k.slice(7)"),
+        "the old basalt.* storage keys are copied forward"
+    );
     assert!(text.contains("web/app.js"));
     assert!(text.contains("web/logs.js"));
     assert!(text.contains("web/overview.js"));
     assert!(text.contains("web/timeline.js"));
+    assert!(text.contains("web/cards.js"));
+    assert!(text.contains("web/controls.js"));
+    assert!(text.contains("web/engines.js"));
 
     for (path, ctype, body_file) in [
         ("/web/app.js", "text/javascript; charset=utf-8", "app.js"),
         ("/web/logs.js", "text/javascript; charset=utf-8", "logs.js"),
         ("/web/overview.js", "text/javascript; charset=utf-8", "overview.js"),
         ("/web/timeline.js", "text/javascript; charset=utf-8", "timeline.js"),
+        ("/web/cards.js", "text/javascript; charset=utf-8", "cards.js"),
+        ("/web/controls.js", "text/javascript; charset=utf-8", "controls.js"),
+        ("/web/engines.js", "text/javascript; charset=utf-8", "engines.js"),
         ("/web/app.css", "text/css; charset=utf-8", "app.css"),
     ] {
         let (status, headers, body) = web_get(path).await;
@@ -92,8 +110,35 @@ async fn stats_page_is_served_at_root_and_its_assets_load() {
         Some("text/html; charset=utf-8")
     );
     assert_eq!(timeline_body, disk, "/timeline answers index.html's bytes");
-    let (status, _, _) = web_get("/timeline/").await;
-    assert_eq!(status, StatusCode::OK);
+    for path in [
+        "/api-monitor/",
+        "/timeline/",
+        "/cards",
+        "/cards/",
+        "/engines",
+        "/engines/",
+    ] {
+        let (status, _, body) = web_get(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(body, disk, "{path} answers index.html's bytes");
+    }
+
+    let normalizer = "history.replaceState(null, \"\", q + location.search + location.hash)";
+    assert!(text.contains(normalizer));
+    assert!(
+        text.contains(r"/^\/(api-monitor|timeline|cards|engines)$/"),
+        "only the two top-level view paths are normalized"
+    );
+    let normalizer_offset = text.find(normalizer).expect("path normalizer");
+    let first_asset_offset = ["web/", "fonts/", "api/"]
+        .iter()
+        .filter_map(|needle| text.find(needle))
+        .min()
+        .expect("first relative asset URL");
+    assert!(
+        normalizer_offset < first_asset_offset,
+        "path normalizer must run before relative URLs are resolved"
+    );
 
     let (status, _, _) = web_get("/web/index.html").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the page is only at /");

@@ -22,6 +22,9 @@ use flowtilla_server::testing::TestServer;
 use futures_util::StreamExt;
 use serde_json::json;
 
+#[path = "support/ops.rs"]
+mod ops_support;
+
 const BAD_RESERVE: &str = "reserve_mib: a whole number of MiB (0 or more), or null for the start's";
 const NO_VRAM: &str = "this engine cannot resize its VRAM use";
 const NO_TRACE: &str = "this engine cannot dump a trace";
@@ -36,15 +39,13 @@ fn trace_engine(answer: FakeTrace) -> Arc<FakeBackend> {
 /// A server with one raised model whose engine answers `trace` as scripted.
 async fn raised_trace(answer: FakeTrace) -> TestServer {
     let engine = trace_engine(answer);
-    let server = TestServer::start_with(
+    ops_support::start_raised(
         &["basalt"],
         vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>],
         |_| {},
     )
     .await
-    .expect("the server starts");
-    server.raise().await.expect("the engine starts");
-    server
+    .expect("the server starts")
 }
 
 #[tokio::test]
@@ -295,14 +296,13 @@ fn vram_backend(name: &str) -> Arc<FakeBackend> {
 /// One raised model whose engine can resize its VRAM reserve.
 async fn vram_server() -> (TestServer, Arc<FakeBackend>) {
     let engine = vram_backend("basalt");
-    let server = TestServer::start_with(
+    let server = ops_support::start_raised(
         &["basalt"],
         vec![Arc::clone(&engine) as Arc<dyn ReplicaBackend>],
         |_| {},
     )
     .await
     .expect("the server starts");
-    server.raise().await.expect("the engine starts");
     (server, engine)
 }
 

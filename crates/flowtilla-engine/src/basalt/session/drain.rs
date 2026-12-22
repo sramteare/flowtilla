@@ -153,7 +153,8 @@ fn line_starts_with(line: &L, until: &[&str]) -> bool {
         | L::Xslot(_)
         | L::Xmap(_)
         | L::Xgap(_)
-        | L::Reused(_) => return false,
+        | L::Reused(_)
+        | L::Cache(_) => return false,
     };
     until.iter().any(|word| text.starts_with(word))
 }

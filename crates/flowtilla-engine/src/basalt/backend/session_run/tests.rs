@@ -350,7 +350,7 @@ async fn after_counted(stream: &mut crate::generate::GenStream) -> Option<GenEve
 
 use crate::basalt::backend::lines::RoutedLine;
 use crate::basalt::backend::reader::Dest;
-use crate::basalt::backend::session_task::EncodeOutcome;
+use crate::basalt::backend::session_task::{EncodeOutcome, SideCommand, SideKind, SideOutcome};
 use crate::basalt::session::Now;
 use crate::outcome::EngineError;
 use std::time::Duration;
@@ -1002,4 +1002,382 @@ async fn second_pass_via_move_next_pass_receives_first_pass_stamp() {
     task.step(new_id, Input::Eof).await;
     task.step(old, Input::Tick).await;
     assert!(task.cores.iter().all(Option::is_none), "both cores dropped");
+}
+
+fn fake_side_door(task: &mut Task) -> (std::sync::mpsc::Receiver<Vec<u8>>, std::thread::JoinHandle<()>) {
+    let (door, commands) = std::sync::mpsc::channel();
+    let (written, bytes) = std::sync::mpsc::channel();
+    task.door = door;
+    let pipe = std::thread::spawn(move || {
+        while let Ok(command) = commands.recv() {
+            if let crate::basalt::backend::owner::Command::WriteLine { bytes, reply } = command {
+                let _ = written.send(bytes);
+                let _ = reply.send(true);
+            }
+        }
+    });
+    (bytes, pipe)
+}
+
+fn side_command(line: &str, reply: oneshot::Sender<SideOutcome>) -> SideCommand {
+    SideCommand {
+        kind: SideKind::Cache,
+        line: line.to_string(),
+        reply,
+    }
+}
+
+fn cache_line(text: &str) -> RoutedLine {
+    RoutedLine {
+        text: text.to_string(),
+        dest: Dest::Cache,
+    }
+}
+
+fn trace_command(line: &str, reply: oneshot::Sender<SideOutcome>) -> SideCommand {
+    SideCommand {
+        kind: SideKind::Trace,
+        line: line.to_string(),
+        reply,
+    }
+}
+
+fn trace_line(text: &str) -> RoutedLine {
+    RoutedLine {
+        text: text.to_string(),
+        dest: Dest::Trace,
+    }
+}
+
+fn expect_written(received: &std::sync::mpsc::Receiver<Vec<u8>>, expected: &[u8]) {
+    match received.try_recv() {
+        Ok(bytes) => assert_eq!(bytes.as_slice(), expected),
+        Err(error) => panic!("the side command was not written at once: {error:?}"),
+    }
+}
+
+struct SideCore {
+    replies: std::sync::mpsc::Sender<String>,
+    is_finished: bool,
+}
+
+impl Core for SideCore {
+    fn step(&mut self, _now: Now, input: Input, _board: &mut crate::basalt::session::SlotBoard, out: &mut Vec<Output>) {
+        let Input::Slot(crate::basalt::wire::EngineLine::Other(text)) = input else {
+            return;
+        };
+        let _ = self.replies.send(text.clone());
+        if text == "finish" {
+            out.push(Output::End(End::Done {
+                last: Last {
+                    finish: Some("length".to_string()),
+                    ..Default::default()
+                },
+            }));
+            self.is_finished = true;
+        }
+    }
+
+    fn deadline(&self) -> Option<Now> {
+        None
+    }
+
+    fn finished(&self) -> bool {
+        self.is_finished
+    }
+}
+
+fn side_live(task: &mut Task, replies: std::sync::mpsc::Sender<String>) -> (usize, crate::generate::GenStream) {
+    let (id, stream) = stamped_live(
+        task,
+        SlotStamp {
+            slot: 0,
+            gen: i64::try_from(GEN).unwrap_or(i64::MAX),
+            epoch: 0,
+        },
+        false,
+    );
+    let Some(live) = task.cores[id].as_mut() else {
+        panic!("the scripted request core disappeared");
+    };
+    live.core = Box::new(SideCore {
+        replies,
+        is_finished: false,
+    });
+    if let Some(request) = live.req.as_mut() {
+        request.sink = Box::new(ByteSink::new());
+    }
+    (id, stream)
+}
+
+async fn run_side_request(with_side: bool) -> (Vec<String>, String) {
+    let tm9 = cell_of_generation();
+    let mut task = task_of_gen(&tm9, GEN, 4);
+    let (written, _pipe) = fake_side_door(&mut task);
+    let (replies_tx, replies_rx) = std::sync::mpsc::channel();
+    let (id, mut stream) = side_live(&mut task, replies_tx);
+    if with_side {
+        let (reply, _answered) = oneshot::channel();
+        task.ctl_job(SessionJob::Side(side_command("CACHE CLEAR", reply))).await;
+        expect_written(&written, b"CACHE CLEAR\n");
+    }
+    for text in ["reply one", "reply two", "finish"] {
+        task.step(
+            id,
+            Input::Slot(crate::basalt::wire::EngineLine::Other(text.to_string())),
+        )
+        .await;
+    }
+    let mut observed = Vec::new();
+    while let Ok(text) = replies_rx.try_recv() {
+        observed.push(text);
+    }
+    let finish = after_counted(&mut stream).await.map(|event| format!("{event:?}"));
+    (observed, finish.unwrap_or_else(|| "no event".to_string()))
+}
+
+#[tokio::test]
+async fn a_side_cache_job_writes_at_once_and_answers_with_the_whole_line() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (written, _pipe) = fake_side_door(&mut task);
+    let (reply, mut answered) = oneshot::channel();
+    task.ctl_job(SessionJob::Side(side_command("CACHE CLEAR", reply))).await;
+    expect_written(&written, b"CACHE CLEAR\n");
+    task.on_event(Event::Cache(cache_line("CACHE conversations=3 hits=7")))
+        .await;
+    match answered.try_recv() {
+        Ok(SideOutcome::Cache(line)) => assert_eq!(line, "CACHE conversations=3 hits=7"),
+        other => panic!("the cache answer did not reach the side caller: {other:?}"),
+    }
+    assert!(task.side_pending.is_none());
+}
+
+#[tokio::test]
+async fn a_side_write_while_a_request_flows_leaves_its_lines_and_finish_untouched() {
+    let without = run_side_request(false).await;
+    let with = run_side_request(true).await;
+    assert_eq!(with, without, "the side write changed the request's replies or finish");
+}
+
+#[tokio::test]
+async fn a_cache_line_without_a_pending_side_is_dropped() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (written, _pipe) = fake_side_door(&mut task);
+    task.on_event(Event::Cache(cache_line("CACHE stale=1"))).await;
+    let (reply, mut answered) = oneshot::channel();
+    task.ctl_job(SessionJob::Side(side_command("CACHE CLEAR", reply))).await;
+    expect_written(&written, b"CACHE CLEAR\n");
+    task.on_event(Event::Cache(cache_line("CACHE conversations=4"))).await;
+    match answered.try_recv() {
+        Ok(SideOutcome::Cache(line)) => assert_eq!(line, "CACHE conversations=4"),
+        other => panic!("the dropped line reached the next side caller: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn closing_the_cache_channel_answers_a_pending_side_dead() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (_written, _pipe) = fake_side_door(&mut task);
+    let (reply, mut answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", reply)).await;
+    task.on_event(Event::Closed(Channel::Cache)).await;
+    match answered.try_recv() {
+        Ok(SideOutcome::Dead(note)) => assert_eq!(note, "the engine ended"),
+        other => panic!("the cache EOF did not answer the pending side: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_second_side_replaces_the_pending_sender() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (written, _pipe) = fake_side_door(&mut task);
+    let (first_reply, mut first_answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", first_reply)).await;
+    let (second_reply, mut second_answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", second_reply)).await;
+    expect_written(&written, b"CACHE CLEAR\n");
+    expect_written(&written, b"CACHE CLEAR\n");
+    assert!(matches!(
+        first_answered.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    task.cache_event(cache_line("CACHE conversations=5"));
+    match second_answered.try_recv() {
+        Ok(SideOutcome::Cache(line)) => assert_eq!(line, "CACHE conversations=5"),
+        other => panic!("the replacement side did not get the next answer: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_retired_engine_refuses_a_side_job_without_writing() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (written, _pipe) = fake_side_door(&mut task);
+    task.retired = true;
+    let (reply, mut answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", reply)).await;
+    assert!(
+        matches!(written.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+        "a retired engine must not write a side command"
+    );
+    match answered.try_recv() {
+        Ok(SideOutcome::Dead(note)) => assert_eq!(note, "the engine is not running"),
+        other => panic!("the retired engine's side refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_side_receiver_does_not_leak_its_answer_to_the_next_job() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (written, _pipe) = fake_side_door(&mut task);
+    let (first_reply, first_answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", first_reply)).await;
+    expect_written(&written, b"CACHE CLEAR\n");
+    drop(first_answered);
+    task.on_event(Event::Cache(cache_line("CACHE conversations=9 hits=7")))
+        .await;
+    assert!(
+        task.side_pending.is_none(),
+        "the timed-out caller's pending sender was not consumed"
+    );
+    let (second_reply, mut second_answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", second_reply)).await;
+    expect_written(&written, b"CACHE CLEAR\n");
+    task.on_event(Event::Cache(cache_line("CACHE conversations=0 hits=0")))
+        .await;
+    match second_answered.try_recv() {
+        Ok(SideOutcome::Cache(line)) => assert_eq!(line, "CACHE conversations=0 hits=0"),
+        other => panic!("the second side received a stale or missing answer: {other:?}"),
+    }
+    assert!(task.side_pending.is_none());
+}
+
+#[tokio::test]
+async fn teardown_answers_pending_and_queued_sides_dead() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (written, _pipe) = fake_side_door(&mut task);
+    let (pending_reply, mut pending_answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", pending_reply)).await;
+    expect_written(&written, b"CACHE CLEAR\n");
+    let (tx, mut jobs) = mpsc::unbounded_channel();
+    let (queued_reply, mut queued_answered) = oneshot::channel();
+    assert!(tx
+        .send(SessionJob::Side(side_command("CACHE CLEAR", queued_reply)))
+        .is_ok());
+    task.abandon(&mut jobs);
+    match pending_answered.try_recv() {
+        Ok(SideOutcome::Dead(note)) => assert_eq!(note, "the engine ended"),
+        other => panic!("the pending side did not answer the teardown: {other:?}"),
+    }
+    match queued_answered.try_recv() {
+        Ok(SideOutcome::Dead(note)) => assert_eq!(note, "the engine ended"),
+        other => panic!("the queued side did not answer the teardown: {other:?}"),
+    }
+    assert!(task.side_pending.is_none());
+    assert!(matches!(written.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+}
+
+#[tokio::test]
+async fn a_trace_side_writes_trace_at_once() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (written, _pipe) = fake_side_door(&mut task);
+    let (reply, _answered) = oneshot::channel();
+    task.side_job(trace_command("TRACE", reply)).await;
+    expect_written(&written, b"TRACE\n");
+    assert!(task.trace_pending.is_some());
+}
+
+#[tokio::test]
+async fn a_trace_path_answers_its_pending_side() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (_written, _pipe) = fake_side_door(&mut task);
+    let (reply, mut answered) = oneshot::channel();
+    task.side_job(trace_command("TRACE", reply)).await;
+    task.on_event(Event::Trace(trace_line("TRACE path=/x"))).await;
+    match answered.try_recv() {
+        Ok(SideOutcome::Trace(line)) => assert_eq!(line, "TRACE path=/x"),
+        other => panic!("the trace answer did not reach the side caller: {other:?}"),
+    }
+    assert!(task.trace_pending.is_none());
+}
+
+#[tokio::test]
+async fn a_non_answer_trace_line_is_skipped_without_consuming_the_pending_side() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (_written, _pipe) = fake_side_door(&mut task);
+    let (reply, mut answered) = oneshot::channel();
+    task.side_job(trace_command("TRACE", reply)).await;
+    task.on_event(Event::Trace(trace_line("TRACE online"))).await;
+    assert!(matches!(answered.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+    assert!(task.trace_pending.is_some());
+    task.on_event(Event::Trace(trace_line("TRACE path=/x"))).await;
+    match answered.try_recv() {
+        Ok(SideOutcome::Trace(line)) => assert_eq!(line, "TRACE path=/x"),
+        other => panic!("the later trace answer did not reach the side caller: {other:?}"),
+    }
+    assert!(task.trace_pending.is_none());
+}
+
+#[tokio::test]
+async fn a_trace_error_answers_its_pending_side_with_the_whole_line() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (_written, _pipe) = fake_side_door(&mut task);
+    let (reply, mut answered) = oneshot::channel();
+    task.side_job(trace_command("TRACE", reply)).await;
+    task.on_event(Event::Trace(trace_line("TRACE ERR busy"))).await;
+    match answered.try_recv() {
+        Ok(SideOutcome::Trace(line)) => assert_eq!(line, "TRACE ERR busy"),
+        other => panic!("the trace refusal did not reach the side caller: {other:?}"),
+    }
+    assert!(task.trace_pending.is_none());
+}
+
+#[tokio::test]
+async fn pending_cache_and_trace_sides_get_their_own_answers() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (written, _pipe) = fake_side_door(&mut task);
+    let (cache_reply, mut cache_answered) = oneshot::channel();
+    task.side_job(side_command("CACHE CLEAR", cache_reply)).await;
+    let (trace_reply, mut trace_answered) = oneshot::channel();
+    task.side_job(trace_command("TRACE", trace_reply)).await;
+    expect_written(&written, b"CACHE CLEAR\n");
+    expect_written(&written, b"TRACE\n");
+    task.on_event(Event::Trace(trace_line("TRACE path=/x"))).await;
+    task.on_event(Event::Cache(cache_line("CACHE conversations=3"))).await;
+    match trace_answered.try_recv() {
+        Ok(SideOutcome::Trace(line)) => assert_eq!(line, "TRACE path=/x"),
+        other => panic!("the trace side received the cache answer: {other:?}"),
+    }
+    match cache_answered.try_recv() {
+        Ok(SideOutcome::Cache(line)) => assert_eq!(line, "CACHE conversations=3"),
+        other => panic!("the cache side received the trace answer: {other:?}"),
+    }
+    assert!(task.trace_pending.is_none());
+    assert!(task.side_pending.is_none());
+}
+
+#[tokio::test]
+async fn closing_the_trace_channel_answers_its_pending_side_dead() {
+    let tm9 = cell_of_generation();
+    let mut task = task_of(&tm9);
+    let (_written, _pipe) = fake_side_door(&mut task);
+    let (reply, mut answered) = oneshot::channel();
+    task.side_job(trace_command("TRACE", reply)).await;
+    task.on_event(Event::Closed(Channel::Trace)).await;
+    match answered.try_recv() {
+        Ok(SideOutcome::Dead(note)) => assert_eq!(note, "the engine ended"),
+        other => panic!("the trace EOF did not answer the pending side: {other:?}"),
+    }
+    assert!(task.trace_pending.is_none());
 }
