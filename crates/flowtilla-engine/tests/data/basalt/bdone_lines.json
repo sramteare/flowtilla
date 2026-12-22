@@ -1,8 +1,8 @@
 {
  "header": {
-  "generated_by": "crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py",
-  "command": "BASALT/.venv/bin/python -I crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py --basalt BASALT [--check]",
-  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "generated_by": "tools/basalt_wire_goldens_fixtures.py",
+  "command": "BASALT/.venv/bin/python -I tools/basalt_wire_goldens_fixtures.py --basalt BASALT [--check]",
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
   "sources": [
    "serve/engine/process.py:1267-1286",
    "prototype/basalt-engine/tests/lines.rs:55-125",
