@@ -3,7 +3,7 @@ mod fake;
 
 use std::io;
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fake::{fixture, sse_steps, start, Route, Step};
@@ -17,6 +17,7 @@ use flowtilla_engine::process::stop::StopBounds;
 use flowtilla_engine::process::tree;
 use rustix::process::Signal;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 const WAIT: Duration = Duration::from_secs(25);
 
@@ -617,6 +618,407 @@ async fn forward_whose_child_dies_mid_call_is_died_with_its_note() {
         }
         let _ = wait_gone(pid).await;
         let _ = fake;
+    };
+    bounded!(run);
+}
+
+// P6.11: conversation save and restore
+fn save_extra(bound_s: u64, min_tokens: u32) -> Value {
+    json!({
+        "slots": {"path": "/slots", "format": "llama_server_json"},
+        "save": {
+            "save_path": "/slots/{slot}?action=save",
+            "restore_path": "/slots/{slot}?action=restore",
+            "bound_s": bound_s,
+            "min_tokens": min_tokens,
+        }
+    })
+}
+
+fn slots_reply() -> fake::Resp {
+    json_response(
+        200,
+        br#"[{"id":0,"n_ctx":16384,"is_processing":false},{"id":1,"n_ctx":16384,"is_processing":false}]"#.to_vec(),
+    )
+}
+
+fn launch_prefix(backend: &OpenAiChildBackend) -> String {
+    let fingerprint = backend.launch_fingerprint();
+    let hash = format!("{:x}", Sha256::digest(fingerprint.as_bytes()));
+    hash[..16].to_string()
+}
+
+fn post_seen<'a>(seen: &'a [fake::Seen], path: &str, action: &str) -> &'a fake::Seen {
+    match seen
+        .iter()
+        .find(|request| request.method == "POST" && request.path == path && request.query == action)
+    {
+        Some(request) => request,
+        None => panic!("missing POST {path} with query {action}"),
+    }
+}
+
+fn request_json(request: &fake::Seen) -> Value {
+    match serde_json::from_slice::<Value>(&request.body) {
+        Ok(value) => value,
+        Err(error) => panic!("the slot request body is JSON: {error}"),
+    }
+}
+
+fn read_log(dir: &Path) -> String {
+    match std::fs::read_to_string(dir.join("replica.log")) {
+        Ok(log) => log,
+        Err(error) => panic!("the replica log reads: {error}"),
+    }
+}
+
+fn write_file(path: &Path, contents: &[u8]) {
+    if let Err(error) = std::fs::write(path, contents) {
+        panic!("the slot fixture is written: {error}");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_saves_each_slot_before_it_ends() {
+    let run = async {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp/openai_child_forward")
+            .join("a_stop_saves_each_slot_before_it_ends");
+        let mut routes = ready();
+        routes.push(Route::get(
+            "/slots",
+            vec![vec![Step::Send(slots_reply())], vec![Step::Send(slots_reply())]],
+        ));
+        routes.push(Route::post(
+            "/slots/0",
+            vec![vec![Step::Send(json_response(
+                200,
+                br#"{"id_slot":0,"n_saved":2048}"#.to_vec(),
+            ))]],
+        ));
+        routes.push(Route::post(
+            "/slots/1",
+            vec![vec![Step::Send(json_response(
+                200,
+                br#"{"id_slot":1,"n_saved":3000}"#.to_vec(),
+            ))]],
+        ));
+        let (fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &save_extra(10, 1024),
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "a_stop_saves_each_slot_before_it_ends",
+        )
+        .await;
+        let prefix = launch_prefix(&backend);
+        let _guard = KillGuard::new(pid);
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the stop succeeds after saving: {error}");
+        }
+        assert!(wait_gone(pid).await, "the stopped pid is gone");
+        let seen = fake.requests();
+        for slot in [0_u32, 1] {
+            let post = post_seen(&seen, &format!("/slots/{slot}"), "action=save");
+            assert_eq!(
+                request_json(post),
+                json!({"filename": format!("{prefix}-slot{slot}.bin")})
+            );
+        }
+        let totals = backend.save_totals();
+        assert_eq!((totals.saved, totals.failed, totals.tokens), (2, 0, 5048));
+        let log = read_log(&dir);
+        assert!(
+            log.contains("conversation save: saved 2 conversations (slots 0, 1; 5048 tokens) in "),
+            "{log}"
+        );
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
+async fn a_slow_save_is_waited_for_within_the_bound() {
+    let run = async {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp/openai_child_forward")
+            .join("a_slow_save_is_waited_for_within_the_bound");
+        let mut routes = ready();
+        routes.push(Route::get(
+            "/slots",
+            vec![vec![Step::Send(slots_reply())], vec![Step::Send(slots_reply())]],
+        ));
+        routes.push(Route::post(
+            "/slots/0",
+            vec![vec![
+                Step::Stall(Duration::from_secs(2)),
+                Step::Send(json_response(200, br#"{"id_slot":0,"n_saved":2048}"#.to_vec())),
+            ]],
+        ));
+        routes.push(Route::post(
+            "/slots/1",
+            vec![vec![Step::Send(json_response(
+                200,
+                br#"{"id_slot":1,"n_saved":2048}"#.to_vec(),
+            ))]],
+        ));
+        let (_fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &save_extra(5, 1024),
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "a_slow_save_is_waited_for_within_the_bound",
+        )
+        .await;
+        let _guard = KillGuard::new(pid);
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the slow save does not fail the stop: {error}");
+        }
+        assert!(wait_gone(pid).await, "the stopped pid is gone");
+        let totals = backend.save_totals();
+        assert_eq!((totals.saved, totals.failed, totals.tokens), (2, 0, 4096));
+        let log = read_log(&dir);
+        assert!(
+            log.contains("conversation save: saved 2 conversations (slots 0, 1; 4096 tokens) in "),
+            "{log}"
+        );
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
+async fn a_save_past_the_bound_still_stops_the_engine() {
+    let run = async {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp/openai_child_forward")
+            .join("a_save_past_the_bound_still_stops_the_engine");
+        let mut routes = ready();
+        routes.push(Route::get(
+            "/slots",
+            vec![vec![Step::Send(slots_reply())], vec![Step::Send(slots_reply())]],
+        ));
+        routes.push(Route::post(
+            "/slots/0",
+            vec![vec![
+                Step::Stall(Duration::from_secs(4)),
+                Step::Send(json_response(200, br#"{"id_slot":0,"n_saved":2048}"#.to_vec())),
+            ]],
+        ));
+        routes.push(Route::post(
+            "/slots/1",
+            vec![vec![Step::Send(json_response(
+                200,
+                br#"{"id_slot":1,"n_saved":2048}"#.to_vec(),
+            ))]],
+        ));
+        let (_fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &save_extra(1, 1024),
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "a_save_past_the_bound_still_stops_the_engine",
+        )
+        .await;
+        let _guard = KillGuard::new(pid);
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the bound overrun does not change the stop result: {error}");
+        }
+        assert!(wait_gone(pid).await, "the stopped pid is gone");
+        let totals = backend.save_totals();
+        assert_eq!((totals.saved, totals.failed, totals.tokens), (0, 2, 0));
+        let log = read_log(&dir);
+        assert!(
+            log.contains("not saved: slot 0 (the 1 s bound ran out), slot 1 (the 1 s bound ran out)"),
+            "{log}"
+        );
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
+async fn a_small_save_keeps_no_file() {
+    let run = async {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp/openai_child_forward")
+            .join("a_small_save_keeps_no_file");
+        let mut routes = ready();
+        routes.push(Route::get(
+            "/slots",
+            vec![vec![Step::Send(slots_reply())], vec![Step::Send(slots_reply())]],
+        ));
+        routes.push(Route::post(
+            "/slots/0",
+            vec![vec![Step::Send(json_response(
+                200,
+                br#"{"id_slot":0,"n_saved":10}"#.to_vec(),
+            ))]],
+        ));
+        routes.push(Route::post(
+            "/slots/1",
+            vec![vec![Step::Send(json_response(
+                200,
+                br#"{"id_slot":1,"n_saved":2048}"#.to_vec(),
+            ))]],
+        ));
+        let (_fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &save_extra(10, 1024),
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "a_small_save_keeps_no_file",
+        )
+        .await;
+        let prefix = launch_prefix(&backend);
+        let save_dir = dir.join("slot-saves/replica");
+        let small_file = save_dir.join(format!("{prefix}-slot0.bin"));
+        write_file(&small_file, b"kv");
+        let _guard = KillGuard::new(pid);
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the small save does not fail the stop: {error}");
+        }
+        assert!(wait_gone(pid).await, "the stopped pid is gone");
+        assert!(!small_file.exists(), "the under-minimum slot file is deleted");
+        let totals = backend.save_totals();
+        assert_eq!((totals.saved, totals.failed, totals.tokens), (1, 0, 2048));
+        let log = read_log(&dir);
+        let Some(save_line) = log.lines().find(|line| line.starts_with("conversation save:")) else {
+            panic!("the save line is logged: {log}");
+        };
+        assert!(save_line.ends_with("; 1 under 1024 tokens not kept"), "{log}");
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
+async fn a_profile_without_save_logs_that_it_cannot() {
+    let run = async {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp/openai_child_forward")
+            .join("a_profile_without_save_logs_that_it_cannot");
+        let (fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &Value::Null,
+            ready(),
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "a_profile_without_save_logs_that_it_cannot",
+        )
+        .await;
+        let _guard = KillGuard::new(pid);
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the plain profile still stops: {error}");
+        }
+        assert!(wait_gone(pid).await, "the stopped pid is gone");
+        let log = read_log(&dir);
+        assert!(
+            log.contains("conversation save: not saved: profile forwardbd has no save API"),
+            "{log}"
+        );
+        assert!(
+            !fake
+                .requests()
+                .iter()
+                .any(|request| request.method == "POST" && request.path.starts_with("/slots")),
+            "a profile without save makes no slot POST"
+        );
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
+async fn a_restart_restores_its_slot_and_removes_stale_files() {
+    let run = async {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp/openai_child_forward")
+            .join("a_restart_restores_its_slot_and_removes_stale_files");
+        let mut routes = ready();
+        routes.push(Route::get(
+            "/slots",
+            vec![
+                vec![Step::Send(slots_reply())],
+                vec![Step::Send(slots_reply())],
+                vec![Step::Send(slots_reply())],
+                vec![Step::Send(slots_reply())],
+            ],
+        ));
+        routes.push(Route::post(
+            "/slots/0",
+            vec![
+                vec![Step::Send(json_response(
+                    200,
+                    br#"{"id_slot":0,"n_saved":2048}"#.to_vec(),
+                ))],
+                vec![Step::Send(json_response(
+                    200,
+                    br#"{"id_slot":0,"n_restored":2048}"#.to_vec(),
+                ))],
+            ],
+        ));
+        routes.push(Route::post(
+            "/slots/1",
+            vec![vec![Step::Send(json_response(
+                200,
+                br#"{"id_slot":1,"n_saved":0}"#.to_vec(),
+            ))]],
+        ));
+        let (fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &save_extra(10, 0),
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "a_restart_restores_its_slot_and_removes_stale_files",
+        )
+        .await;
+        let prefix = launch_prefix(&backend);
+        let _first_guard = KillGuard::new(pid);
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the first stop saves before the restart: {error}");
+        }
+        assert!(wait_gone(pid).await, "the first stopped pid is gone");
+        let save_dir = dir.join("slot-saves/replica");
+        let saved_file = save_dir.join(format!("{prefix}-slot0.bin"));
+        let stale_file = save_dir.join("0000000000000000-slot0.bin");
+        write_file(&saved_file, b"kv");
+        write_file(&stale_file, b"stale");
+        let (report, spawn_rx) = spawn_report();
+        let launch = spec(fake.port);
+        if let Err(error) = bounded!(backend.start(&launch, Generation(2), report.into_report())) {
+            panic!("the restart reaches ready: {error}");
+        }
+        let spawned = match spawn_rx.try_recv() {
+            Ok(spawned) => spawned,
+            Err(error) => panic!("the restart spawn was reported: {error:?}"),
+        };
+        let second_pid = spawned.pids[0];
+        let _second_guard = KillGuard::new(second_pid);
+        let seen = fake.requests();
+        let restore = post_seen(&seen, "/slots/0", "action=restore");
+        assert_eq!(
+            request_json(restore),
+            json!({"filename": format!("{prefix}-slot0.bin")})
+        );
+        assert!(
+            !seen.iter().any(|request| {
+                request.method == "POST" && request.path == "/slots/1" && request.query == "action=restore"
+            }),
+            "slot 1 had no file and was not restored"
+        );
+        assert!(!saved_file.exists(), "the restored slot file is deleted");
+        assert!(!stale_file.exists(), "the stale slot file is deleted");
+        let log = read_log(&dir);
+        assert!(
+            log.contains("conversation restore: restored 1 conversation (slots 0; 2048 tokens) in "),
+            "{log}"
+        );
+        assert!(log.contains("; removed 1 stale save files"), "{log}");
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the restarted engine stops: {error}");
+        }
+        assert!(wait_gone(second_pid).await, "the restarted pid is gone");
     };
     bounded!(run);
 }

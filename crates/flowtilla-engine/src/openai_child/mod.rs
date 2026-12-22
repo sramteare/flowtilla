@@ -4,4 +4,5 @@ pub mod backend;
 pub mod metrics;
 pub mod probe;
 pub mod profile;
+pub mod save;
 pub mod stream;

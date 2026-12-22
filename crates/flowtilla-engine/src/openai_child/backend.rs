@@ -373,6 +373,8 @@ pub struct OpenAiChildBackend {
     bounds: LifeBounds,
     /// A test-only pause between a retry's re-claim and its next spawn (BP2 M2).
     retry_gap: Option<Arc<RetryGap>>,
+    #[allow(clippy::disallowed_types)]
+    save_totals: std::sync::Mutex<super::save::SaveTotals>,
     /// The receiver of `run`, kept so the channel stays writable: a `tokio`
     /// watch fails every `send`, `borrow` and `subscribe` the moment its last
     /// receiver is gone, and this backend is the only reader its channels ever
@@ -446,6 +448,8 @@ impl OpenAiChildBackend {
             stops: AtomicU64::new(0),
             bounds: LifeBounds::production(),
             retry_gap: None,
+            #[allow(clippy::disallowed_types)]
+            save_totals: std::sync::Mutex::new(super::save::SaveTotals::default()),
             _run_seen: keep_run,
             _ctl_seen: keep_ctl,
             _launch_seen: keep_launch,
@@ -484,6 +488,25 @@ impl OpenAiChildBackend {
 
     fn save_dir(&self) -> PathBuf {
         self.log_dir.join("slot-saves").join(&self.log_name)
+    }
+
+    #[must_use]
+    pub fn save_totals(&self) -> super::save::SaveTotals {
+        *self
+            .save_totals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn log_line(&self, line: &str) {
+        let line = format!("{line}\n");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.log_path())
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
     }
 
     fn create_save_dir(&self) -> EngineResult<()> {
@@ -639,6 +662,24 @@ impl OpenAiChildBackend {
         })
     }
 
+    async fn restore_ready(&self, addr: SocketAddr, fingerprint: &str, ready: Ready) -> Ready {
+        if let (Some(save), Some(slots)) = (self.profile.save.as_ref(), self.profile.slots.as_ref()) {
+            let outcome = super::save::restore_slots(
+                addr,
+                save,
+                slots,
+                &self.save_dir(),
+                &super::save::file_prefix(fingerprint),
+                self.bounds.probe,
+            )
+            .await;
+            if let Some(line) = super::save::restore_line(&outcome) {
+                self.log_line(&line);
+            }
+        }
+        ready
+    }
+
     /// The body of [`Backend::start`]: the owner thread that forks, the pid
     /// report and the readiness poll.
     ///
@@ -765,7 +806,7 @@ impl OpenAiChildBackend {
                             "the start was stopped before it became ready on port {current_port}"
                         )));
                     }
-                    return Ok(ready);
+                    return Ok(self.restore_ready(addr, &fingerprint, ready).await);
                 }
                 Readiness::Ended { exit, by_request } => {
                     let end = AttemptEnd { exit, by_request };
@@ -1531,6 +1572,36 @@ impl OpenAiChildBackend {
             // there is nothing this call could stop.
             return Ok(());
         };
+        if let RunState::Running { addr, .. } = self.state() {
+            if let Some(save) = self.profile.save.as_ref() {
+                if let Some(slots) = self.profile.slots.as_ref() {
+                    let fingerprint = self.launch.borrow().as_ref().map(|launch| launch.fingerprint.clone());
+                    if let Some(fingerprint) = fingerprint {
+                        let outcome = super::save::save_slots(
+                            addr,
+                            save,
+                            slots,
+                            &self.save_dir(),
+                            &super::save::file_prefix(&fingerprint),
+                            self.bounds.probe,
+                        )
+                        .await;
+                        if let Some(line) = super::save::save_line(&outcome, save.bound_s, save.min_tokens) {
+                            self.log_line(&line);
+                        }
+                        self.save_totals
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .add(&outcome);
+                    }
+                }
+            } else {
+                self.log_line(&format!(
+                    "conversation save: not saved: profile {} has no save API",
+                    self.profile.name
+                ));
+            }
+        }
         match request_stop(&tx, self.bounds.stop).await {
             None => {
                 // The owner thread is gone (it stops its child on its way
