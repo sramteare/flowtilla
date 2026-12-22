@@ -2318,17 +2318,25 @@ fn metrics_of(boot: &Boot, deadline: Instant) -> Value {
     serde_json::from_slice(&reply.body).unwrap_or(Value::Null)
 }
 
-/// Wait (bounded by `deadline`) until `/metrics` `totals.requests` reads `want`; the last read
-/// comes back either way.
+/// Wait until `/metrics` `totals.requests` reads `want`, at most [`SETTLE_WAIT`] (and never past
+/// `deadline`); the last READABLE body comes back either way, so a wrong count names itself.
 fn metrics_at(boot: &Boot, deadline: Instant, want: u64) -> Value {
+    let until = deadline.min(Instant::now() + SETTLE_WAIT);
+    let mut last = Value::Null;
     loop {
         let body = metrics_of(boot, deadline);
-        if body["totals"]["requests"].as_u64() == Some(want) || Instant::now() >= deadline {
-            return body;
+        if !body.is_null() {
+            last = body;
+        }
+        if last["totals"]["requests"].as_u64() == Some(want) || Instant::now() >= until {
+            return last;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// How long [`metrics_at`] waits for the accounting to settle: one small file write per request.
+const SETTLE_WAIT: Duration = Duration::from_secs(10);
 
 /// The history row ids `/metrics` lists, sorted.
 fn row_ids(body: &Value) -> Vec<String> {
