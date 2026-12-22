@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::time::Duration;
 
 use flowtilla_config::profile::CardIndexSpace;
 use flowtilla_config::schema::ModelSpec;
@@ -934,6 +935,11 @@ pub trait Backend: Send + Sync + 'static {
     /// engine that has no such API (every backend but an `openai_child` one whose profile has a save block).
     fn conversation_saves(&self) -> Option<SaveTotals> {
         None
+    }
+
+    /// The time this backend's stop may spend before its own stop ladder (P6.11's save).
+    fn stop_extra(&self) -> Duration {
+        Duration::ZERO
     }
 
     /// Why the engine's process last ended, if it ever died on its own.

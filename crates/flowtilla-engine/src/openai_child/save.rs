@@ -99,6 +99,11 @@ async fn read_slot_rows(addr: SocketAddr, slots: &Endpoint, probe_bound: Duratio
     Ok(rows)
 }
 
+fn dedup_slot_rows(mut rows: Vec<SlotRow>) -> Vec<SlotRow> {
+    rows.dedup_by_key(|row| row.id);
+    rows
+}
+
 fn unread_save(started: Instant, error: String) -> SaveOutcome {
     SaveOutcome {
         saved: Vec::new(),
@@ -137,7 +142,7 @@ pub(crate) async fn save_slots(
         unread: None,
     };
     let rows = match read_slot_rows(addr, slots, probe_bound).await {
-        Ok(rows) => rows,
+        Ok(rows) => dedup_slot_rows(rows),
         Err(error) => return unread_save(started, error),
     };
     for (index, row) in rows.iter().enumerate() {
@@ -235,8 +240,8 @@ pub(crate) async fn restore_slots(
     probe_bound: Duration,
 ) -> RestoreOutcome {
     let started = Instant::now();
+    let deadline = started + Duration::from_secs(save.bound_s);
     let stale = remove_stale(dir, prefix);
-    let deadline = Instant::now() + Duration::from_secs(save.bound_s);
     let mut outcome = RestoreOutcome {
         restored: Vec::new(),
         failed: Vec::new(),
@@ -249,7 +254,7 @@ pub(crate) async fn restore_slots(
         return outcome;
     }
     let rows = match read_slot_rows(addr, slots, probe_bound).await {
-        Ok(rows) => rows,
+        Ok(rows) => dedup_slot_rows(rows),
         Err(error) => return unread_restore(started, stale, error),
     };
     for (index, row) in rows.iter().enumerate() {
@@ -348,9 +353,11 @@ pub(crate) fn save_line(outcome: &SaveOutcome, _bound_s: u64, min_tokens: u32) -
 
 pub(crate) fn restore_line(outcome: &RestoreOutcome) -> Option<String> {
     if let Some(error) = &outcome.unread {
-        return Some(format!(
-            "conversation restore: not restored: the slot table did not read: {error}"
-        ));
+        let mut line = format!("conversation restore: not restored: the slot table did not read: {error}");
+        if outcome.stale > 0 {
+            let _ = write!(line, "; removed {} stale save files", outcome.stale);
+        }
+        return Some(line);
     }
     if outcome.restored.is_empty() && outcome.failed.is_empty() && outcome.stale == 0 {
         return None;
@@ -383,6 +390,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::backend::SlotLive;
 
     #[test]
     fn file_prefix_is_stable_lowercase_hex() {
@@ -422,6 +430,43 @@ mod tests {
         assert!(dir.join("0000000000000000-slot2.bin").is_dir());
         assert_eq!(remove_stale(&dir.join("missing"), prefix), 0);
         std::fs::remove_dir_all(&dir).unwrap_or_else(|error| panic!("the unit-test folder is removed: {error}"));
+    }
+
+    #[test]
+    fn duplicate_slot_rows_keep_the_first_of_each_id() {
+        let row = |id, n_ctx| SlotRow {
+            owner: None,
+            live: SlotLive::default(),
+            id,
+            busy: false,
+            n_ctx,
+            n_past: 0,
+        };
+        let rows = dedup_slot_rows(vec![row(1, 10), row(1, 99), row(2, 20)]);
+        let kept: Vec<(u32, u64)> = rows.iter().map(|row| (row.id, u64::from(row.n_ctx))).collect();
+        assert_eq!(ids(&kept), "1, 2");
+        assert_eq!(tokens(&kept), 30);
+        assert_eq!(format!("{kept:?}"), "[(1, 10), (2, 20)]");
+    }
+
+    #[test]
+    fn restore_line_unread_appends_stale_cleanup() {
+        let mut outcome = RestoreOutcome {
+            restored: Vec::new(),
+            failed: Vec::new(),
+            stale: 2,
+            elapsed: Duration::ZERO,
+            unread: Some("boom".to_string()),
+        };
+        assert_eq!(
+            restore_line(&outcome).as_deref(),
+            Some("conversation restore: not restored: the slot table did not read: boom; removed 2 stale save files")
+        );
+        outcome.stale = 0;
+        assert_eq!(
+            restore_line(&outcome).as_deref(),
+            Some("conversation restore: not restored: the slot table did not read: boom")
+        );
     }
 
     #[test]

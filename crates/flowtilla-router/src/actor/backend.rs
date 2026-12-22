@@ -13,6 +13,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use flowtilla_engine::backend::{
     Backend, CacheFigures, EngineView, Exit, Forwarded, Generation as EngineGeneration, Health, LaunchSpec, Metrics,
@@ -127,6 +128,9 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// Forwards [`Backend::conversation_saves`].
     fn conversation_saves(&self) -> Option<SaveTotals>;
 
+    /// Forwards [`Backend::stop_extra`].
+    fn stop_extra(&self) -> Duration;
+
     /// [`Backend::death_note`]: why the replica's engine last ended on its
     /// own, if it ever died. Synchronous, like the trait's own: no op, no
     /// deadline. The actor reads it when a process exit arrives unasked and
@@ -213,6 +217,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn conversation_saves(&self) -> Option<SaveTotals> {
         Backend::conversation_saves(self)
+    }
+
+    fn stop_extra(&self) -> Duration {
+        Backend::stop_extra(self)
     }
 
     fn answer_now_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>> {

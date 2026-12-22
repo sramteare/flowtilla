@@ -4,13 +4,14 @@ mod fake;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use fake::{fixture, sse_steps, start, Route, Step};
 use flowtilla_config::profile::{parse_profiles, EngineProfile};
 use flowtilla_engine::backend::{Backend, Generation, LaunchSpec};
 use flowtilla_engine::generate::Lease;
-use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
+use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend, RunState};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::signal;
 use flowtilla_engine::process::stop::StopBounds;
@@ -643,8 +644,10 @@ fn slots_reply() -> fake::Resp {
 }
 
 fn launch_prefix(backend: &OpenAiChildBackend) -> String {
-    let fingerprint = backend.launch_fingerprint();
-    let hash = format!("{:x}", Sha256::digest(fingerprint.as_bytes()));
+    let identity = backend
+        .save_identity()
+        .unwrap_or_else(|| panic!("the started launch has a save identity"));
+    let hash = format!("{:x}", Sha256::digest(identity.as_bytes()));
     hash[..16].to_string()
 }
 
@@ -1097,6 +1100,88 @@ async fn conversation_saves_counts_for_a_save_profile_only() {
             panic!("the plain profile still stops: {error}");
         }
         assert!(wait_gone(plain_pid).await, "the plain stopped pid is gone");
+    };
+    bounded!(run);
+}
+
+#[test]
+fn stop_extra_is_the_save_bound_for_a_save_profile_only() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/openai_child_forward/stop_extra");
+    let test_bounds = bounds(Duration::from_secs(10), Duration::from_secs(10));
+    let save_backend = OpenAiChildBackend::new(
+        profile("forwardbd", &["sh", "-c", "sleep 600"], &save_extra(7, 1024)),
+        dir.clone(),
+        "replica",
+    )
+    .with_bounds(test_bounds);
+    let plain_backend = OpenAiChildBackend::new(
+        profile("forwardbd", &["sh", "-c", "sleep 600"], &Value::Null),
+        dir,
+        "replica",
+    )
+    .with_bounds(test_bounds);
+    assert_eq!(
+        Backend::stop_extra(&save_backend),
+        Duration::from_secs(7) + test_bounds.probe
+    );
+    assert_eq!(Backend::stop_extra(&plain_backend), Duration::ZERO);
+}
+
+#[tokio::test]
+async fn a_stop_before_ready_saves_nothing() {
+    let run = async {
+        let fake = start(vec![Route::get(
+            "/health",
+            vec![vec![Step::Send(fixture("llama_server/health_loading.resp"))]],
+        )]);
+        let dir = scratch("a_stop_before_ready_saves_nothing");
+        let mut test_bounds = bounds(Duration::from_secs(10), Duration::from_secs(10));
+        test_bounds.ready = Duration::from_secs(30);
+        let backend = Arc::new(
+            OpenAiChildBackend::new(
+                profile("forwardbd", &["sh", "-c", "sleep 600"], &save_extra(10, 1024)),
+                dir,
+                "replica",
+            )
+            .with_bounds(test_bounds),
+        );
+        let (report, _spawn_rx) = spawn_report();
+        let launch = spec(fake.port);
+        let start_backend = Arc::clone(&backend);
+        let start_task =
+            tokio::spawn(async move { start_backend.start(&launch, Generation(1), report.into_report()).await });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            if let RunState::Running { pid, .. } = backend.state() {
+                break pid;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the child reached Running: {}",
+                seen_list(&fake.requests())
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let _guard = KillGuard::new(pid);
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the loading child still stops: {error}");
+        }
+        let start_result = bounded!(start_task).unwrap_or_else(|error| panic!("the start task joins: {error}"));
+        assert!(start_result.is_err(), "the loading start was stopped");
+        let seen = fake.requests();
+        assert!(
+            !seen
+                .iter()
+                .any(|request| request.method == "GET" && request.path == "/slots"),
+            "a stop before ready does not read slots: {}",
+            seen_list(&seen)
+        );
+        assert!(
+            !seen.iter().any(|request| request.method == "POST"),
+            "a stop before ready does not save: {}",
+            seen_list(&seen)
+        );
+        assert_eq!(backend.save_totals(), flowtilla_engine::backend::SaveTotals::default());
     };
     bounded!(run);
 }

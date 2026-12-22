@@ -10,11 +10,13 @@ LOW review findings that did not block a commit. Newest first.
   reply: an under-minimum slot's file is written by the engine and then deleted.
 - LOW: the restore runs before the start reports ready, so a start with saved slots takes up to bound_s longer.
 - LOW: save files of a model that is removed from the config stay in its folder; only the next start of the same
-  replica removes other fingerprints' files.
+  model removes other save identities' files.
 - LOW: the tests stand in for llama-server's own file write (the fake engine does not write the file); the live
   check is a llama-server restart with a long conversation whose next turn reads its cache.
-- LOW: the crate-private SaveOutcome lives in flowtilla-engine's backend.rs beside SaveTotals, because the module
-  cycle check counts SaveTotals' inherent impl in openai_child/save.rs as an edge back to backend.rs.
+- LOW: a save reply with no token count is kept as saved with 0 tokens (an engine that reports none would otherwise keep nothing).
+- LOW: a failed delete of an under-minimum file is ignored; the file stays and may be restored.
+- LOW: the crate-private SaveOutcome remains in flowtilla-engine's backend.rs beside SaveTotals; `SaveTotals::add`
+  in openai_child/save.rs is the edge the module cycle check counts back to backend.rs.
 
 ## Services: speech-to-text (2026-12-22, P6.10 slice 2b)
 

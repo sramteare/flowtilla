@@ -381,7 +381,7 @@ The profile is data only (`flowtilla-config`'s `profile.rs`): no I/O, no process
 parsing and checking what a profile says. An `if` in a profile means it should have been a code adapter (plan §6,
 LB1). Its `argv` and `env` words are templates carrying exactly eight placeholders — `{model_path}`, `{port}`,
 `{alias}`, `{cards}`, `{free_vram_mib}`, `{n_cards}`, `{shares}`, `{save_dir}` — which the adapter fills at launch.
-`{save_dir}` is the eighth argv/env placeholder: the replica's save folder, `<log dir>/slot-saves/<replica>`,
+`{save_dir}` is the eighth argv/env placeholder: the model's save folder, `<log dir>/slot-saves/<model>`,
 created at start when the profile saves.
 `{free_vram_mib}` is handed in by the router from its hardware snapshot, because the engine crate may not read the
 hardware (plan §3). `{n_cards}` is the number of cards in the launch, decimal, and `{shares}` the per-card shares
@@ -421,10 +421,10 @@ P0b: "Basalt v2 config files unchanged").
 **Conversation save (P6.11).** Flowtilla only: Python drives Basalt alone.
 An `openai_child` profile may carry `save` with `save_path` and `restore_path`, both required to start with `/`, contain `{slot}` and carry no other `{...}` placeholder; `bound_s` is 1 to 3600 (default 60), `min_tokens` is 0 or more (default 1024), and a profile with `save` must have `slots`.
 The built-in `llama_server` profile passes `--slot-save-path {save_dir}` and carries that block, so every llama-server model saves by default; a file-defined profile of the same name without the block turns it off.
-At every stop of such an engine (unload, evict, and the restart, shrink and swap paths that call them), before the stop signal, the backend reads the slot table and POSTs save for each slot under one `bound_s` deadline.
-Each body is `{"filename": "<first 16 hex of SHA-256 of the launch fingerprint>-slot<id>.bin"}`; a reply whose token count is under `min_tokens` has its file deleted, and a save never changes the stop.
+At every stop of such an engine that answered ready (unload, evict, and the restart, shrink and swap paths that call them), before the stop signal, the backend reads the slot table and POSTs save for each slot under one `bound_s` deadline.
+Each body is `{"filename": "<first 16 hex of SHA-256 of the card-free save identity>-slot<id>.bin"}`; a reply whose token count is under `min_tokens` has its file deleted, and a save never changes the stop.
 The engine log records `conversation save: saved N conversations (slots ...; T tokens) in Xs`, a partial line naming each slot that was not saved and why, `nothing to keep`, or `not saved: the slot table did not read: ...`; a profile without save logs `conversation save: not saved: profile <name> has no save API`.
-At the next start, once the engine is ready and before the start returns, the backend removes save files of other fingerprints (another model, words or cards); if the current fingerprint's file exists, it restores each slot that has one under the same bound, then deletes the file, and a refused restore also deletes it.
+At the next start, inside readiness and before the start reports ready, the backend removes save files of other save identities (another model or words); if the current save identity's file exists, it restores each slot that has one under the same bound, then deletes the file, and a refused restore also deletes it. The restore happens inside readiness, before the start reports ready; the save prefix is the launch fingerprint without the cards, so a model brought back on other cards restores; only an engine that answered ready is saved; and a router shutdown's bounds grow by the save bound for such engines.
 One `conversation restore:` line is logged when anything was restored, refused or removed; llama-server reuses a restored slot for the next turn by its longest-common-prefix slot choice, and the router does no matching.
 For models whose engine saves, `/metrics` gains per-model (`model_name`) counters `flowtilla_conversation_saves_total`, `flowtilla_conversation_save_failures_total`, `flowtilla_conversation_saved_tokens_total` and `flowtilla_conversation_save_seconds_total`; the JSON engine block has `conversation_saves {saved, failed, tokens, seconds}`.
 llama-server has the save API; vLLM has no save endpoint, only launch-time KV connectors such as LMCache; SGLang has no endpoint, its HiCache with a file storage backend writes to disk itself; Maya has no route, its engine parks conversations in its own folder; Basalt writes conversations to disk itself, unchanged.

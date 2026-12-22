@@ -191,6 +191,31 @@ struct StartPlan {
     port: u16,
     /// The stable launch fingerprint.
     fingerprint: String,
+    save_identity: String,
+}
+
+type StartParts = (RunState, u64, Vec<String>, Vec<(String, String)>, u16, String, String);
+
+impl StartPlan {
+    fn into_parts(self) -> StartParts {
+        (
+            self.prior,
+            self.stops_seen,
+            self.argv,
+            self.env,
+            self.port,
+            self.fingerprint,
+            self.save_identity,
+        )
+    }
+}
+
+struct AtomicReset<'a>(&'a AtomicBool);
+
+impl Drop for AtomicReset<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 /// The internal attempt-end channel and the promotion flag of one launch.
@@ -200,6 +225,8 @@ struct AttemptWatch {
     /// True once readiness has been accepted: later deaths are public.
     promoted: Arc<AtomicBool>,
 }
+
+type ReadinessLaunch<'a> = (&'a [u32], &'a str);
 
 /// BP2's retry state (plan §6 P1): whether the port is the adapter's own
 /// choice, how many launches this start has made, and the ports it tried —
@@ -369,6 +396,9 @@ pub struct OpenAiChildBackend {
     /// address-in-use death can tell an unload or evict happened in the gap
     /// (BP2 M1).
     stops: AtomicU64,
+    restoring: AtomicBool,
+    saving: AtomicBool,
+    no_save_logged: AtomicBool,
     /// Bounds a test shrank; `None` runs on the production constants.
     bounds: LifeBounds,
     /// A test-only pause between a retry's re-claim and its next spawn (BP2 M2).
@@ -391,6 +421,7 @@ pub struct OpenAiChildBackend {
 struct Launch {
     /// The rendered argv + env + cwd of the launch.
     fingerprint: String,
+    save_identity: String,
     /// The model file the spec named.
     model_path: PathBuf,
     /// The name the engine serves the model under: the rendered `--alias`
@@ -412,7 +443,7 @@ pub fn ready_gap(stamp_micros: u64, now_micros: u64) -> Duration {
 /// The rendered launch (argv, env, chosen port, fingerprint) or the `Start`
 /// text of the refusal — everything [`OpenAiChildBackend::plan_launch`]
 /// answers, kept out of its signature for clarity.
-type LaunchPlan = Result<(Vec<String>, Vec<(String, String)>, u16, String), String>;
+type LaunchPlan = Result<(Vec<String>, Vec<(String, String)>, u16, String, String), String>;
 
 /// The rendered argv/env of a RELAUNCH on a fresh port (BP2 retry):
 /// [`OpenAiChildBackend::render_relaunch`]'s answer — the `LaunchPlan`'s
@@ -446,6 +477,9 @@ impl OpenAiChildBackend {
             last_reported: AtomicU64::new(0),
             last_generation: AtomicU64::new(0),
             stops: AtomicU64::new(0),
+            restoring: AtomicBool::new(false),
+            saving: AtomicBool::new(false),
+            no_save_logged: AtomicBool::new(false),
             bounds: LifeBounds::production(),
             retry_gap: None,
             save_totals,
@@ -492,6 +526,12 @@ impl OpenAiChildBackend {
     #[must_use]
     pub fn save_totals(&self) -> SaveTotals {
         *self.save_totals.borrow()
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn save_identity(&self) -> Option<String> {
+        self.launch.borrow().as_ref().map(|launch| launch.save_identity.clone())
     }
 
     fn log_line(&self, line: &str) {
@@ -598,7 +638,17 @@ impl OpenAiChildBackend {
             &render_env(&self.profile, &named)?,
             launch_cwd(&self.profile).as_deref(),
         );
-        Ok((argv, env, port, fingerprint))
+        let save_spec = named
+            .clone()
+            .with_cards(vec![0])
+            .with_shares(Vec::new())
+            .with_free_vram_mib(Vec::new());
+        let save_identity = fingerprint_of(
+            &render_argv(&self.profile, &save_spec)?,
+            &render_env(&self.profile, &save_spec)?,
+            launch_cwd(&self.profile).as_deref(),
+        );
+        Ok((argv, env, port, fingerprint, save_identity))
     }
 
     /// Claim the backend and plan the launch: the atomic claim (before any
@@ -641,7 +691,7 @@ impl OpenAiChildBackend {
                 generation.0
             )));
         }
-        let (argv, env, port, fingerprint) = match self.plan_launch(spec) {
+        let (argv, env, port, fingerprint, save_identity) = match self.plan_launch(spec) {
             Ok(plan) => plan,
             Err(note) => {
                 self.run.send(prior).ok();
@@ -655,17 +705,29 @@ impl OpenAiChildBackend {
             env,
             port,
             fingerprint,
+            save_identity,
         })
     }
 
-    async fn restore_ready(&self, addr: SocketAddr, fingerprint: &str, ready: Ready) -> Ready {
+    async fn restore_ready(&self, addr: SocketAddr, save_identity: &str) {
         if let (Some(save), Some(slots)) = (self.profile.save.as_ref(), self.profile.slots.as_ref()) {
+            if self
+                .restoring
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
+            }
+            let _restoring = AtomicReset(&self.restoring);
+            if self.saving.load(Ordering::SeqCst) {
+                return;
+            }
             let outcome = super::save::restore_slots(
                 addr,
                 save,
                 slots,
                 &self.save_dir(),
-                &super::save::file_prefix(fingerprint),
+                &super::save::file_prefix(save_identity),
                 self.bounds.probe,
             )
             .await;
@@ -673,7 +735,6 @@ impl OpenAiChildBackend {
                 self.log_line(&line);
             }
         }
-        ready
     }
 
     /// The body of [`Backend::start`]: the owner thread that forks, the pid
@@ -692,14 +753,8 @@ impl OpenAiChildBackend {
         generation: Generation,
         mut on_spawn: SpawnReport,
     ) -> EngineResult<Ready> {
-        let StartPlan {
-            prior,
-            stops_seen,
-            argv,
-            env,
-            port,
-            fingerprint,
-        } = self.claim_and_plan(spec, generation)?;
+        let (prior, stops_seen, argv, env, port, fingerprint, save_identity) =
+            self.claim_and_plan(spec, generation)?.into_parts();
         if let Err(error) = self.create_save_dir() {
             self.run.send(prior.clone()).ok();
             return Err(error);
@@ -781,7 +836,7 @@ impl OpenAiChildBackend {
                     "the start was stopped before it became ready on port {current_port}"
                 )));
             }
-            self.record_launch(spec, fingerprint.as_str(), &mut launch_recorded);
+            self.record_launch(spec, fingerprint.as_str(), &save_identity, &mut launch_recorded);
             // The pid tree is reported for EVERY launch, the relaunches
             // included (BP2): `SpawnReport` is `FnMut` for exactly this — the
             // router's registry replaces a same-generation tree
@@ -791,10 +846,15 @@ impl OpenAiChildBackend {
                 pids: pids.clone(),
                 generation,
             });
-            match self
-                .wait_until_ready(addr, &pids, &mut guard, deadline, attempt_rx, promoted)
-                .await
-            {
+            let readiness = self.wait_until_ready(
+                addr,
+                (&pids, &save_identity),
+                &mut guard,
+                deadline,
+                attempt_rx,
+                promoted,
+            );
+            match readiness.await {
                 Readiness::Ready(ready) => {
                     if self.stops.load(Ordering::SeqCst) != stops_seen {
                         let _ = request_stop(&guard.tx, self.bounds.stop).await;
@@ -802,7 +862,7 @@ impl OpenAiChildBackend {
                             "the start was stopped before it became ready on port {current_port}"
                         )));
                     }
-                    return Ok(self.restore_ready(addr, &fingerprint, ready).await);
+                    return Ok(ready);
                 }
                 Readiness::Ended { exit, by_request } => {
                     let end = AttemptEnd { exit, by_request };
@@ -832,13 +892,14 @@ impl OpenAiChildBackend {
 
     /// Record the launch once, after its first child exists: the fingerprint
     /// and served name render from the spec, never the picked port.
-    fn record_launch(&self, spec: &LaunchSpec, fingerprint: &str, recorded: &mut bool) {
+    fn record_launch(&self, spec: &LaunchSpec, fingerprint: &str, save_identity: &str, recorded: &mut bool) {
         if *recorded {
             return;
         }
         self.launch
             .send(Some(Launch {
                 fingerprint: fingerprint.to_string(),
+                save_identity: save_identity.to_string(),
                 model_path: PathBuf::from(spec.model_path.as_str()),
                 served: spec.alias.clone().unwrap_or_else(|| spec.model.clone()),
             }))
@@ -1171,12 +1232,13 @@ impl OpenAiChildBackend {
     async fn wait_until_ready(
         &self,
         addr: SocketAddr,
-        tree: &[u32],
+        launch: ReadinessLaunch<'_>,
         guard: &mut StopOnDrop,
         deadline: tokio::time::Instant,
         attempt_rx: watch::Receiver<Option<AttemptEnd>>,
         promoted: Arc<AtomicBool>,
     ) -> Readiness {
+        let (tree, save_identity) = launch;
         let bounds = self.bounds;
         loop {
             let attempt = attempt_rx.borrow().clone();
@@ -1254,6 +1316,7 @@ impl OpenAiChildBackend {
                             },
                             None => (1, 0),
                         };
+                        self.restore_ready(addr, save_identity).await;
                         // (M1) The hand-over is the LAST thing readiness does: a
                         // start future dropped DURING the `/slots` read above still
                         // owes its stop, and gets it.
@@ -1568,32 +1631,13 @@ impl OpenAiChildBackend {
             // there is nothing this call could stop.
             return Ok(());
         };
-        if let RunState::Running { addr, .. } = self.state() {
-            if let Some(save) = self.profile.save.as_ref() {
-                if let Some(slots) = self.profile.slots.as_ref() {
-                    let fingerprint = self.launch.borrow().as_ref().map(|launch| launch.fingerprint.clone());
-                    if let Some(fingerprint) = fingerprint {
-                        let outcome = super::save::save_slots(
-                            addr,
-                            save,
-                            slots,
-                            &self.save_dir(),
-                            &super::save::file_prefix(&fingerprint),
-                            self.bounds.probe,
-                        )
-                        .await;
-                        if let Some(line) = super::save::save_line(&outcome, save.bound_s, save.min_tokens) {
-                            self.log_line(&line);
-                        }
-                        self.save_totals.send_modify(|totals| totals.add(&outcome));
-                    }
-                }
-            } else {
-                self.log_line(&format!(
-                    "conversation save: not saved: profile {} has no save API",
-                    self.profile.name
-                ));
-            }
+        if let RunState::Running {
+            addr,
+            ready_since: Some(_),
+            ..
+        } = self.state()
+        {
+            self.save_ready(addr).await;
         }
         match request_stop(&tx, self.bounds.stop).await {
             None => {
@@ -1612,6 +1656,52 @@ impl OpenAiChildBackend {
             }
             outcome => end_outcome_to_result(outcome, whole_secs(self.bounds.stop_bound())),
         }
+    }
+
+    async fn save_ready(&self, addr: SocketAddr) {
+        if self.restoring.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(save) = self.profile.save.as_ref() else {
+            if !self.no_save_logged.swap(true, Ordering::SeqCst) {
+                self.log_line(&format!(
+                    "conversation save: not saved: profile {} has no save API",
+                    self.profile.name
+                ));
+            }
+            return;
+        };
+        let Some(slots) = self.profile.slots.as_ref() else {
+            return;
+        };
+        if self
+            .saving
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let _saving = AtomicReset(&self.saving);
+        if self.restoring.load(Ordering::SeqCst) {
+            return;
+        }
+        let save_identity = self.launch.borrow().as_ref().map(|launch| launch.save_identity.clone());
+        let Some(save_identity) = save_identity else {
+            return;
+        };
+        let outcome = super::save::save_slots(
+            addr,
+            save,
+            slots,
+            &self.save_dir(),
+            &super::save::file_prefix(&save_identity),
+            self.bounds.probe,
+        )
+        .await;
+        if let Some(line) = super::save::save_line(&outcome, save.bound_s, save.min_tokens) {
+            self.log_line(&line);
+        }
+        self.save_totals.send_modify(|totals| totals.add(&outcome));
     }
 
     /// The body of [`Backend::health`]: the profile's health probe for a live
@@ -2082,6 +2172,12 @@ impl Backend for OpenAiChildBackend {
         self.profile.save.as_ref().map(|_| self.save_totals())
     }
 
+    fn stop_extra(&self) -> Duration {
+        self.profile.save.as_ref().map_or(Duration::ZERO, |save| {
+            Duration::from_secs(save.bound_s).saturating_add(self.bounds.probe)
+        })
+    }
+
     /// Start the engine: atomically claim this backend (`Starting`), refuse a
     /// second process, a concurrent start and a reused generation, pick the
     /// port the router did not name and render the profile's argv/env from it
@@ -2386,7 +2482,7 @@ mod tests {
     /// has nothing to compare, so the refusal is the failure.
     fn planned(backend: &OpenAiChildBackend, spec: &LaunchSpec) -> (Vec<String>, String) {
         match backend.plan_launch(spec) {
-            Ok((argv, _env, _port, fingerprint)) => (argv, fingerprint),
+            Ok((argv, _env, _port, fingerprint, _save_identity)) => (argv, fingerprint),
             Err(note) => panic!("the launch plans: {note}"),
         }
     }
@@ -2405,6 +2501,28 @@ mod tests {
     /// under test here), no alias.
     fn alias_spec() -> LaunchSpec {
         LaunchSpec::new("m", "/m/x.gguf").with_port(Some(18123))
+    }
+
+    #[test]
+    fn the_save_prefix_ignores_the_cards() {
+        let mut backend = alias_backend();
+        backend
+            .profile
+            .env
+            .push(("CUDA_VISIBLE_DEVICES".to_string(), "{cards}".to_string()));
+        let Ok((_, _, _, first_fingerprint, first_save)) = backend.plan_launch(&alias_spec().with_cards(vec![1]))
+        else {
+            panic!("the first launch plans");
+        };
+        let Ok((_, _, _, second_fingerprint, second_save)) = backend.plan_launch(&alias_spec().with_cards(vec![3]))
+        else {
+            panic!("the second launch plans");
+        };
+        assert_ne!(
+            first_fingerprint, second_fingerprint,
+            "the cards remain in the launch fingerprint"
+        );
+        assert_eq!(first_save, second_save, "the save identity ignores the cards");
     }
 
     #[test]
