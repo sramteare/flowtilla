@@ -2,12 +2,14 @@ use std::time::Duration;
 
 use flowtilla_config::schema::ModelKind;
 use flowtilla_hw::hardware::{CardReading, Snapshot};
-use flowtilla_router::bounds::QUEUE_DEADLINE;
+use flowtilla_router::bounds::{QUEUE_DEADLINE, WORKER_BACKOFF_S};
+use flowtilla_router::choice;
 use flowtilla_router::core::state::Config;
 use flowtilla_router::core::types::{
-    Card, Effect, Event, ModelId, OpId, OpKind, OpResult, ReplicaId, TurnId, TurnState,
+    Card, Effect, Event, ModelId, OpId, OpKind, OpResult, ReplicaId, Turn, TurnId, TurnKind, TurnState,
 };
 use flowtilla_router::driver::Driver;
+use flowtilla_router::records::RequestSummary;
 
 mod common;
 
@@ -75,30 +77,69 @@ fn placed_on(driver: &mut Driver, name: &str, card: Card, budget: Option<u64>) -
     (model, replica)
 }
 
-fn sample_two(driver: &mut Driver, free_mib: [Option<u64>; 2], total_mib: [Option<u64>; 2]) {
-    let [free_zero, free_one] = free_mib;
-    let [total_zero, total_one] = total_mib;
+fn sample_cards(driver: &mut Driver, free_mib: &[Option<u64>], total_mib: &[Option<u64>]) {
     let snapshot = Snapshot {
         taken_at: driver.now(),
-        cards: vec![
-            CardReading {
-                nvml_index: 0,
-                cuda_index: Some(0),
-                total_mib: total_zero,
-                free_mib: free_zero,
-                processes: None,
-            },
-            CardReading {
-                nvml_index: 1,
-                cuda_index: Some(1),
-                total_mib: total_one,
-                free_mib: free_one,
-                processes: None,
-            },
-        ],
+        cards: free_mib
+            .iter()
+            .zip(total_mib)
+            .enumerate()
+            .map(|(index, (free, total))| {
+                let Ok(index) = u32::try_from(index) else {
+                    panic!("card index does not fit u32");
+                };
+                CardReading {
+                    nvml_index: index,
+                    cuda_index: Some(index),
+                    total_mib: *total,
+                    free_mib: *free,
+                    processes: None,
+                }
+            })
+            .collect(),
         available_ram_mib: Some(64 * 1_024),
     };
     driver.step(Event::Hw(snapshot));
+}
+
+fn sample_one(driver: &mut Driver, free_mib: [Option<u64>; 1], total_mib: [Option<u64>; 1]) {
+    sample_cards(driver, &free_mib, &total_mib);
+}
+
+fn sample_two(driver: &mut Driver, free_mib: [Option<u64>; 2], total_mib: [Option<u64>; 2]) {
+    sample_cards(driver, &free_mib, &total_mib);
+}
+
+fn sample_three(driver: &mut Driver, free_mib: [Option<u64>; 3], total_mib: [Option<u64>; 3]) {
+    sample_cards(driver, &free_mib, &total_mib);
+}
+
+fn queue_turn(driver: &mut Driver, model: ModelId) -> TurnId {
+    let now = driver.now();
+    let core = driver.core_mut();
+    let turn = core.next_turn();
+    core.turns.insert(
+        turn,
+        Turn {
+            model,
+            kind: TurnKind::Request,
+            holds: false,
+            own_generation: false,
+            state: TurnState::Queued {
+                at: now,
+                deadline: now + QUEUE_DEADLINE,
+            },
+            error: None,
+            session: None,
+            prefix: String::new(),
+            live: None,
+        },
+    );
+    core.queue.push_back(turn);
+    if core.next_deadline.is_none() {
+        core.next_deadline = Some(now + WORKER_BACKOFF_S);
+    }
+    turn
 }
 
 fn open_op(driver: &Driver) -> Option<(OpId, OpKind)> {
@@ -144,6 +185,34 @@ fn chat(driver: &mut Driver, model: ModelId) -> TurnId {
     turn
 }
 
+fn end_with_summary(driver: &mut Driver, turn: TurnId, slot: u32, prompt: u32, output: u32) {
+    let (replica, generation) = {
+        let core = driver.core();
+        let Some(current) = core.turns.get(&turn) else {
+            panic!("missing turn {turn:?}");
+        };
+        match &current.state {
+            TurnState::Running {
+                replica, generation, ..
+            } => (*replica, *generation),
+            TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => {
+                panic!("turn {turn:?} is not running")
+            }
+        }
+    };
+    driver.step(Event::RequestEnded {
+        turn,
+        replica,
+        generation,
+        summary: Some(Box::new(RequestSummary {
+            slot: Some(slot),
+            prompt_tokens: prompt,
+            output_tokens: output,
+            ..RequestSummary::default()
+        })),
+    });
+}
+
 fn is_running(driver: &Driver, turn: TurnId) -> bool {
     matches!(
         driver.core().turns.get(&turn).map(|turn| &turn.state),
@@ -176,14 +245,18 @@ fn has_op(ops: &[(ReplicaId, OpKind)], replica: ReplicaId, kind: OpKind) -> bool
         .any(|(candidate_replica, candidate_kind)| *candidate_replica == replica && *candidate_kind == kind)
 }
 
-fn busy_setup() -> (Driver, ModelId, TurnId, TurnId) {
-    let mut driver = service_driver(true);
+fn busy_setup_with_services(services: bool) -> (Driver, ModelId, TurnId, TurnId) {
+    let mut driver = service_driver(services);
     sample_two(&mut driver, [Some(90_000), Some(90_000)], [Some(97_887), Some(97_887)]);
     let (llm_zero, _) = resident_on(&mut driver, "llm-zero", 0, None);
     let (llm_one, _) = resident_on(&mut driver, "llm-one", 1, None);
     let first = chat(&mut driver, llm_zero);
     let second = chat(&mut driver, llm_one);
     (driver, llm_zero, first, second)
+}
+
+fn busy_setup() -> (Driver, ModelId, TurnId, TurnId) {
+    busy_setup_with_services(true)
 }
 
 fn finish_busy(mut driver: Driver, first: TurnId, second: TurnId) -> BusyService {
@@ -239,10 +312,19 @@ fn a_waiting_service_never_drains_a_busy_llm() {
 
 #[test]
 fn a_service_takes_the_idle_card() {
-    let mut driver = service_driver(true);
+    let mut driver = Driver::new(Config {
+        co_resident: true,
+        services: true,
+        swap_fewest_tokens: true,
+        ..Config::default()
+    });
     sample_two(&mut driver, [Some(90_000), Some(90_000)], [Some(97_887), Some(97_887)]);
     let (busy, busy_replica) = resident_on(&mut driver, "busy", 0, None);
     let (idle, idle_replica) = resident_on(&mut driver, "idle", 1, None);
+    let busy_first = chat(&mut driver, busy);
+    end_with_summary(&mut driver, busy_first, 1, 10, 0);
+    let idle_first = chat(&mut driver, idle);
+    end_with_summary(&mut driver, idle_first, 1, 1000, 0);
     let busy_turn = chat(&mut driver, busy);
     let (service, service_replica, _) = placed(&mut driver, "service", &[&[0], &[1]]);
     make_service(&mut driver, service);
@@ -329,6 +411,11 @@ fn services_off_a_service_kind_swaps_like_a_chat_model() {
             && has_op(&ops, llm_replica, OpKind::Unload)
             && !driver.core().residents.contains(&llm)
     );
+
+    let (driver, llm_zero, first, second) = busy_setup_with_services(false);
+    let mut scenario = finish_busy(driver, first, second);
+    let new_turn = scenario.driver.join(llm_zero);
+    assert!(is_queued(&scenario.driver, new_turn));
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -395,4 +482,41 @@ fn with_services_on_and_no_service_every_decision_is_unchanged() {
             "scenario {scenario:?}"
         );
     }
+}
+
+#[test]
+fn a_cold_llm_loads_beside_while_a_service_waits() {
+    let mut driver = service_driver(true);
+    sample_three(
+        &mut driver,
+        [Some(90_000), Some(90_000), Some(90_000)],
+        [Some(97_887), Some(97_887), Some(97_887)],
+    );
+    let (llm_zero, llm_zero_replica) = resident_on(&mut driver, "llm-zero", 0, None);
+    let (llm_one, llm_one_replica) = resident_on(&mut driver, "llm-one", 1, None);
+    let _first = chat(&mut driver, llm_zero);
+    let _second = chat(&mut driver, llm_one);
+    let (service, _, _) = placed(&mut driver, "service", &[&[0], &[1]]);
+    make_service(&mut driver, service);
+    let service_turn = driver.join(service);
+    let (cold, cold_replica) = placed_on(&mut driver, "cold", 2, None);
+    let _cold_turn = driver.join(cold);
+    let ops = started_ops(driver.effects());
+    assert!(
+        has_op(&ops, cold_replica, OpKind::Load)
+            && is_queued(&driver, service_turn)
+            && !has_op(&ops, llm_zero_replica, OpKind::Unload)
+            && !has_op(&ops, llm_one_replica, OpKind::Unload)
+    );
+}
+
+#[test]
+fn a_resident_with_only_a_queued_turn_is_not_idle_for_a_service() {
+    let mut driver = service_driver(true);
+    sample_one(&mut driver, [Some(90_000)], [Some(97_887)]);
+    let (llm, _) = resident_on(&mut driver, "llm", 0, None);
+    let _queued_turn = queue_turn(&mut driver, llm);
+    let (service, _, _) = placed(&mut driver, "service", &[&[0]]);
+    make_service(&mut driver, service);
+    assert!(choice::service_waits(driver.core(), service, &[]));
 }

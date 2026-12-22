@@ -135,6 +135,11 @@ pub(crate) fn load_beside(core: &Core) -> Option<ModelId> {
         if core.residents.contains(&model) || choice::nowhere(core, model).is_some() {
             continue;
         }
+        // P6.10 slice 2a: a waiting service has no cards to claim and never evicts a
+        // busy model, so it neither loads here nor blocks the models queued behind it.
+        if choice::is_service(core, model) && choice::service_waits(core, model, &waiting_before(core, model)) {
+            continue;
+        }
         let free = !core
             .residents
             .iter()
