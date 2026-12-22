@@ -1137,16 +1137,17 @@ pub(crate) fn tool_calls_of(value: &Value) -> Result<Vec<ToolCall>, String> {
     Ok(calls)
 }
 
-/// The request's `tools` (`serve/frontend.py` 701-702 with 607-628
-/// `_tool_list`): the function definitions, each a wrapped
+/// The request's `tools` (`serve/frontend.py::_tool_list`): the function definitions, each a wrapped
 /// `{"type": "function", "function": {...}}` or a flat `{...}`, with a name and
-/// an optional parameters schema.
+/// an optional parameters schema. MCP tools/list entries are normalized:
+/// `inputSchema` becomes `parameters` only when `parameters` is absent.
 ///
 /// # Errors
 ///
 /// `tools must be a list of tool objects, each {shape}`,
-/// `tools[i] has no name: each tool must be {shape}` and
-/// `tools[i] (name): "parameters" must be an object ...`, the Python's own.
+/// `tools[i] has no name: each tool must be {shape}`,
+/// `tools[i] (name): "parameters" must be an object ...` and
+/// `tools[i] (name): "parameters.properties" must be an object ...`, the Python's own.
 pub(crate) fn tools_of(fields: &Map<String, Value>) -> Result<Vec<ToolSpec>, String> {
     const SHAPE: &str = r#"{"type": "function", "function": {"name": ..., "parameters": {...}}}"#;
     let Some(value) = fields.get("tools") else {
@@ -1188,9 +1189,23 @@ pub(crate) fn tools_of(fields: &Map<String, Value>) -> Result<Vec<ToolSpec>, Str
         let Some(name) = name else {
             return Err(format!("tools[{index}] has no name: each tool must be {SHAPE}"));
         };
-        let parameters_json = match fn_obj.and_then(|o| o.get("parameters")) {
+        // `serve/frontend.py::_tool_list`: MCP `inputSchema` fills `parameters`
+        // only when that key is absent; an explicit null still wins.
+        let schema = fn_obj.and_then(|o| o.get("parameters").or_else(|| o.get("inputSchema")));
+        let parameters_json = match schema {
             None | Some(Value::Null) => "{}".to_string(),
-            Some(params @ Value::Object(_)) => params.to_string(),
+            Some(params @ Value::Object(fields)) => {
+                match fields.get("properties") {
+                    None | Some(Value::Null | Value::Object(_)) => {}
+                    Some(other) => {
+                        return Err(format!(
+                            "tools[{index}] ({name}): \"parameters.properties\" must be an object, not {}",
+                            py_type_name(other)
+                        ));
+                    }
+                }
+                params.to_string()
+            }
             Some(other) => {
                 return Err(format!(
                     "tools[{index}] ({name}): \"parameters\" must be an object (the JSON schema of its \
