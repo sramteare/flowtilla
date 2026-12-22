@@ -30,6 +30,34 @@ async fn service_server(answer: FakeForward) -> (TestServer, Arc<FakeBackend>) {
     (server, embed)
 }
 
+async fn two_service_server(answer: FakeForward) -> (TestServer, Arc<FakeBackend>) {
+    let asr = fake_with_forward("asr", answer);
+    let backends: Vec<Arc<dyn ReplicaBackend>> = vec![fake_backend("chat"), fake_backend("embed"), asr.clone()];
+    let Ok(server) = TestServer::start_with(&["chat", "embed", "asr"], backends, |cfg| {
+        cfg.service_names = vec!["embed".to_string()];
+        cfg.asr_names = vec!["asr".to_string()];
+    })
+    .await
+    else {
+        panic!("server");
+    };
+    (server, asr)
+}
+
+async fn service_server_with_path(answer: FakeForward, path: &str) -> (TestServer, Arc<FakeBackend>) {
+    let embed = fake_with_forward("embed", answer);
+    let backends: Vec<Arc<dyn ReplicaBackend>> = vec![fake_backend("chat"), embed.clone()];
+    let Ok(server) = TestServer::start_with(&["chat", "embed"], backends, |cfg| {
+        cfg.service_names = vec!["embed".to_string()];
+        cfg.service_paths.insert("embed".to_string(), path.to_string());
+    })
+    .await
+    else {
+        panic!("server");
+    };
+    (server, embed)
+}
+
 #[tokio::test]
 async fn a_service_reply_keeps_its_content_type() {
     let (server, _fake) = service_server(FakeForward::ReplyTyped {
@@ -221,4 +249,82 @@ async fn the_turn_ends_after_an_embeddings_request() {
     assert_eq!(second, (200, reply), "{second:?}");
     let (status, body) = server.post("/v1/unload", json!({"model": "embed"})).await;
     assert_ne!(status, 409, "{body}");
+}
+
+#[tokio::test]
+async fn an_asr_model_on_embeddings_is_400() {
+    let (server, _fake) = two_service_server(FakeForward::Reply {
+        status: 200,
+        body: b"{}".to_vec(),
+    })
+    .await;
+    let (status, body) = server
+        .post("/v1/embeddings", json!({"model": "asr", "input": "hi"}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": {
+            "message": "asr serves speech-to-text: POST /v1/audio/transcriptions",
+            "type": "invalid_request_error",
+            "param": "model",
+            "code": "model_is_a_service",
+        }}),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_chat_route_refuses_an_asr_name() {
+    let (server, _fake) = two_service_server(FakeForward::Reply {
+        status: 200,
+        body: b"{}".to_vec(),
+    })
+    .await;
+    let (status, body) = server
+        .post("/v1/chat/completions", json!({"model": "asr", "messages": []}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": {
+            "message": "asr serves speech-to-text: POST /v1/audio/transcriptions",
+            "type": "invalid_request_error",
+            "param": "model",
+            "code": "model_is_a_service",
+        }}),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn no_model_on_embeddings_skips_the_asr_service() {
+    let (server, fake) = two_service_server(FakeForward::Reply {
+        status: 200,
+        body: b"{}".to_vec(),
+    })
+    .await;
+    let (status, body) = server.post("/v1/embeddings", json!({"input": "hi"})).await;
+    assert_ne!(status, 200, "{body}");
+    assert!(fake.last_forward().is_none());
+}
+
+#[tokio::test]
+async fn embeddings_use_the_profile_service_path() {
+    let (server, fake) = service_server_with_path(
+        FakeForward::Reply {
+            status: 200,
+            body: b"{}".to_vec(),
+        },
+        "/custom/embed",
+    )
+    .await;
+    let (status, body) = server
+        .post("/v1/embeddings", json!({"model": "embed", "input": "hi"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let Some((path, _, _)) = fake.last_forward() else {
+        panic!("forwarded request");
+    };
+    assert_eq!(path, "/custom/embed");
 }

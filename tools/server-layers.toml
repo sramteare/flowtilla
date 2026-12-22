@@ -117,8 +117,11 @@ routes = [
 "routes::cards" = ["routes::body", "routes::gates"]
 
 # `embeddings` (P6.10 slice 2a, beyond parity) is a handler: the shared answer
-# helpers in `body` and the JSON body reader in `turn`, handler -> helper.
-"routes::embeddings" = ["routes::body", "routes::turn"]
+# helpers in `body`, the shared service helper and the JSON body reader in `turn`.
+"routes::embeddings" = ["routes::body", "routes::service", "routes::turn"]
+
+# `service` shares the response and turn helpers with service handlers.
+"routes::service" = ["routes::body", "routes::turn"]
 
 # `drain` is the drain gate: the admission state and the per-route layer
 # that answers a draining refusal through `error_map` / the shared table.

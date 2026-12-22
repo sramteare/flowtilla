@@ -1824,7 +1824,14 @@ pub(crate) fn book_settings(
                 ));
             }
             setup.model_kind(model, kind);
-            cfg.service_names.push(spec.name.clone());
+            match kind {
+                ModelKind::Embeddings => cfg.service_names.push(spec.name.clone()),
+                ModelKind::Asr => cfg.asr_names.push(spec.name.clone()),
+                ModelKind::Chat => {}
+            }
+            if let Some(path) = spec.profile.as_ref().and_then(|p| p.service_path.clone()) {
+                cfg.service_paths.insert(spec.name.clone(), path);
+            }
         }
         // The model-wide spec carries the vision the launch ends with: the
         // merged words' mode, an explicit `"off"` where the lazy drop took it
@@ -6332,6 +6339,33 @@ mod tests {
         let mut cfg = ServerConfig::default();
         let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
         assert_eq!(booked.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn booking_asr_with_services_books_its_name_and_path() -> Result<(), String> {
+        let text = r#"{
+            "version": 2,
+            "engine": {"engine-bin": "/opt/unused/basalt"},
+            "profiles": [{
+                "name": "child", "argv": ["fake-child"], "env": [],
+                "service_path": "/inference",
+                "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+                "stop": "signals",
+                "caps": {"tools": false, "grammar": false, "logprobs": false,
+                         "vision": false, "prompt_cache": false, "multi_card": "one"}
+            }],
+            "models": [{"model": "e.gguf", "backend": "openai_child", "profile": "child", "kind": "asr"}]
+        }"#;
+        let (loaded, settings) = merged_with(text, "kind_asr_with_services.json", 1, &["--services"])?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let name = loaded.models[0].name.clone();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        assert_eq!(booked.len(), 1);
+        assert_eq!(cfg.asr_names, vec![name.clone()]);
+        assert_eq!(cfg.service_names, Vec::<String>::new());
+        assert_eq!(cfg.service_paths.get(&name), Some(&"/inference".to_string()));
         Ok(())
     }
 

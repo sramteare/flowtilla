@@ -48,6 +48,7 @@ mod ops;
 pub mod pricing;
 mod pyjson;
 mod responses;
+mod service;
 mod status;
 mod turn;
 pub mod ui_state;
@@ -63,6 +64,10 @@ pub struct ServerConfig {
     /// The names of the models booked with `"kind": "embeddings"` (P6.10 slice 2a, beyond parity);
     /// empty without --services.
     pub service_names: Vec<String>,
+    /// The names of the models booked with `"kind": "asr"` (P6.10 slice 2b, beyond parity); empty without --services.
+    pub asr_names: Vec<String>,
+    /// Each service model's profile `service_path`, by model name, when its profile sets one (P6.10 slice 2b).
+    pub service_paths: std::collections::BTreeMap<String, String>,
     /// The configured models: each alias with the `ModelId` the `Core` gave it.
     /// `GET /v1/models` lists these, and `/v1/load`, `/v1/unload` and
     /// `GET /slots?model=` resolve names through them.
@@ -249,6 +254,8 @@ impl Default for ServerConfig {
         let no_facts = crate::facts::EngineFacts::none();
         Self {
             service_names: Vec::new(),
+            asr_names: Vec::new(),
+            service_paths: std::collections::BTreeMap::new(),
             models: Vec::new(),
             api_key: String::new(),
             events_dir: None,
@@ -862,12 +869,16 @@ pub(crate) async fn await_generation_name(shared: &Shared, name: &str) -> Result
             .iter()
             .find(|(id, _)| *id == model)
             .map(|(_, name)| name)?;
-        if !shared.cfg.service_names.contains(name) {
+        let (serves, route) = if shared.cfg.service_names.contains(name) {
+            ("embeddings", "/v1/embeddings")
+        } else if shared.cfg.asr_names.contains(name) {
+            ("speech-to-text", "/v1/audio/transcriptions")
+        } else {
             return None;
-        }
+        };
         let body = serde_json::json!({
             "error": {
-                "message": format!("{name} serves embeddings: POST /v1/embeddings"),
+                "message": format!("{name} serves {serves}: POST {route}"),
                 "type": "invalid_request_error",
                 "param": "model",
                 "code": "model_is_a_service",
