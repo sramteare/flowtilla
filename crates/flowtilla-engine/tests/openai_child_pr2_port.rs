@@ -504,7 +504,7 @@ async fn a_launch_that_names_its_port_still_renders_that_very_port() {
     // $0 is the RENDERED fixed port, $1 the file it is recorded into; the
     // child's socat owns the fixed port and forwards it to the fake.
     let body = format!(
-        "printf %s \"$0\" > \"$1\"; socat TCP-LISTEN:$0,bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{} & sleep 600",
+        "printf %s \"$0\" > \"$1\"; setpriv --pdeathsig KILL socat TCP-LISTEN:$0,bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{} & sleep 600",
         fake.port
     );
     let port_file_text = port_file.display().to_string();
