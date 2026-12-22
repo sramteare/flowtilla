@@ -2467,3 +2467,53 @@ fn the_totals_file_option_names_the_file_written() {
     );
     rig.ended();
 }
+
+/// (v) The server switch `totals-reset` (basalt v0.10.0's `--totals-reset`): at start-up the saved
+/// `config.totals.json` moves to `config.totals.prev.json` and the counts start fresh, so a saved
+/// file of 7 requests and one completion give `totals.requests` 1, not 8; the `.prev.json` keeps
+/// the 7, and `config.totals.json` holds the fresh 1.
+#[test]
+fn the_totals_reset_switch_starts_the_counts_fresh() {
+    let dir = scratch("totals_reset_switch");
+    let config = write_config(&dir);
+    let saved = json!({"since": 1_765_411_200, "requests": 7, "prompt": 1000, "reused": 10,
+                       "written": 50, "prompt_ms": 1.5, "decode_ms": 2.5});
+    fs::write(dir.join("config.totals.json"), saved.to_string()).expect("the saved totals file writes");
+    let mut obj: Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("the config reads")).expect("the config is JSON");
+    obj["server"]["totals-reset"] = json!(true);
+    fs::write(&config, serde_json::to_string_pretty(&obj).expect("the config is JSON")).expect("the config writes");
+    let mut boot = Boot::over(&dir, &config);
+    wait_health(&mut boot, BOOT_WAIT);
+    let mut rig = Rig {
+        dir: dir.clone(),
+        boot,
+        deadline: Instant::now() + TEST_BUDGET,
+    };
+    let reply = rig.completions(&json!({"model": ALIAS, "prompt": prompt_a()}));
+    assert_eq!(reply.status, 200, "the completion answers 200: {}", rig.boot.tails());
+    let body = metrics_at(&rig.boot, rig.deadline, 1);
+    assert_eq!(
+        body["totals"]["requests"].as_u64(),
+        Some(1),
+        "the reset started the count fresh (1, not 8): {}",
+        body["totals"]
+    );
+    let prev: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("config.totals.prev.json")).expect("the .prev.json reads"))
+            .expect("the .prev.json is JSON");
+    assert_eq!(
+        prev["requests"].as_u64(),
+        Some(7),
+        "the .prev.json keeps the saved 7: {prev}"
+    );
+    let fresh: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("config.totals.json")).expect("the fresh totals file reads"))
+            .expect("the fresh totals file is JSON");
+    assert_eq!(
+        fresh["requests"].as_u64(),
+        Some(1),
+        "the fresh file holds the one request: {fresh}"
+    );
+    rig.ended();
+}
