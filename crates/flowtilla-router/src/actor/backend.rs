@@ -16,8 +16,7 @@ use std::task::{Context, Poll};
 
 use flowtilla_engine::backend::{
     Backend, CacheFigures, EngineView, Exit, Forwarded, Generation as EngineGeneration, Health, LaunchSpec, Metrics,
-    ParkCheck,
-    ParkOutcome, Ready, SlotRow, SlotTable, SpawnReport, TraceDump,
+    ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable, SpawnReport, TraceDump,
 };
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
