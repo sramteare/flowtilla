@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import shlex
 import struct
@@ -115,8 +116,21 @@ def write_fixture(out_dir) -> dict:
             {
                 "server": {"lazy": True},
                 "models": [
-                    {"model": str(pack), "alias": "ui-alpha"},
-                    {"model": str(pack), "alias": "ui-beta"},
+                    {
+                        "model": str(pack),
+                        "alias": "ui-alpha",
+                        "placements": [
+                            {"gpu": [0, 1], "gpu-mode": "split"},
+                            {"gpu": 0},
+                        ],
+                        "vram-budget-mib": 40000,
+                    },
+                    {
+                        "model": str(pack),
+                        "alias": "ui-beta",
+                        "placements": [{"gpu": 1}, {"gpu": 0}],
+                        "vram-budget-mib": 40000,
+                    },
                 ],
             }
         )
@@ -173,11 +187,58 @@ def write_fixture(out_dir) -> dict:
         )
     events.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+    hw_dir = out_dir / "hw"
+    fakehw_dir = REPO_ROOT / "tools" / "shadow" / "fakehw"
+    sys.path.insert(0, str(fakehw_dir))   # runtime.py loads its sibling build.py by path; removed again right after
+    try:
+        spec = importlib.util.spec_from_file_location("ui_check_fakehw_runtime", fakehw_dir / "runtime.py")
+        fakehw_runtime = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fakehw_runtime)
+    finally:
+        sys.path.remove(str(fakehw_dir))
+
+    fakehw_runtime.build_fake_hardware(hw_dir)
+    hw_state = hw_dir / "state.json"
+    hw_state.write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "cards": [
+                    {
+                        "index": 0,
+                        "total_mib": 98304,
+                        "smi": 0,
+                        "token": "GPU-fake-0",
+                        "name": "Fake GPU 96G",
+                    },
+                    {
+                        "index": 1,
+                        "total_mib": 98304,
+                        "smi": 1,
+                        "token": "GPU-fake-1",
+                        "name": "Fake GPU 96G",
+                    },
+                ],
+                "outside": [],
+                "engines": [],
+                "ram": {
+                    "MemTotal": 263000000,
+                    "MemFree": 200000000,
+                    "MemAvailable": 220000000,
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
     return {
         "pack": str(pack),
         "engine_bin": str(engine_bin),
         "config": str(config),
         "events": str(events),
+        "hw_dir": str(hw_dir),
+        "hw_state": str(hw_state),
     }
 
 

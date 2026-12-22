@@ -413,6 +413,8 @@ names, and a refusal names the profile by its place in the list (`profiles[0].ar
 `"backend"` is Basalt, so every v2 config written before profiles existed parses exactly as it did (plan §6,
 P0b: "Basalt v2 config files unchanged").
 
+**Built-in profiles.** A model entry may name one of the four built-in profiles — `llama_server`, `vllm`, `sglang`, `maya` (`flowtilla-config`'s `profiles/*.json`) — without writing a `"profiles"` section. The file's own profile wins when it carries the same name, so a built-in is overridden by redefining it. Flowtilla only: Basalt reads no `"profiles"` section, so there is no Python behaviour to match.
+
 The refusals, each naming the location first as `serve/config.py` does:
 
 | refused | message |
@@ -425,7 +427,7 @@ The refusals, each naming the location first as `serve/config.py` does:
 | two profiles with one name | `profiles: '<name>' names two profiles: give each its own name` |
 | a `"backend"` that names no engine | `models[i]: "backend": '<word>' is not one of basalt, openai_child` |
 | an `openai_child` with no profile | `models[i]: "backend": "openai_child" needs a "profile"` |
-| a profile that names none in the section | `models[i]: "profile": '<name>' names no profile in "profiles"` |
+| a profile that names none in the section and no built-in | `models[i]: "profile": '<name>' names no profile in "profiles"` |
 | a profile on a model that runs no engine which needs one | `models[i]: "profile": '<name>' needs "backend": "openai_child"; a Basalt model has no profile` |
 
 **What P0a added to `LaunchSpec`** (`flowtilla-engine`'s `backend.rs`, which P0b does not touch). Before P0a it
