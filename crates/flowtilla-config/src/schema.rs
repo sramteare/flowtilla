@@ -874,12 +874,13 @@ fn load_config(path: &Path, card_count: u32) -> Result<LoadedConfig, ConfigError
 }
 
 /// One model entry resolved: its "backend" word checked, its "profile" looked up
-/// in the `"profiles"` section, and the rest of its [`ModelSpec`] filled in.
+/// in the `"profiles"` section, then among the built-ins (the file's own wins),
+/// and the rest of its [`ModelSpec`] filled in.
 ///
 /// # Errors
 /// The refusal text for a "backend" that is not one of [`profile::BACKEND_KINDS`],
 /// for an `openai_child` with no "profile", for a "profile" on a Basalt model,
-/// and for a "profile" that names none in the section.
+/// and for a "profile" that names none in the section and no built-in.
 fn resolve_model(
     where_: &str,
     raw: RawEntry,
@@ -915,12 +916,13 @@ fn resolve_model(
         (BackendKind::OpenAiChild, Some(name)) => Some(
             profiles
                 .get(name)
+                .cloned()
+                .or_else(|| profile::builtin(name))
                 .ok_or_else(|| {
                     error(format!(
                         "{where_}: \"profile\": '{name}' names no profile in \"profiles\""
                     ))
-                })?
-                .clone(),
+                })?,
         ),
     };
     let card_index = match &profile {

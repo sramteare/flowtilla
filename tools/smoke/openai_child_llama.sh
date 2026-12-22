@@ -1292,7 +1292,7 @@ fi
 # and renders the entry's "gpu" in NVML numbers (crates/flowtilla-engine/src/
 # openai_child/profile.rs:15-23), which is exactly the pair the built-in
 # `llama_server` profile carries
-# (crates/flowtilla-engine/profiles/llama_server.json:14). The refusal of a
+# (crates/flowtilla-config/profiles/llama_server.json:14). The refusal of a
 # launch that names cards *and* carries the variable in the profile env
 # (crates/flowtilla-engine/src/process/spawn.rs:325-332) does not apply: this
 # adapter names no cards, so nothing competes with the profile word.

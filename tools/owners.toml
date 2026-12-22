@@ -258,7 +258,7 @@ owner = "LB1"
 why = "profile rendering"
 
 [[own]]
-glob = "crates/flowtilla-engine/profiles/*.json"
+glob = "crates/flowtilla-config/profiles/*.json"
 owner = "LB1"
 why = "built-in engine profiles as JSON (the config format; parsed by flowtilla_config::profile::parse_profiles), embedded with include_str!"
 
