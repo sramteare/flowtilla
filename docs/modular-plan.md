@@ -254,7 +254,7 @@ Gate:
   - What moves: `basalt_backend` and its helpers (`template_source_of`, `grammar_on`, `kit_settings`,
     `basalt_cache_dir` and the rest of that block), plus `CheckedBackend` and the Basalt arm of `check_model`.
   - Tests follow their functions, and visibility is set explicitly.
-- [ ] T3.2 In review (2026-12-21): `ModelFacts` replaces `CheckedBackend` and the per-model maps, and the four unread `Capabilities` fields are deleted (Python has no such refusal). Consolidate the per-model facts. A `ModelFacts` type replaces `CheckedBackend` and the five per-model maps
+- [x] T3.2 Done: merged as #350 (2026-12-21, in `main` with checkpoint 13, #353): `ModelFacts` replaces `CheckedBackend` and the per-model maps, and the four unread `Capabilities` fields are deleted (Python has no such refusal). Consolidate the per-model facts. A `ModelFacts` type replaces `CheckedBackend` and the five per-model maps
   on `EngineFacts`. The unread feature fields of `Capabilities` (vision, tools, grammar, logprobs) are either read by
   the routes or deleted; keeping them unread is the worst option.
 
@@ -270,9 +270,9 @@ Each family is done only when the user decides to serve that model, as a family 
 - [ ] T4.0 (2026-12-21: for Mistral 5, the `mistral5` and `tekken` pre-tokenizers (#320), `none_effort` (#328) and `py_json_dumps_value` (#330) are merged; `response_format` now reaches the renderer and the text routes (#334, #335). The capabilities the other families need remain. Earlier: the pre-tokenizers are merged as #320, with Python goldens, and checked against the real Mistral 5 Nano pack; the rest remain) Shared capabilities for the remaining families, each in its own PR, before the family that needs it: the
   `PRE_TOKENIZERS` entries Python has and Rust lacks (`mistral5`, `tekken`, `hy_v4`, `inkling2`, `glm4`, `glm5`, and
   Gemma 4's SentencePiece path if it is not already covered), and any Jinja or JSON writer feature a family's goldens
-  need.
+  need. Basalt v0.10.0 ports shared by every family on a 0.10.0 binary, each with Python-made goldens (in `main` with checkpoint 15, #387): #381 (a non-strict tool's parameters are opened in the grammar, Basalt #1795) and #386 (`logit_bias` values as `%.9g` on the engine line). Two more ports belong to DeepSeek's 0.10.0 move rather than to a phase 4 family: #383 (orphan DSML parameters dropped when tools are offered, Basalt #3119) and #388 (the DeepSeek and Qwen4 renderer goldens pinned to v0.10.0, data identical; checkpoint 16).
 - [x] T4.1 ERNIE 5.5 Flash (was P4.3): done by T2.7 (#339).
-- [ ] T4.2 GLM-5.3-Flash (was P4.4): starting reference is the parked commit on the local branch `p4/glm` (`181b264f`),
+- [ ] T4.2 GLM-5.3-Flash (was P4.4). In progress (2026-12-22, session `p4-api-ops`). Starting reference is the parked commit on the local branch `p4/glm` (`181b264f`),
   which has hand-written tests only, no Python goldens.
 - [ ] T4.3 Hy4-flash (was P4.5).
 - [ ] T4.4 Inkling 2 (was P4.6).
