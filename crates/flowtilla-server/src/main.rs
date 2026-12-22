@@ -1811,14 +1811,16 @@ pub(crate) fn book_settings(
         if kind != ModelKind::Chat {
             if !model_settings.is_some_and(|s| s.args.services) {
                 return Err(format!(
-                    "model {}: \"kind\": \"embeddings\" needs --services",
-                    spec.name
+                    "model {}: \"kind\": \"{}\" needs --services",
+                    spec.name,
+                    kind.config_word()
                 ));
             }
             if spec.backend != BackendKind::OpenAiChild {
                 return Err(format!(
-                    "model {}: \"kind\": \"embeddings\" needs \"backend\": \"openai_child\"",
-                    spec.name
+                    "model {}: \"kind\": \"{}\" needs \"backend\": \"openai_child\"",
+                    spec.name,
+                    kind.config_word()
                 ));
             }
             setup.model_kind(model, kind);

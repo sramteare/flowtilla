@@ -97,6 +97,8 @@ pub struct ServerConfig {
     /// `serve/security.py:130-146`, called from
     /// `serve/server.py:653-656`).
     pub host_names: std::collections::BTreeSet<String>,
+    /// The `/v1/audio/transcriptions` upload cap in bytes (`--audio-max-mib`, default 100; P6.10 slice 2b)
+    pub audio_max: usize,
     /// The request body cap in bytes (`--max-payload-mib`; Python
     /// `serve/config.py:809` defaults to 256 and `serve/server.py:643-645`
     /// takes at least 1 and shifts by 20).
@@ -258,6 +260,7 @@ impl Default for ServerConfig {
             allowed_hosts: Vec::new(),
             cors_origins: Vec::new(),
             host_names: crate::security::host_names_for("127.0.0.1", &[], &[], None, &[]),
+            audio_max: 100 << 20,
             max_payload: 256 << 20,
             session_headers: Vec::new(),
             control_wait: Duration::from_secs(3600),

@@ -284,6 +284,19 @@ fn a_service_waits_while_every_card_is_busy() {
 }
 
 #[test]
+fn an_asr_service_waits_like_an_embeddings_one() {
+    let (mut driver, llm_zero, _, _) = busy_setup();
+    let (service, _, _) = placed(&mut driver, "service", &[&[0], &[1]]);
+    match driver.core_mut().models.get_mut(&service) {
+        Some(entry) => entry.kind = ModelKind::Asr,
+        None => panic!("missing model {service:?}"),
+    }
+    let service_turn = driver.join(service);
+    let new_turn = chat(&mut driver, llm_zero);
+    assert!(is_running(&driver, new_turn) && is_queued(&driver, service_turn) && !has_load_or_unload(&driver));
+}
+
+#[test]
 fn a_busy_llm_keeps_serving_while_a_service_waits() {
     let (driver, llm_zero, first, second) = busy_setup();
     let mut scenario = finish_busy(driver, first, second);

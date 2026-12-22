@@ -185,6 +185,56 @@ fn a_profile_with_a_cwd_parses() {
     assert_eq!(profile_of(&cfg).cwd, None, "a profile with no \"cwd\" carries none");
 }
 
+#[test]
+fn a_profile_with_a_service_path_parses() {
+    let mut obj = llama();
+    break_profile(&mut obj).insert("service_path".into(), json!("/inference"));
+    let cfg = loaded("service_path", &obj);
+    assert_eq!(profile_of(&cfg).service_path.as_deref(), Some("/inference"));
+
+    let cfg = loaded("service_path_none", &llama());
+    assert_eq!(
+        profile_of(&cfg).service_path,
+        None,
+        "a profile with no \"service_path\" carries none"
+    );
+}
+
+#[test]
+fn a_relative_service_path_is_refused() {
+    let mut obj = llama();
+    break_profile(&mut obj).insert("service_path".into(), json!("inference"));
+    let err = err_of("service_path_relative", &obj);
+    assert_eq!(
+        err,
+        r#"profiles[0].service_path: an absolute path such as "/inference""#
+    );
+}
+
+#[test]
+fn a_service_timeout_defaults_to_600_and_takes_a_value() {
+    let cfg = loaded("service_timeout_default", &llama());
+    assert_eq!(profile_of(&cfg).service_timeout_s, 600);
+
+    let mut obj = llama();
+    break_profile(&mut obj).insert("service_timeout_s".into(), json!(1800));
+    let cfg = loaded("service_timeout_given", &obj);
+    assert_eq!(profile_of(&cfg).service_timeout_s, 1800);
+}
+
+#[test]
+fn a_service_timeout_out_of_range_is_refused() {
+    let mut zero = llama();
+    break_profile(&mut zero).insert("service_timeout_s".into(), json!(0));
+    let err = err_of("service_timeout_zero", &zero);
+    assert_eq!(err, "profiles[0].service_timeout_s: whole seconds from 1 to 86400");
+
+    let mut high = llama();
+    break_profile(&mut high).insert("service_timeout_s".into(), json!(86401));
+    let err = err_of("service_timeout_high", &high);
+    assert_eq!(err, "profiles[0].service_timeout_s: whole seconds from 1 to 86400");
+}
+
 /// adapted: a cwd is a path and takes no placeholders — a `{...}` span in it is
 /// refused naming the key, where the same span in an `argv` word is the unknown
 /// placeholder refusal above.
@@ -210,7 +260,7 @@ fn a_profile_object_is_refused() {
     assert!(
         err.contains(
             "profiles[0].bogus: not a profile setting \
-                      (name, argv, env, cwd, health, slots, metrics, stop, sleep, caps, card_index)"
+                      (name, argv, env, cwd, health, slots, metrics, stop, sleep, caps, card_index, service_path, service_timeout_s)"
         ),
         "got: {err}"
     );

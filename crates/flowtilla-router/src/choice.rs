@@ -612,13 +612,13 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
     turned(core, model, group, &keys).map(|placement| (placement, Reason::LeastLoad))
 }
 
-/// Whether `model` is a service (P6.10 slice 2a): `Config::services` on and its kind embeddings.
+/// Whether `model` is a service (P6.10 slice 2b): `Config::services` on and its kind is not chat.
 pub(crate) fn is_service(core: &Core, model: ModelId) -> bool {
     core.config.services
         && core
             .models
             .get(&model)
-            .is_some_and(|entry| entry.kind == flowtilla_config::schema::ModelKind::Embeddings)
+            .is_some_and(|entry| entry.kind != flowtilla_config::schema::ModelKind::Chat)
 }
 
 fn idle_resident(core: &Core, model: ModelId) -> bool {

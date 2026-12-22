@@ -65,6 +65,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
     reject_bad_grow_evict(settings)?;
     reject_bad_swap_policy(settings)?;
     let max_payload = max_payload_bytes(settings)?;
+    let audio_max = audio_max_bytes(settings)?;
     let raw_key = key_from_cli(cli)?;
     let api_key = security::api_key_of(&raw_key).map_err(|e| format!("{e}: give a key, or leave --api-key out"))?;
     let cors_origins = cors_origins_of(settings)?;
@@ -83,6 +84,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
         allowed_hosts,
         host_names,
         max_payload,
+        audio_max,
         co_resident: settings.args.co_resident,
         card_share: settings.args.card_share,
         placed_holds: settings.args.placed_holds,
@@ -571,6 +573,20 @@ fn reject_bad_swap_policy(settings: &ModelSettings) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The audio upload cap in bytes (`--audio-max-mib`), parsed as whole MiB, at least 1, shifted by 20.
+fn audio_max_bytes(settings: &ModelSettings) -> Result<usize, String> {
+    let word = settings.get("--audio-max-mib").unwrap_or("100");
+    let given = word.trim();
+    let n: i64 = given
+        .parse()
+        .map_err(|_| format!("--audio-max-mib: '{given}' is not a whole number"))?;
+    if n < 1 {
+        return Err(format!("--audio-max-mib {n} must be at least 1"));
+    }
+    let mib = usize::try_from(n).map_err(|_| format!("--audio-max-mib {n} must be at least 1"))?;
+    Ok(mib << 20)
 }
 
 /// The request body cap in bytes (`serve/server.py:643-645
@@ -1301,6 +1317,17 @@ mod tests {
         assert_eq!(err, "--max-payload-mib 0 must be at least 1");
         assert_eq!(
             start(&["--max-payload-mib", "2"]).expect("2 MiB parses").max_payload,
+            2 * 1_048_576
+        );
+    }
+
+    #[test]
+    fn audio_max_default_minimum_and_given() {
+        assert_eq!(start(&[]).expect("no word parses").audio_max, 100 * 1_048_576);
+        let err = refused(&["--audio-max-mib", "0"]);
+        assert_eq!(err, "--audio-max-mib 0 must be at least 1");
+        assert_eq!(
+            start(&["--audio-max-mib", "2"]).expect("2 MiB parses").audio_max,
             2 * 1_048_576
         );
     }

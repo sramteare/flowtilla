@@ -496,16 +496,16 @@ pub fn vram_budget_count(text: &str) -> Result<u64, String> {
     }
 }
 
-/// A `--kind` value: chat or an embeddings service.
+/// A `--kind` value: chat, an embeddings service or an asr service.
 ///
 /// # Errors
-/// The refusal text for `asr` and every other value.
+/// The refusal text for every other value.
 pub fn model_kind(text: &str) -> Result<ModelKind, String> {
     match text {
         "chat" => Ok(ModelKind::Chat),
         "embeddings" => Ok(ModelKind::Embeddings),
-        "asr" => Err("\"asr\" comes with slice 2b; use \"chat\" or \"embeddings\"".to_string()),
-        _ => Err(format!("expected chat or embeddings, not '{text}'")),
+        "asr" => Ok(ModelKind::Asr),
+        _ => Err(format!("expected chat, embeddings or asr, not '{text}'")),
     }
 }
 
