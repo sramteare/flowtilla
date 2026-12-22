@@ -53,7 +53,7 @@ pub(crate) async fn transcriptions(State(shared): State<Shared>, req: Request) -
         model,
         service_path(&shared, &name, ServiceKind::Asr),
         content_type,
-        bytes.to_vec(),
+        Vec::from(bytes),
         "speech-to-text",
     )
     .await
@@ -69,7 +69,7 @@ fn model_field(body: &[u8], content_type: &str) -> Option<String> {
     let mut next = b"\r\n".to_vec();
     next.extend_from_slice(&delimiter);
 
-    let mut delimiter_at = if body.starts_with(&delimiter) {
+    let mut delimiter_at = if body.starts_with(&delimiter) && delimiter_suffix(body, delimiter.len()).is_some() {
         0
     } else {
         next_delimiter(body, 0, &next)?
@@ -77,20 +77,40 @@ fn model_field(body: &[u8], content_type: &str) -> Option<String> {
     let mut model = None;
     loop {
         let after = delimiter_at + delimiter.len();
-        let rest = body.get(after..)?;
-        if rest.starts_with(b"--") {
-            return model;
-        }
-        if !rest.starts_with(b"\r\n") {
-            return None;
-        }
-        let part_start = after + 2;
+        let part_start = match delimiter_suffix(body, after)? {
+            DelimiterSuffix::Close => return model,
+            DelimiterSuffix::Part(part_start) => part_start,
+        };
         let next_at = next_delimiter(body, part_start, &next)?;
         let part_end = next_at - 2;
         if model.is_none() {
             model = part_model(&body[part_start..part_end]);
         }
         delimiter_at = next_at;
+    }
+}
+
+enum DelimiterSuffix {
+    Close,
+    Part(usize),
+}
+
+fn delimiter_suffix(body: &[u8], after: usize) -> Option<DelimiterSuffix> {
+    let rest = body.get(after..)?;
+    if rest.starts_with(b"--") {
+        return Some(DelimiterSuffix::Close);
+    }
+    let mut part_start = after;
+    while let Some(&byte) = body.get(part_start) {
+        if byte != b' ' && byte != b'\t' {
+            break;
+        }
+        part_start += 1;
+    }
+    if body.get(part_start..)?.starts_with(b"\r\n") {
+        Some(DelimiterSuffix::Part(part_start + 2))
+    } else {
+        None
     }
 }
 
@@ -116,8 +136,7 @@ fn next_delimiter(body: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
         let crlf = from + relative;
         let delimiter_at = crlf + 2;
         let after = crlf + needle.len();
-        let rest = body.get(after..)?;
-        if rest.starts_with(b"\r\n") || rest.starts_with(b"--") {
+        if delimiter_suffix(body, after).is_some() {
             return Some(delimiter_at);
         }
         from = crlf + 1;
@@ -143,7 +162,26 @@ fn part_model(part: &[u8]) -> Option<String> {
         if !name.trim().eq_ignore_ascii_case("content-disposition") {
             continue;
         }
-        for parameter in value.split(';') {
+        let mut parameters = Vec::new();
+        let mut parameter_start = 0;
+        let mut in_quotes = false;
+        let mut escaped = false;
+        for (index, character) in value.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if in_quotes && character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_quotes = !in_quotes;
+            } else if character == ';' && !in_quotes {
+                parameters.push(&value[parameter_start..index]);
+                parameter_start = index + 1;
+            }
+        }
+        parameters.push(&value[parameter_start..]);
+        for parameter in parameters {
             let Some((name, value)) = parameter.split_once('=') else {
                 continue;
             };
@@ -155,14 +193,15 @@ fn part_model(part: &[u8]) -> Option<String> {
                 .strip_prefix('"')
                 .and_then(|value| value.strip_suffix('"'))
                 .unwrap_or(value);
-            if value == "model" {
-                let value = std::str::from_utf8(body).ok()?;
-                return Some(
-                    value
-                        .trim_matches(|character: char| character.is_ascii_whitespace())
-                        .to_string(),
-                );
+            if value != "model" {
+                return None;
             }
+            let value = std::str::from_utf8(body).ok()?;
+            return Some(
+                value
+                    .trim_matches(|character: char| character.is_ascii_whitespace())
+                    .to_string(),
+            );
         }
     }
     None
@@ -280,5 +319,38 @@ mod tests {
     fn non_utf8_model() {
         let body = multipart("XyZ", &[("model", None, b"\xff")]);
         assert_eq!(model_field(&body, "multipart/form-data; boundary=XyZ"), None);
+    }
+
+    #[test]
+    fn a_name_inside_a_filename_is_not_the_model() {
+        let body = b"--XyZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a;name=model;b.wav\"\r\n\r\nasr\r\n--XyZ--\r\n";
+        assert_eq!(model_field(&body[..], "multipart/form-data; boundary=XyZ"), None);
+    }
+
+    #[test]
+    fn a_quoted_semicolon_does_not_split_the_name() {
+        let body = multipart("XyZ", &[("x; name=model; y", None, b"wrong"), ("model", None, b"asr")]);
+        assert_eq!(
+            model_field(&body, "multipart/form-data; boundary=XyZ"),
+            Some("asr".to_string())
+        );
+    }
+
+    #[test]
+    fn trailing_space_after_a_delimiter_is_allowed() {
+        let body = b"--XyZ \r\nContent-Disposition: form-data; name=\"file\"\r\n\r\nRIFF\r\n--XyZ\t\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nasr\r\n--XyZ--\r\n";
+        assert_eq!(
+            model_field(&body[..], "multipart/form-data; boundary=XyZ"),
+            Some("asr".to_string())
+        );
+    }
+
+    #[test]
+    fn a_preamble_line_that_starts_like_the_boundary_is_skipped() {
+        let body = b"--BX\r\n--B\r\nContent-Disposition: form-data; name=model\r\n\r\nasr\r\n--B--\r\n";
+        assert_eq!(
+            model_field(&body[..], "multipart/form-data; boundary=B"),
+            Some("asr".to_string())
+        );
     }
 }

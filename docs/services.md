@@ -7,7 +7,8 @@ the route to it: slice 2a (embeddings) and slice 2b (speech-to-text through whis
   without `--co-resident`). Add `"card-share": true` and a `"vram-budget-mib"` on each model to let a service sit
   beside an LLM on one card when the budgets fit.
 - A service is a model entry with `"kind": "embeddings"` or `"asr"` on the `openai_child` backend with an inline profile (a
-  config cannot name a built-in profile yet: a follow-up).
+  model entry may now name a built-in `openai_child` profile:
+  `llama_server`, `vllm`, `sglang`, `maya`).
 - Placement: a free card, a budget fit beside an LLM, or cards whose models are all idle (those are ended). A busy
   LLM is never evicted or held back for a service; a request that finds no card waits until its queue deadline,
   then fails.

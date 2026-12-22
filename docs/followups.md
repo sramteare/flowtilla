@@ -12,11 +12,15 @@ LOW review findings that did not block a commit. Newest first.
 - LOW: the upload is buffered up to `--audio-max-mib` before it is forwarded (the router needs the `model`
   field to choose a service); a streamed pass-through with the model from the query or the single service is a
   later option.
+- LOW: a chat, messages or responses request with no `model` on a server whose only shown model is a
+  service falls back to that model (the no-model arm skips the service refusal `await_generation_name` applies);
+  this predates slice 2b (embeddings had it) and asr models now reach it too.
+- LOW: the upload is held in memory for the whole turn, queue wait included (up to `--audio-max-mib` per
+  waiting request).
 - LOW: `/v1/audio/translations` is not routed; whisper-server translates with `translate=true` on the same
   route, so a later slice could set that field.
 - LOW: `--audio-max-mib` and `--max-payload-mib` shift a whole MiB count left by 20 without an overflow
   check; a value near usize::MAX >> 20 would wrap (debug builds panic).
-- LOW: the transcription body is copied once more (Bytes to Vec) on the way to the engine.
 
 ## Services: embeddings (2026-12-21, P6.10 slice 2a)
 
