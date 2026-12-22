@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use flowtilla_config::profile::{Endpoint, SaveCalls};
 use sha2::{Digest, Sha256};
 
-use crate::backend::SlotRow;
+use crate::backend::{SaveOutcome, SaveTotals, SlotRow};
 use crate::outcome::EngineError;
 
 use super::probe;
@@ -22,22 +22,6 @@ pub(crate) fn file_prefix(fingerprint: &str) -> String {
 
 pub(crate) fn file_name(prefix: &str, slot: u32) -> String {
     format!("{prefix}-slot{slot}.bin")
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct SaveTotals {
-    pub saved: u64,
-    pub failed: u64,
-    pub tokens: u64,
-    pub seconds: f64,
-}
-
-pub(crate) struct SaveOutcome {
-    saved: Vec<(u32, u64)>,
-    failed: Vec<(u32, String)>,
-    small: u32,
-    elapsed: Duration,
-    unread: Option<String>,
 }
 
 pub(crate) struct RestoreOutcome {
@@ -227,6 +211,21 @@ pub(crate) fn remove_stale(dir: &Path, prefix: &str) -> u32 {
     deleted
 }
 
+fn has_slot_files(dir: &Path, prefix: &str) -> bool {
+    let current = format!("{prefix}-slot");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            return false;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name.starts_with(&current) && name.ends_with(".bin")
+    })
+}
+
 pub(crate) async fn restore_slots(
     addr: SocketAddr,
     save: &SaveCalls,
@@ -245,6 +244,10 @@ pub(crate) async fn restore_slots(
         elapsed: Duration::ZERO,
         unread: None,
     };
+    if !has_slot_files(dir, prefix) {
+        outcome.elapsed = started.elapsed();
+        return outcome;
+    }
     let rows = match read_slot_rows(addr, slots, probe_bound).await {
         Ok(rows) => rows,
         Err(error) => return unread_restore(started, stale, error),
@@ -280,6 +283,7 @@ pub(crate) async fn restore_slots(
                     break;
                 }
                 outcome.failed.push((id, error.to_string()));
+                let _ = std::fs::remove_file(&path);
                 continue;
             }
         };
@@ -287,6 +291,7 @@ pub(crate) async fn restore_slots(
             let _ = std::fs::remove_file(path);
             outcome.restored.push((id, reply_tokens(&body).unwrap_or(0)));
         } else {
+            let _ = std::fs::remove_file(&path);
             outcome.failed.push((id, status_failure(status, &body)));
         }
     }

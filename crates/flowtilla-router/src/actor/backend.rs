@@ -16,7 +16,7 @@ use std::task::{Context, Poll};
 
 use flowtilla_engine::backend::{
     Backend, CacheFigures, EngineView, Exit, Forwarded, Generation as EngineGeneration, Health, LaunchSpec, Metrics,
-    ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable, SpawnReport, TraceDump,
+    ParkCheck, ParkOutcome, Ready, SaveTotals, SlotRow, SlotTable, SpawnReport, TraceDump,
 };
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
@@ -124,6 +124,9 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// Synchronous, like the trait's own: no op, no deadline.
     fn can_vram(&self) -> bool;
 
+    /// Forwards [`Backend::conversation_saves`].
+    fn conversation_saves(&self) -> Option<SaveTotals>;
+
     /// [`Backend::death_note`]: why the replica's engine last ended on its
     /// own, if it ever died. Synchronous, like the trait's own: no op, no
     /// deadline. The actor reads it when a process exit arrives unasked and
@@ -206,6 +209,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn live_facts(&self) -> Option<tokio::sync::watch::Receiver<flowtilla_engine::backend::LiveFacts>> {
         Backend::live_facts(self)
+    }
+
+    fn conversation_saves(&self) -> Option<SaveTotals> {
+        Backend::conversation_saves(self)
     }
 
     fn answer_now_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>> {

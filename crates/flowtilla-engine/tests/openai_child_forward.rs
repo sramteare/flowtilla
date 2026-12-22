@@ -1022,3 +1022,282 @@ async fn a_restart_restores_its_slot_and_removes_stale_files() {
     };
     bounded!(run);
 }
+
+#[tokio::test]
+async fn conversation_saves_counts_for_a_save_profile_only() {
+    let run = async {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp/openai_child_forward")
+            .join("conversation_saves_counts_for_a_save_profile_only");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("the test folder exists: {error}"));
+        let mut routes = ready();
+        routes.push(Route::get(
+            "/slots",
+            vec![vec![Step::Send(slots_reply())], vec![Step::Send(slots_reply())]],
+        ));
+        routes.push(Route::post(
+            "/slots/0",
+            vec![vec![Step::Send(json_response(
+                200,
+                br#"{"id_slot":0,"n_saved":2048}"#.to_vec(),
+            ))]],
+        ));
+        routes.push(Route::post(
+            "/slots/1",
+            vec![vec![Step::Send(json_response(
+                200,
+                br#"{"id_slot":1,"n_saved":3000}"#.to_vec(),
+            ))]],
+        ));
+        let (fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &save_extra(10, 1024),
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "conversation_saves_counts_for_a_save_profile_only",
+        )
+        .await;
+        let _guard = KillGuard::new(pid);
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the stop succeeds after saving: {error}");
+        }
+        assert!(wait_gone(pid).await, "the stopped pid is gone");
+        {
+            let seen = fake.requests();
+            let prefix = launch_prefix(&backend);
+            for slot in [0_u32, 1] {
+                let post = post_seen(&seen, &format!("/slots/{slot}"), "action=save");
+                assert_eq!(
+                    request_json(post),
+                    json!({"filename": format!("{prefix}-slot{slot}.bin")})
+                );
+            }
+        }
+        let totals = flowtilla_engine::backend::Backend::conversation_saves(&backend)
+            .unwrap_or_else(|| panic!("a save profile exposes its conversation saves"));
+        assert_eq!((totals.saved, totals.failed, totals.tokens), (2, 0, 5048));
+
+        let (_plain_fake, plain_backend, plain_pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &Value::Null,
+            ready(),
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "conversation_saves_plain_profile",
+        )
+        .await;
+        let _plain_guard = KillGuard::new(plain_pid);
+        assert!(
+            flowtilla_engine::backend::Backend::conversation_saves(&plain_backend).is_none(),
+            "a plain profile has no conversation-save API"
+        );
+        if let Err(error) = bounded!(plain_backend.unload()) {
+            panic!("the plain profile still stops: {error}");
+        }
+        assert!(wait_gone(plain_pid).await, "the plain stopped pid is gone");
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
+async fn a_start_with_no_save_file_reads_no_slot_table() {
+    let run = async {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp/openai_child_forward")
+            .join("a_start_with_no_save_file_reads_no_slot_table");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("the test folder exists: {error}"));
+        write_file(&dir.join("replica.log"), b"");
+        let mut routes = ready();
+        routes.push(Route::get(
+            "/slots",
+            vec![
+                vec![Step::Send(slots_reply())],
+                vec![Step::Send(slots_reply())],
+                vec![Step::Send(slots_reply())],
+                vec![Step::Send(slots_reply())],
+            ],
+        ));
+        routes.push(Route::post(
+            "/slots/0",
+            vec![
+                vec![Step::Send(json_response(
+                    200,
+                    br#"{"id_slot":0,"n_saved":2048}"#.to_vec(),
+                ))],
+                vec![Step::Send(json_response(
+                    200,
+                    br#"{"id_slot":0,"n_saved":2048}"#.to_vec(),
+                ))],
+            ],
+        ));
+        routes.push(Route::post(
+            "/slots/1",
+            vec![
+                vec![Step::Send(json_response(
+                    200,
+                    br#"{"id_slot":1,"n_saved":2048}"#.to_vec(),
+                ))],
+                vec![Step::Send(json_response(
+                    200,
+                    br#"{"id_slot":1,"n_saved":2048}"#.to_vec(),
+                ))],
+            ],
+        ));
+        let (fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &save_extra(10, 1024),
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "a_start_with_no_save_file_reads_no_slot_table",
+        )
+        .await;
+        let _first_guard = KillGuard::new(pid);
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the first stop succeeds: {error}");
+        }
+        assert!(wait_gone(pid).await, "the first stopped pid is gone");
+        let save_dir = dir.join("slot-saves/replica");
+        let _ = std::fs::remove_dir_all(&save_dir);
+        std::fs::create_dir_all(&save_dir).unwrap_or_else(|error| panic!("the empty save folder exists: {error}"));
+        let before = fake.requests().len();
+        let (report, spawn_rx) = spawn_report();
+        let launch = spec(fake.port);
+        if let Err(error) = bounded!(backend.start(&launch, Generation(2), report.into_report())) {
+            panic!("the restart reaches ready: {error}");
+        }
+        let spawned = match spawn_rx.try_recv() {
+            Ok(spawned) => spawned,
+            Err(error) => panic!("the restart spawn was reported: {error:?}"),
+        };
+        let second_pid = spawned.pids[0];
+        let _second_guard = KillGuard::new(second_pid);
+        {
+            let seen = fake.requests();
+            let requests: Vec<String> = seen[before..]
+                .iter()
+                .map(|request| format!("{} {}?{}", request.method, request.path, request.query))
+                .collect();
+            let slot_reads = seen[before..]
+                .iter()
+                .filter(|request| request.method == "GET" && request.path == "/slots")
+                .count();
+            assert_eq!(
+                slot_reads, 1,
+                "the readiness read is the only slot-table read: {requests:?}"
+            );
+        }
+        let log = read_log(&dir);
+        assert!(
+            !log.lines().any(|line| line.starts_with("conversation restore:")),
+            "{log}"
+        );
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the restarted engine stops: {error}");
+        }
+        assert!(wait_gone(second_pid).await, "the restarted pid is gone");
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
+async fn a_refused_restore_removes_its_file() {
+    let run = async {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp/openai_child_forward")
+            .join("a_refused_restore_removes_its_file");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("the test folder exists: {error}"));
+        write_file(&dir.join("replica.log"), b"");
+        let mut routes = ready();
+        routes.push(Route::get(
+            "/slots",
+            vec![
+                vec![Step::Send(slots_reply())],
+                vec![Step::Send(slots_reply())],
+                vec![Step::Send(slots_reply())],
+                vec![Step::Send(slots_reply())],
+            ],
+        ));
+        routes.push(Route::post(
+            "/slots/0",
+            vec![
+                vec![Step::Send(json_response(
+                    200,
+                    br#"{"id_slot":0,"n_saved":2048}"#.to_vec(),
+                ))],
+                vec![Step::Send(json_response(
+                    400,
+                    br#"{"error":{"message":"Unable to restore slot"}}"#.to_vec(),
+                ))],
+                vec![Step::Send(json_response(
+                    200,
+                    br#"{"id_slot":0,"n_saved":2048}"#.to_vec(),
+                ))],
+            ],
+        ));
+        routes.push(Route::post(
+            "/slots/1",
+            vec![
+                vec![Step::Send(json_response(200, br#"{"id_slot":1,"n_saved":0}"#.to_vec()))],
+                vec![Step::Send(json_response(200, br#"{"id_slot":1,"n_saved":0}"#.to_vec()))],
+            ],
+        ));
+        let (fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &save_extra(10, 0),
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "a_refused_restore_removes_its_file",
+        )
+        .await;
+        let prefix = launch_prefix(&backend);
+        let _first_guard = KillGuard::new(pid);
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the first stop saves before the restart: {error}");
+        }
+        assert!(wait_gone(pid).await, "the first stopped pid is gone");
+        let save_dir = dir.join("slot-saves/replica");
+        let saved_file = save_dir.join(format!("{prefix}-slot0.bin"));
+        write_file(&saved_file, b"kv");
+        let (report, spawn_rx) = spawn_report();
+        let launch = spec(fake.port);
+        if let Err(error) = bounded!(backend.start(&launch, Generation(2), report.into_report())) {
+            panic!("the restart reaches ready: {error}");
+        }
+        let spawned = match spawn_rx.try_recv() {
+            Ok(spawned) => spawned,
+            Err(error) => panic!("the restart spawn was reported: {error:?}"),
+        };
+        let second_pid = spawned.pids[0];
+        let _second_guard = KillGuard::new(second_pid);
+        {
+            let seen = fake.requests();
+            let restore = post_seen(&seen, "/slots/0", "action=restore");
+            assert_eq!(
+                request_json(restore),
+                json!({"filename": format!("{prefix}-slot0.bin")})
+            );
+        }
+        assert!(!saved_file.exists(), "the refused slot file is deleted");
+        let log = read_log(&dir);
+        let restore_line = log
+            .lines()
+            .find(|line| line.starts_with("conversation restore:"))
+            .unwrap_or_else(|| panic!("the refused restore is logged: {log}"));
+        assert!(
+            restore_line
+                .ends_with("; not restored: slot 0 (status 400: {\"error\":{\"message\":\"Unable to restore slot\"}})"),
+            "{log}"
+        );
+        if let Err(error) = bounded!(backend.unload()) {
+            panic!("the restarted engine stops: {error}");
+        }
+        assert!(wait_gone(second_pid).await, "the restarted pid is gone");
+    };
+    bounded!(run);
+}

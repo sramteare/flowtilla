@@ -41,8 +41,8 @@ use tokio::sync::{oneshot, watch, Notify};
 use flowtilla_config::profile::{EngineProfile, SleepCalls};
 
 use crate::backend::{
-    Backend, Exit, Forwarded, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Parked, Ready, SlotRow,
-    SpawnReport, Spawned,
+    Backend, Exit, Forwarded, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Parked, Ready,
+    SaveTotals, SlotRow, SpawnReport, Spawned,
 };
 use crate::capabilities::Capabilities;
 use crate::outcome::{EngineError, EngineResult};
@@ -373,8 +373,7 @@ pub struct OpenAiChildBackend {
     bounds: LifeBounds,
     /// A test-only pause between a retry's re-claim and its next spawn (BP2 M2).
     retry_gap: Option<Arc<RetryGap>>,
-    #[allow(clippy::disallowed_types)]
-    save_totals: std::sync::Mutex<super::save::SaveTotals>,
+    save_totals: watch::Sender<SaveTotals>,
     /// The receiver of `run`, kept so the channel stays writable: a `tokio`
     /// watch fails every `send`, `borrow` and `subscribe` the moment its last
     /// receiver is gone, and this backend is the only reader its channels ever
@@ -435,6 +434,7 @@ impl OpenAiChildBackend {
         let (ctl, keep_ctl) = watch::channel(None);
         let ctl = Arc::new(ctl);
         let (launch, keep_launch) = watch::channel(None);
+        let (save_totals, _) = watch::channel(SaveTotals::default());
         Self {
             profile,
             log_dir,
@@ -448,8 +448,7 @@ impl OpenAiChildBackend {
             stops: AtomicU64::new(0),
             bounds: LifeBounds::production(),
             retry_gap: None,
-            #[allow(clippy::disallowed_types)]
-            save_totals: std::sync::Mutex::new(super::save::SaveTotals::default()),
+            save_totals,
             _run_seen: keep_run,
             _ctl_seen: keep_ctl,
             _launch_seen: keep_launch,
@@ -491,11 +490,8 @@ impl OpenAiChildBackend {
     }
 
     #[must_use]
-    pub fn save_totals(&self) -> super::save::SaveTotals {
-        *self
-            .save_totals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub fn save_totals(&self) -> SaveTotals {
+        *self.save_totals.borrow()
     }
 
     fn log_line(&self, line: &str) {
@@ -1589,10 +1585,7 @@ impl OpenAiChildBackend {
                         if let Some(line) = super::save::save_line(&outcome, save.bound_s, save.min_tokens) {
                             self.log_line(&line);
                         }
-                        self.save_totals
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .add(&outcome);
+                        self.save_totals.send_modify(|totals| totals.add(&outcome));
                     }
                 }
             } else {
@@ -2085,6 +2078,10 @@ fn reclaim(state: &mut RunState, generation: Generation, stopped: bool) -> bool 
 }
 
 impl Backend for OpenAiChildBackend {
+    fn conversation_saves(&self) -> Option<SaveTotals> {
+        self.profile.save.as_ref().map(|_| self.save_totals())
+    }
+
     /// Start the engine: atomically claim this backend (`Starting`), refuse a
     /// second process, a concurrent start and a reused generation, pick the
     /// port the router did not name and render the profile's argv/env from it

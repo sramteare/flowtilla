@@ -446,6 +446,24 @@ pub struct NotUnderstood {
     pub unknown_word: u64,
 }
 
+/// What the router saved through an engine's own API before ending it (P6.11),
+/// summed since the backend was built and alive across restarts.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SaveTotals {
+    pub saved: u64,
+    pub failed: u64,
+    pub tokens: u64,
+    pub seconds: f64,
+}
+
+pub(crate) struct SaveOutcome {
+    pub(crate) saved: Vec<(u32, u64)>,
+    pub(crate) failed: Vec<(u32, String)>,
+    pub(crate) small: u32,
+    pub(crate) elapsed: std::time::Duration,
+    pub(crate) unread: Option<String>,
+}
+
 /// What an engine shows of itself beyond its counters: the figures Python's
 /// `/metrics` engine and live blocks and `prom_snapshot` read off the engine
 /// object (basalt @ 0db0a4faa serve/service.py 1222-1235, 1240, 1257-1262).
@@ -911,6 +929,12 @@ pub trait Backend: Send + Sync + 'static {
     ///
     /// Python: the capability questions `serve/service.py` asks the engine.
     fn capabilities(&self) -> Capabilities;
+
+    /// The conversations this backend saved through the engine's own API before ending it (P6.11), `None` for an
+    /// engine that has no such API (every backend but an `openai_child` one whose profile has a save block).
+    fn conversation_saves(&self) -> Option<SaveTotals> {
+        None
+    }
 
     /// Why the engine's process last ended, if it ever died on its own.
     ///
