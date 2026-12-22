@@ -56,6 +56,8 @@
 //! - `--model` README.md:100; `--port` README.md:195; `--alias` README.md:191;
 //!   `--host` README.md:194 (its default is 127.0.0.1; written explicitly).
 //! - `--slots` README.md:229; `--metrics` README.md:227; `--no-webui` README.md:212.
+//! - `--slot-save-path` and `POST /slots/{id_slot}?action=save|restore` (body
+//!   `{"filename": ...}`): llama.cpp `tools/server/README.md`.
 //! - `--tensor-split {shares}` README.md:87, parsed at `common/arg.cpp:2815-2837`:
 //!   a comma list of per-GPU fractions; devices the list does not reach are
 //!   filled `0.0f` (`arg.cpp:2831-2833`), so EVERY launched card needs its own
@@ -347,6 +349,9 @@ fn placeholder(name: &str, spec: &LaunchSpec) -> Result<String, String> {
             .alias
             .clone()
             .ok_or_else(|| "{alias}: the launch has no alias yet; the router assigns it before launching".to_string()),
+        "save_dir" => spec.save_dir.clone().ok_or_else(|| {
+            "{save_dir}: the launch has no save folder yet; the adapter assigns it before launching".to_string()
+        }),
         "cards" | "n_cards" if spec.cards.is_empty() => Err(NO_CARDS.to_string()),
         "cards" => Ok(join_comma(spec.cards.iter().map(u32::to_string))),
         "free_vram_mib" => Ok(join_comma(spec.free_vram_mib.iter().map(u64::to_string))),

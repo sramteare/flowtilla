@@ -9,12 +9,14 @@
     "--slots",
     "--metrics",
     "--no-webui",
+    "--slot-save-path", "{save_dir}",
     "--tensor-split", "{shares}"
   ],
   "env": [["CUDA_DEVICE_ORDER", "PCI_BUS_ID"], ["CUDA_VISIBLE_DEVICES", "{cards}"]],
   "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
   "slots": {"path": "/slots", "format": "llama_server_json"},
   "metrics": {"path": "/metrics", "format": "prometheus_text"},
+  "save": {"save_path": "/slots/{slot}?action=save", "restore_path": "/slots/{slot}?action=restore", "bound_s": 60, "min_tokens": 1024},
   "stop": "signals",
   "caps": {"tools": true, "grammar": true, "logprobs": true, "vision": false, "prompt_cache": true, "multi_card": "tensor_parallel"},
   "card_index": "nvml"

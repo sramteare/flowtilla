@@ -125,6 +125,8 @@ pub struct LaunchSpec {
     /// Python: `serve/config.py:730` (`--alias NAME`: the model name the API
     /// reports, the name in the file).
     pub alias: Option<String>,
+    /// The replica's save folder (P6.11), what `{save_dir}` renders; the adapter fills it at launch, `None` before.
+    pub save_dir: Option<String>,
     /// The free VRAM per card in MiB, one entry per card in
     /// [`LaunchSpec::cards`] in the same order, handed in by the router since
     /// the engine crate may not read the hardware (`docs/design.md` §5.6,
@@ -157,6 +159,7 @@ impl LaunchSpec {
             vision: None,
             port: None,
             alias: None,
+            save_dir: None,
             free_vram_mib: Vec::new(),
         }
     }
@@ -224,6 +227,13 @@ impl LaunchSpec {
         self
     }
 
+    /// [`LaunchSpec::save_dir`].
+    #[must_use]
+    pub fn with_save_dir(mut self, save_dir: Option<String>) -> Self {
+        self.save_dir = save_dir;
+        self
+    }
+
     /// [`LaunchSpec::free_vram_mib`].
     #[must_use]
     pub fn with_free_vram_mib(mut self, free_vram_mib: Vec<u64>) -> Self {
@@ -262,6 +272,7 @@ impl LaunchSpec {
             vision: spec.launch.vision.clone(),
             port: None,
             alias: None,
+            save_dir: None,
             free_vram_mib: Vec::new(),
         }
     }

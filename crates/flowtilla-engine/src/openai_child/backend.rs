@@ -482,6 +482,19 @@ impl OpenAiChildBackend {
         self.log_dir.join(format!("{}.log", self.log_name))
     }
 
+    fn save_dir(&self) -> PathBuf {
+        self.log_dir.join("slot-saves").join(&self.log_name)
+    }
+
+    fn create_save_dir(&self) -> EngineResult<()> {
+        if self.profile.save.is_none() {
+            return Ok(());
+        }
+        let dir = self.save_dir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| EngineError::Start(format!("cannot create the save folder {}: {e}", dir.display())))
+    }
+
     /// A snapshot of the lifecycle state. The borrow is dropped here, so a
     /// caller never holds it across an `.await`.
     #[must_use]
@@ -552,13 +565,15 @@ impl OpenAiChildBackend {
         let planned = spec
             .clone()
             .with_port(Some(port))
-            .with_alias(Some(spec.alias.clone().unwrap_or_else(|| spec.model.clone())));
+            .with_alias(Some(spec.alias.clone().unwrap_or_else(|| spec.model.clone())))
+            .with_save_dir(Some(self.save_dir().to_string_lossy().into_owned()));
         let argv = render_argv(&self.profile, &planned)?;
         let env = render_env(&self.profile, &planned)?;
         let named = spec
             .clone()
             .with_port(Some(spec.port.unwrap_or(0)))
-            .with_alias(Some(spec.alias.clone().unwrap_or_else(|| spec.model.clone())));
+            .with_alias(Some(spec.alias.clone().unwrap_or_else(|| spec.model.clone())))
+            .with_save_dir(Some(self.save_dir().to_string_lossy().into_owned()));
         let fingerprint = fingerprint_of(
             &render_argv(&self.profile, &named)?,
             &render_env(&self.profile, &named)?,
@@ -648,6 +663,10 @@ impl OpenAiChildBackend {
             port,
             fingerprint,
         } = self.claim_and_plan(spec, generation)?;
+        if let Err(error) = self.create_save_dir() {
+            self.run.send(prior.clone()).ok();
+            return Err(error);
+        }
         // BP2's retry (plan §6 P1: "retry on EADDRINUSE"): only a PICKED
         // port is the adapter's own choice, and only a picked port may be
         // given up when the child dies address-in-use — a fixed `spec.port`
@@ -2318,6 +2337,20 @@ mod tests {
     /// under test here), no alias.
     fn alias_spec() -> LaunchSpec {
         LaunchSpec::new("m", "/m/x.gguf").with_port(Some(18123))
+    }
+
+    #[test]
+    fn plan_launch_fills_the_save_dir() {
+        let mut backend = alias_backend();
+        backend.profile.argv.push("--slot-save-path".to_string());
+        backend.profile.argv.push("{save_dir}".to_string());
+        let (argv, _fingerprint) = planned(&backend, &alias_spec());
+        let expected = backend.save_dir().to_string_lossy().into_owned();
+        assert!(
+            argv.windows(2)
+                .any(|words| words[0] == "--slot-save-path" && words[1].as_str() == expected.as_str()),
+            "the planned argv carries the replica's save folder: {argv:?}"
+        );
     }
 
     /// (a) A profile whose argv carries `--alias {alias}` launches when the
