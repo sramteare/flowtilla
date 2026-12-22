@@ -1816,6 +1816,7 @@ pub(crate) fn book_settings(
                 ));
             }
             setup.model_kind(model, kind);
+            cfg.service_names.push(spec.name.clone());
         }
         // The model-wide spec carries the vision the launch ends with: the
         // merged words' mode, an explicit `"off"` where the lazy drop took it
