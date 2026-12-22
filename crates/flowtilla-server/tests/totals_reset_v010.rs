@@ -183,3 +183,57 @@ async fn the_start_up_reset_matches_basalt_v010() {
         assert_eq!(after, want, "{name}: the files left are Python's");
     }
 }
+
+/// `rust_differs` (deliberate, docs/followups.md "Divergences from Python: totals reset that cannot
+/// move the file"): when `--totals-reset` cannot move a model's file - here its `.prev.json` is a
+/// non-empty directory, so the rename fails - Python's start-up dies on the `OSError`
+/// (`serve/server.py::main` calls `serve/totals.py::totals_reset_file` outside its
+/// `except ModelError`). Flowtilla refuses that ONE model's books and goes on: the refusal names
+/// the file, the model holds no books and no seed, its file is left where it was, and a second
+/// model's reset still runs.
+#[tokio::test]
+async fn a_reset_that_cannot_move_the_file_refuses_only_that_models_books() {
+    let dir = scratch("reset_cannot_move");
+    let keep = dir.join("keep");
+    let blocked_prev = keep.join("lifetime.a.prev.json");
+    if let Err(e) = fs::create_dir_all(blocked_prev.join("inside")) {
+        panic!("the blocking directory creates: {e}");
+    }
+    let saved = r#"{"since": 1765411200, "requests": 7}"#;
+    for name in ["lifetime.a.json", "lifetime.b.json"] {
+        if let Err(e) = fs::write(keep.join(name), saved) {
+            panic!("{name} writes: {e}");
+        }
+    }
+    let given = rooted(&dir, "keep/lifetime.json");
+    let models = vec!["A".to_string(), "B".to_string()];
+    let start = TotalsRegistry::spawn(&TotalsSetup {
+        given: Some(given.as_str()),
+        config: None,
+        models: &models,
+        multi: true,
+        reset: true,
+        prices: CliPrices::default(),
+        now: 1_797_900_000,
+    });
+    let a_file = rooted(&dir, "keep/lifetime.a.json");
+    assert_eq!(start.refusals.len(), 1, "only A is refused: {:?}", start.refusals);
+    let (index, why) = &start.refusals[0];
+    assert_eq!(*index, 0, "the refusal is A's (config index 0)");
+    assert!(
+        why.starts_with(&format!("could not reset {a_file}: ")),
+        "the refusal names A's file: {why}"
+    );
+    assert!(start.registry.handle("A").is_none(), "A serves without books");
+    assert_eq!(
+        start.seeds,
+        vec![("B".to_string(), 0)],
+        "only B is seeded, fresh after its reset"
+    );
+    assert!(Path::new(&a_file).is_file(), "A's file is left where it was");
+    assert!(
+        dir.join("keep/lifetime.b.prev.json").is_file() && !dir.join("keep/lifetime.b.json").exists(),
+        "B's reset still ran"
+    );
+    assert_eq!(start.notes.len(), 1, "one reset line, B's: {:?}", start.notes);
+}
