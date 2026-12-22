@@ -20,12 +20,12 @@ REFERENCE = "BASALT_REF"
 ROOT = Path(os.environ[REFERENCE])
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gemma4_fixtures import _as_json, _sorted, _no_lone_surrogates, _rec_event, _run_parser, _run_render_case, dumps
+from gemma4_fixtures import _as_json, _sorted, _no_lone_surrogates, _rec_event, _run_parser, dumps
 
 from serve.models import dialect_for
 from serve.service_prompt import ServicePrompt
 from serve.util.text import ByteTokenizer
-from serve.frontend import mark_think_literals, unmark_think_literals
+from serve.frontend import mark_think_literals, unmark_think_literals, openai_to_messages
 import serve.models.glm5next as GLM
 
 REPO = Path(__file__).resolve().parents[1]
@@ -36,7 +36,7 @@ REL_SCRIPT = "tools/glm5next_fixtures.py"
 COMMAND = "$BASALT_REF/.venv/bin/python -I tools/glm5next_fixtures.py"
 TEMPLATE_SOURCE = "Basalt v0.10.0 serve/tests/fixtures/glm5next_chat_template.jinja (MIT)"
 
-CONTROLS = ["[gMASK]", "<sop>", "<|system|>", "<|user|>", "<|assistant|>", "<|observation|>", "<|endoftext|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>", "<tool_response>", "</tool_response>", "<|image|>", "<|begin_of_image|>", "<|end_of_image|>", "<|video|>", "<|begin_of_video|>", "<|end_of_video|>"]
+CONTROLS = ["<|endoftext|>", "[MASK]", "[gMASK]", "[sMASK]", "<sop>", "<eop>", "<|system|>", "<|user|>", "<|assistant|>", "<|observation|>", "<|begin_of_image|>", "<|end_of_image|>", "<|begin_of_video|>", "<|end_of_video|>", "<|begin_of_audio|>", "<|end_of_audio|>", "<|begin_of_transcription|>", "<|end_of_transcription|>", "<|code_prefix|>", "<|code_middle|>", "<|code_suffix|>", "<|begin_of_box|>", "<|end_of_box|>", "<|image|>", "<|video|>"]
 
 PARSER_CONSTANTS = ("CALL", "CALL_END", "KEY", "KEY_END", "VALUE", "VALUE_END", "THINK", "THINK_END", "RESPONSE", "RESPONSE_END", "HOLD")
 DIALECT_ATTRS = ("name", "stop_texts", "reasoning_close", "answer_lead", "call_newlines", "image_pad",
@@ -58,6 +58,45 @@ TYPED = {"name": "typed",
              "n": {"type": "number"}, "i": {"type": "integer"}, "b": {"type": "boolean"},
              "o": {"type": "object"}, "a": {"type": "array"}, "s": {"type": "string"}}}}
 TOOLS = [WEATHER, TIME, TYPED]
+LOOSE_TOOL = {"name": "loose", "parameters": {"type": "object", "properties": {"x": {}}}}
+
+
+def _openai_tool(fn):
+    return {"type": "function", "function": fn}
+
+
+def _request(messages, tools=None, **kwargs):
+    request = {"messages": messages}
+    if tools is not None:
+        request["tools"] = [_openai_tool(t) for t in tools]
+    request.update(kwargs)
+    return request
+
+
+def _run_render_case(sp, name, request):
+    request = _sorted(request)
+    case = {"name": name, "request": _as_json(request)}
+    try:
+        messages, tools, kw = openai_to_messages(request)
+    except Exception as exc:
+        case["error"] = {"stage": "openai_to_messages", "type": type(exc).__name__, "message": str(exc)}
+    else:
+        case["messages"] = _as_json(messages)
+        case["tools"] = _as_json(tools)
+        case["kw"] = _as_json(kw)
+        kwargs_after = sp.thinking_kwargs(kw)
+        case["kwargs_after"] = _as_json(kwargs_after)
+        try:
+            text, plain, cuts = sp.render_text(messages, tools, kwargs_after)
+        except Exception as exc:
+            case["error"] = {"stage": "render_text", "type": type(exc).__name__, "message": str(exc)}
+            return case
+        case["text"] = text
+        case["plain"] = [[a, b] for a, b in plain]
+        case["plain_bytes"] = [[len(text[:a].encode("utf-8")), len(text[:b].encode("utf-8"))]
+                               for a, b in plain]
+        case["cuts"] = list(cuts)
+    return case
 
 
 def build_reference():
@@ -90,6 +129,7 @@ def header(source):
         "basalt_commit": commit,
         "template_source": TEMPLATE_SOURCE,
         "template_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "controls_note": "control_literals(tok) of the GLM-5.3-Flash release vocabulary; tools/glm5next_tokenizer_fixtures.py asserts it",
     }
 
 
@@ -184,18 +224,19 @@ def build_parser_corpus(dialect, controls):
     cutoff_after_key = GLM.CALL + "get_weather" + GLM.KEY + "city" + GLM.KEY_END
     cutoff_after_value = GLM.CALL + "get_weather" + _arg("city", "Paris")
     cutoff_call_end = GLM.CALL + "get_weather" + _arg("city", "Paris") + GLM.CALL_END[:-3]
-    forced_call = dialect.forced_opening("get_weather") + "city" + GLM.KEY_END + GLM.VALUE + "Paris" + GLM.VALUE_END + GLM.CALL_END
+    forced_call_opening = dialect.forced_opening("get_weather")
+    forced_call = forced_call_opening + "city" + GLM.KEY_END + GLM.VALUE + "Paris" + GLM.VALUE_END + GLM.CALL_END
 
     pcases = [
         ("plain_answer", ["Hello, world!"], False, None, True),
         ("plain_answer_chars", list("Hello, world!"), False, None, True),
         ("reasoning_then_answer", [GLM.THINK + "Let me think." + GLM.THINK_END + "Hello!"], True, None, True),
         ("reasoning_then_answer_chars", list(GLM.THINK + "Let me think." + GLM.THINK_END + "Hello!"), True, None, True),
-        ("reasoning_close_split", [GLM.THINK + "Let me think.", "</thi", "nk>Hello!"], True, None, True),
+        ("reasoning_close_split", [GLM.THINK + "Let me think.", GLM.THINK_END[:5], GLM.THINK_END[5:] + "Hello!"], True, None, True),
         ("leading_think_dropped", [GLM.THINK, "thought", GLM.THINK_END, "answer"], True, None, True),
         ("reasoning_cut_off", [GLM.THINK + "Partial thought"], True, None, True),
         ("reasoning_cut_off_chars", list(GLM.THINK + "Partial thought"), True, None, True),
-        ("reasoning_partial_close", [GLM.THINK + "Partial thought </thi"], True, None, True),
+        ("reasoning_partial_close", [GLM.THINK + "Partial thought " + GLM.THINK_END[:5]], True, None, True),
         ("answer_lead_and_trailing", ["\n\nAnswer\n\n"], False, None, True),
         ("answer_lead_and_trailing_chars", list("\n\nAnswer\n\n"), False, None, True),
         ("trailing_newlines_only", ["answer", "\n\n"], False, None, True),
@@ -237,7 +278,7 @@ def build_parser_corpus(dialect, controls):
         ("response_markers_text", ["before <tool_response>after</tool_response>"], False, None, True),
         ("near_miss_markers", ["Answer: <arg_key > is not a marker"], False, None, True),
         ("partial_call_marker_at_end", ["answer <tool_"], False, None, True),
-        ("reasoning_cut_off_held", [GLM.THINK + "Partial thought", "</thi"], True, None, True),
+        ("reasoning_cut_off_held", [GLM.THINK + "Partial thought", GLM.THINK_END[:5]], True, None, True),
         ("reasoning_empty_delta", [""], True, None, True),
         ("content_empty_delta", [""], False, None, True),
         ("answer_then_think_open_only", ["answer" + GLM.THINK], False, None, True),
@@ -249,7 +290,8 @@ def build_parser_corpus(dialect, controls):
         ("value_partial_end_only", [GLM.CALL + "get_weather" + GLM.KEY + "city" + GLM.KEY_END + GLM.VALUE + "</arg_val"], False, TOOLS, True),
         ("partial_marker_only", ["<tool_"], False, None, True),
         ("cutoff_after_value_with_text", [cutoff_after_value + "trailing"], False, TOOLS, True),
-        ("forced_opening_parse", [forced_call], False, TOOLS, True),
+        ("forced_opening_parse", [forced_call_opening, forced_call[len(forced_call_opening):]], False, TOOLS, True),
+        ("empty_schema_property_stays_string", [_call("loose", _arg("x", "42"))], False, [LOOSE_TOOL], True),
     ]
 
     parser_cases = []
@@ -280,148 +322,171 @@ STRICT_TOOL["strict"] = True
 
 def _weather_call(call_id, city="Paris"):
     return {"id": call_id, "type": "function",
-            "function": {"name": "get_weather", "arguments": {"city": city}}}
+            "function": {"name": "get_weather", "arguments": json.dumps({"city": city})}}
 
 
 def _time_call(call_id, city="London"):
     return {"id": call_id, "type": "function",
-            "function": {"name": "get_time", "arguments": {"city": city, "tz": "Europe/London"}}}
+            "function": {"name": "get_time", "arguments": json.dumps({"city": city, "tz": "Europe/London"})}}
 
 
 def _ping_call(call_id):
-    return {"id": call_id, "type": "function", "function": {"name": "ping", "arguments": {}}}
+    return {"id": call_id, "type": "function", "function": {"name": "ping", "arguments": json.dumps({})}}
 
 
 def build_render_corpus(sp, dialect, source, controls):
     user_only = [{"role": "user", "content": "Hello!"}]
     cases = []
-    cases.append(_run_render_case(sp, "user_only", user_only, None, {}))
-    cases.append(_run_render_case(sp, "system_user",
-                                  [{"role": "system", "content": "You are terse."}] + user_only, None, {}))
-    for level in ("low", "high", "medium"):
-        cases.append(_run_render_case(sp, "reasoning_effort_" + level, user_only, None,
-                                      {"reasoning_effort": level}))
-    for level in (1024, 4096):
-        cases.append(_run_render_case(sp, "reasoning_effort_int_" + str(level), user_only, None,
-                                      {"reasoning_effort": level}))
-    cases.append(_run_render_case(sp, "thinking_off", user_only, None, {"enable_thinking": False}))
-    cases.append(_run_render_case(sp, "tools_listed", user_only, [WEATHER_FN, TIME_FN, PING_FN], {}))
-    cases.append(_run_render_case(sp, "tools_no_parameters", user_only, [PING_FN], {}))
-    cases.append(_run_render_case(sp, "tools_filtered_keys", user_only, [FILTERED_TOOL], {}))
-    cases.append(_run_render_case(sp, "tools_strict_key_dropped", user_only, [STRICT_TOOL], {}))
 
+    def add(name, messages, tools=None, **kwargs):
+        cases.append(_run_render_case(sp, name, _request(messages, tools, **kwargs)))
+
+    add("user_only", user_only)
+    add("system_user", [{"role": "system", "content": "You are terse."}] + user_only)
+    for level in ("low", "high", "medium"):
+        add("reasoning_effort_" + level, user_only, reasoning_effort=level)
+    for level in (1024, 4096):
+        add("reasoning_effort_int_" + str(level), user_only, reasoning_effort=level)
+    for level in ("minimal", "max"):
+        add("reasoning_effort_" + level, user_only, reasoning_effort=level)
+    add("thinking_off", user_only, chat_template_kwargs={"enable_thinking": False})
+    add("tools_listed", user_only, [WEATHER_FN, TIME_FN, PING_FN])
+    add("tools_no_parameters", user_only, [PING_FN])
+    add("tools_filtered_keys", user_only, [FILTERED_TOOL])
+    add("tools_strict_key_dropped", user_only, [STRICT_TOOL])
     reasoning_chat = [
         {"role": "user", "content": "one"},
         {"role": "assistant", "reasoning_content": "first thought", "content": "a1"},
         {"role": "user", "content": "two"},
         {"role": "assistant", "reasoning_content": "second thought", "content": "a2"},
     ]
-    cases.append(_run_render_case(sp, "multi_turn_reasoning_preserve_on", reasoning_chat, None,
-                                  {"preserve_reasoning": True}))
-    cases.append(_run_render_case(sp, "multi_turn_reasoning_preserve_off", reasoning_chat, None,
-                                  {"preserve_reasoning": False}))
+    add("multi_turn_reasoning_preserve_on", reasoning_chat,
+        chat_template_kwargs={"preserve_reasoning": True})
+    add("multi_turn_reasoning_preserve_off", reasoning_chat,
+        chat_template_kwargs={"preserve_reasoning": False})
 
     assistant_call = [
         {"role": "user", "content": "Weather in Paris?"},
         {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
         {"role": "tool", "tool_call_id": "call_1", "content": "21°C and sunny"},
     ]
-    cases.append(_run_render_case(sp, "assistant_tool_call_and_result", assistant_call, None, {}))
-    cases.append(_run_render_case(sp, "two_calls_two_results",
-                                  [{"role": "user", "content": "Weather and time?"},
-                                   {"role": "assistant", "tool_calls": [_weather_call("call_1"), _time_call("call_2")]},
-                                   {"role": "tool", "tool_call_id": "call_2", "content": "14:32"},
-                                   {"role": "tool", "tool_call_id": "call_1", "content": "21°C and sunny"}],
-                                  None, {}))
-    cases.append(_run_render_case(sp, "tool_call_arguments_string",
-                                  [{"role": "user", "content": "Weather in Paris?"},
-                                   {"role": "assistant", "tool_calls": [
-                                       {"id": "call_1", "type": "function",
-                                        "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}]},
-                                   {"role": "tool", "tool_call_id": "call_1", "content": "21°C and sunny"}],
-                                  None, {}))
-    cases.append(_run_render_case(sp, "tool_call_no_arguments",
-                                  [{"role": "user", "content": "Ping?"},
-                                   {"role": "assistant", "tool_calls": [_ping_call("call_1")]},
-                                   {"role": "tool", "tool_call_id": "call_1", "content": "pong"}],
-                                  None, {}))
-    cases.append(_run_render_case(sp, "tool_call_missing_arguments",
-                                  [{"role": "user", "content": "Ping?"},
-                                   {"role": "assistant", "tool_calls": [
-                                       {"id": "call_1", "type": "function", "function": {"name": "ping"}}]},
-                                   {"role": "tool", "tool_call_id": "call_1", "content": "pong"}],
-                                  None, {}))
-    cases.append(_run_render_case(sp, "answer_after_tool_result",
-                                  assistant_call + [{"role": "assistant", "content": "It is 21°C and sunny."}],
-                                  None, {}))
-    cases.append(_run_render_case(sp, "final_assistant_no_generation_prompt",
-                                  [{"role": "user", "content": "Hello!"},
-                                   {"role": "assistant", "content": "Done."}], None, {},
-                                  add_generation_prompt=False))
+    add("assistant_tool_call_and_result", assistant_call)
+    add("two_calls_two_results",
+        [{"role": "user", "content": "Weather and time?"},
+         {"role": "assistant", "tool_calls": [_weather_call("call_1"), _time_call("call_2")]},
+         {"role": "tool", "tool_call_id": "call_2", "content": "14:32"},
+         {"role": "tool", "tool_call_id": "call_1", "content": "21°C and sunny"}])
+    add("tool_call_arguments_string",
+        [{"role": "user", "content": "Weather in Paris?"},
+         {"role": "assistant", "tool_calls": [
+             {"id": "call_1", "type": "function",
+              "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}]},
+         {"role": "tool", "tool_call_id": "call_1", "content": "21°C and sunny"}])
+    add("tool_call_no_arguments",
+        [{"role": "user", "content": "Ping?"},
+         {"role": "assistant", "tool_calls": [_ping_call("call_1")]},
+         {"role": "tool", "tool_call_id": "call_1", "content": "pong"}])
+    add("tool_call_missing_arguments",
+        [{"role": "user", "content": "Ping?"},
+         {"role": "assistant", "tool_calls": [
+             {"id": "call_1", "type": "function", "function": {"name": "ping"}}]},
+         {"role": "tool", "tool_call_id": "call_1", "content": "pong"}])
+    add("tool_call_arguments_unparsable",
+        [{"role": "user", "content": "Weather in Paris?"},
+         {"role": "assistant", "tool_calls": [
+             {"id": "call_1", "type": "function",
+              "function": {"name": "get_weather", "arguments": "{not json"}}]},
+         {"role": "tool", "tool_call_id": "call_1", "content": "21°C and sunny"}])
+    add("tool_call_no_id",
+        [{"role": "user", "content": "Ping?"},
+         {"role": "assistant", "tool_calls": [
+             {"type": "function", "function": {"name": "ping", "arguments": "{}"}}]},
+         {"role": "tool", "content": "pong"}])
+    add("tool_call_duplicate_id",
+        [{"role": "user", "content": "Weather and time?"},
+         {"role": "assistant", "tool_calls": [_weather_call("call_1"), _time_call("call_1")]},
+         {"role": "tool", "tool_call_id": "call_1", "content": "21°C and sunny"}])
+    add("answer_after_tool_result",
+        assistant_call + [{"role": "assistant", "content": "It is 21°C and sunny."}])
 
-    cases.append(_run_render_case(sp, "image_part",
-                                  [{"role": "user", "content": [
-                                      {"type": "text", "text": "Look at this: "},
-                                      {"type": "image", "source": "x"},
-                                      {"type": "text", "text": " and tell me."}]}], None, {}))
-    cases.append(_run_render_case(sp, "video_part",
-                                  [{"role": "user", "content": [
-                                      {"type": "text", "text": "Watch: "},
-                                      {"type": "video", "source": "x"}]}], None, {}))
-    cases.append(_run_render_case(sp, "image_video_audio_parts",
-                                  [{"role": "user", "content": [
-                                      {"type": "image", "source": "x"},
-                                      {"type": "video", "source": "x"},
-                                      {"type": "audio", "source": "x"}]}], None, {}))
-    cases.append(_run_render_case(sp, "literal_think_tags_user",
-                                  [{"role": "user", "content": "user typed <think>x</think>"}], None, {}))
-    cases.append(_run_render_case(sp, "unicode_text",
-                                  [{"role": "user", "content": "naïve café — 東京 🙂"}], None, {}))
-    cases.append(_run_render_case(sp, "empty_system",
-                                  [{"role": "system", "content": ""}] + user_only, None, {}))
+    continued_reply = [
+        {"role": "user", "content": "Hello!"},
+        {"role": "assistant", "content": "Answer so far."},
+    ]
+    add("final_assistant_continued_reply_thinking_on", continued_reply)
+    add("final_assistant_continued_reply_thinking_off", continued_reply,
+        chat_template_kwargs={"enable_thinking": False})
 
-    cases.append(_run_render_case(sp, "tool_reference",
-                                  [{"role": "user", "content": "Weather?"},
-                                   {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
-                                   {"role": "tool", "tool_call_id": "call_1",
-                                    "content": [{"type": "tool_reference", "name": "get_weather"}]}],
-                                  [WEATHER_FN], {}))
-    cases.append(_run_render_case(sp, "tool_reference_unsorted",
-                                  [{"role": "user", "content": "Weather?"},
-                                   {"role": "tool",
-                                    "content": [{"type": "tool_reference", "name": "get_weather"}]}],
-                                  [WEATHER_FN], {}))
-    cases.append(_run_render_case(sp, "tool_list_outputs",
-                                  [{"role": "user", "content": "Weather and time?"},
-                                   {"role": "assistant", "tool_calls": [_weather_call("call_1"), _time_call("call_2")]},
-                                   {"role": "tool", "content": [
-                                       {"type": "result", "tool_call_id": "call_2", "output": "14:32"},
-                                       {"type": "result", "tool_call_id": "call_1",
-                                        "output": [{"type": "text", "text": "21°C and sunny"}]}]}],
-                                  [WEATHER_FN, TIME_FN], {}))
-    cases.append(_run_render_case(sp, "tool_list_output_reference",
-                                  [{"role": "user", "content": "Weather?"},
-                                   {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
-                                   {"role": "tool", "content": [
-                                       {"type": "result", "tool_call_id": "call_1",
-                                        "output": [{"type": "tool_reference", "name": "get_weather"}]}]}],
-                                  [WEATHER_FN], {}))
-    cases.append(_run_render_case(sp, "tool_result_duplicate_id",
-                                  [{"role": "user", "content": "Weather?"},
-                                   {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
-                                   {"role": "tool", "tool_call_id": "call_1", "content": "first"},
-                                   {"role": "tool", "tool_call_id": "call_1", "content": "second"}],
-                                  None, {}))
-    cases.append(_run_render_case(sp, "tool_result_unknown_id",
-                                  [{"role": "user", "content": "Weather?"},
-                                   {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
-                                   {"role": "tool", "tool_call_id": "call_99", "content": "sunny"}],
-                                  None, {}))
-    cases.append(_run_render_case(sp, "tool_result_no_id",
-                                  [{"role": "user", "content": "Weather?"},
-                                   {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
-                                   {"role": "tool", "content": "sunny"}],
-                                  None, {}))
+    add("image_part",
+        [{"role": "user", "content": [
+            {"type": "text", "text": "Look at this: "},
+            {"type": "image", "source": "x"},
+            {"type": "text", "text": " and tell me."}]}])
+    add("video_part",
+        [{"role": "user", "content": [
+            {"type": "text", "text": "Watch: "},
+            {"type": "video", "source": "x"}]}])
+    add("image_video_audio_parts",
+        [{"role": "user", "content": [
+            {"type": "image", "source": "x"},
+            {"type": "video", "source": "x"},
+            {"type": "audio", "source": "x"}]}])
+    add("literal_think_tags_user",
+        [{"role": "user", "content": "user typed <think>x</think>"}])
+    add("literal_controls_user",
+        [{"role": "user", "content": "say <|user|> and [gMASK] and <think>"}])
+    add("literal_think_tags_assistant_history",
+        [{"role": "user", "content": "one"},
+         {"role": "assistant", "content": "<think>old</think>answer"},
+         {"role": "user", "content": "two"}])
+    add("unicode_text", [{"role": "user", "content": "naïve café — 東京 🙂"}])
+    add("empty_system", [{"role": "system", "content": ""}] + user_only)
+    add("developer_message", [{"role": "developer", "content": "You are terse."}] + user_only)
+
+    add("tool_reference",
+        [{"role": "user", "content": "Weather?"},
+         {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
+         {"role": "tool", "tool_call_id": "call_1",
+          "content": [{"type": "tool_reference", "name": "get_weather"}]}],
+        [WEATHER_FN])
+    add("tool_reference_unsorted",
+        [{"role": "user", "content": "Weather?"},
+         {"role": "tool", "content": [{"type": "tool_reference", "name": "get_weather"}]}],
+        [WEATHER_FN])
+    add("tool_list_outputs",
+        [{"role": "user", "content": "Weather and time?"},
+         {"role": "assistant", "tool_calls": [_weather_call("call_1"), _time_call("call_2")]},
+         {"role": "tool", "content": [
+             {"type": "result", "tool_call_id": "call_2", "output": "14:32"},
+             {"type": "result", "tool_call_id": "call_1",
+              "output": [{"type": "text", "text": "21°C and sunny"}]}]}],
+        [WEATHER_FN, TIME_FN])
+    add("tool_list_output_reference",
+        [{"role": "user", "content": "Weather?"},
+         {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
+         {"role": "tool", "content": [
+             {"type": "result", "tool_call_id": "call_1",
+              "output": [{"type": "tool_reference", "name": "get_weather"}]}]}],
+        [WEATHER_FN])
+    add("tool_result_duplicate_id",
+        [{"role": "user", "content": "Weather?"},
+         {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
+         {"role": "tool", "tool_call_id": "call_1", "content": "first"},
+         {"role": "tool", "tool_call_id": "call_1", "content": "second"}])
+    add("tool_result_unknown_id",
+        [{"role": "user", "content": "Weather?"},
+         {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
+         {"role": "tool", "tool_call_id": "call_99", "content": "sunny"}])
+    add("tool_result_no_id",
+        [{"role": "user", "content": "Weather?"},
+         {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
+         {"role": "tool", "content": "sunny"}])
+    add("tool_result_text_parts",
+        [{"role": "user", "content": "Weather in Paris?"},
+         {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
+         {"role": "tool", "tool_call_id": "call_1", "content": [
+             {"type": "text", "text": "21°C "},
+             {"type": "text", "text": "and sunny"}]}])
 
     return {"controls": controls, "template": source, "cases": cases}
 

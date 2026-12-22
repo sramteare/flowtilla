@@ -25,29 +25,31 @@
   "VALUE_END": "</arg_value>"
  },
  "controls": [
+  "<|endoftext|>",
+  "[MASK]",
   "[gMASK]",
+  "[sMASK]",
   "<sop>",
+  "<eop>",
   "<|system|>",
   "<|user|>",
   "<|assistant|>",
   "<|observation|>",
-  "<|endoftext|>",
-  "<think>",
-  "</think>",
-  "<tool_call>",
-  "</tool_call>",
-  "<arg_key>",
-  "</arg_key>",
-  "<arg_value>",
-  "</arg_value>",
-  "<tool_response>",
-  "</tool_response>",
-  "<|image|>",
   "<|begin_of_image|>",
   "<|end_of_image|>",
-  "<|video|>",
   "<|begin_of_video|>",
-  "<|end_of_video|>"
+  "<|end_of_video|>",
+  "<|begin_of_audio|>",
+  "<|end_of_audio|>",
+  "<|begin_of_transcription|>",
+  "<|end_of_transcription|>",
+  "<|code_prefix|>",
+  "<|code_middle|>",
+  "<|code_suffix|>",
+  "<|begin_of_box|>",
+  "<|end_of_box|>",
+  "<|image|>",
+  "<|video|>"
  ],
  "dialect": {
   "answer_lead": "",
@@ -168,18 +170,31 @@
  "header": {
   "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
   "command": "$BASALT_REF/.venv/bin/python -I tools/glm5next_fixtures.py",
+  "controls_note": "control_literals(tok) of the GLM-5.3-Flash release vocabulary; tools/glm5next_tokenizer_fixtures.py asserts it",
   "generated_by": "tools/glm5next_fixtures.py",
   "template_sha256": "a4fddbbf0b432101a296c17094f8bc5a2b0d30713b5b5cd92f86be78511aa724",
   "template_source": "Basalt v0.10.0 serve/tests/fixtures/glm5next_chat_template.jinja (MIT)"
  },
  "literal_tags": [
   [
+   "<|begin_of_transcription|>",
+   986656
+  ],
+  [
+   "<|end_of_transcription|>",
+   986657
+  ],
+  [
    "<|begin_of_image|>",
-   986652
+   986650
   ],
   [
    "<|begin_of_video|>",
-   986655
+   986652
+  ],
+  [
+   "<|begin_of_audio|>",
+   986654
   ],
   [
    "<|vision_start|>",
@@ -191,11 +206,19 @@
   ],
   [
    "<|end_of_image|>",
-   986653
+   986651
   ],
   [
    "<|end_of_video|>",
-   986656
+   986653
+  ],
+  [
+   "<|end_of_audio|>",
+   986655
+  ],
+  [
+   "<|begin_of_box|>",
+   986661
   ],
   [
    "<tool_response>",
@@ -203,11 +226,27 @@
   ],
   [
    "<|observation|>",
-   986645
+   986649
+  ],
+  [
+   "<|code_prefix|>",
+   986658
+  ],
+  [
+   "<|code_middle|>",
+   986659
+  ],
+  [
+   "<|code_suffix|>",
+   986660
   ],
   [
    "<|vision_end|>",
    986629
+  ],
+  [
+   "<|end_of_box|>",
+   986662
   ],
   [
    "<|image_pad|>",
@@ -218,48 +257,32 @@
    986630
   ],
   [
-   "<|assistant|>",
-   986644
+   "<|endoftext|>",
+   986640
   ],
   [
-   "<|endoftext|>",
-   986646
+   "<|assistant|>",
+   986648
   ],
   [
    "</tool_call>",
    986631
   ],
   [
-   "</arg_value>",
-   986650
-  ],
-  [
    "<tool_call>",
    986632
   ],
   [
-   "<arg_value>",
-   986649
-  ],
-  [
    "<|system|>",
-   986642
-  ],
-  [
-   "</arg_key>",
-   986648
-  ],
-  [
-   "<arg_key>",
-   986647
+   986646
   ],
   [
    "<|image|>",
-   986651
+   986663
   ],
   [
    "<|video|>",
-   986654
+   986664
   ],
   [
    "</think>",
@@ -267,7 +290,7 @@
   ],
   [
    "<|user|>",
-   986643
+   986647
   ],
   [
    "<think>",
@@ -275,11 +298,23 @@
   ],
   [
    "[gMASK]",
-   986640
+   986642
+  ],
+  [
+   "[sMASK]",
+   986643
+  ],
+  [
+   "[MASK]",
+   986641
   ],
   [
    "<sop>",
-   986641
+   986644
+  ],
+  [
+   "<eop>",
+   986645
   ]
  ],
  "parser": [
@@ -5487,7 +5522,8 @@
   },
   {
    "deltas": [
-    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>"
+    "<tool_call>get_weather<arg_key>",
+    "city</arg_key><arg_value>Paris</arg_value></tool_call>"
    ],
    "events": [
     {
@@ -5593,6 +5629,67 @@
        "s": {
         "type": "string"
        }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>loose<arg_key>x</arg_key><arg_value>42</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "loose"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "loose"
+     },
+     "kind": "tool_args",
+     "text": "{\"x\": \"42\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "loose"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "x": "42"
+      },
+      "name": "loose"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "empty_schema_property_stays_string",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "name": "loose",
+     "parameters": {
+      "properties": {
+       "x": {}
       },
       "type": "object"
      }

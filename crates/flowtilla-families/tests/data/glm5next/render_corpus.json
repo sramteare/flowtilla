@@ -1,8 +1,8 @@
 {
  "cases": [
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -11,12 +11,22 @@
     }
    ],
    "name": "user_only",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Hello!<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -29,12 +39,26 @@
     }
    ],
    "name": "system_user",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "You are terse.",
+      "role": "system"
+     },
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>You are terse.<|user|>Hello!<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {
+   "cuts": [],
+   "kw": {
     "reasoning_effort": "low"
    },
    "kwargs_after": {
@@ -47,12 +71,23 @@
     }
    ],
    "name": "reasoning_effort_low",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ],
+    "reasoning_effort": "low"
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Low<|user|>Hello!<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {
+   "cuts": [],
+   "kw": {
     "reasoning_effort": "high"
    },
    "kwargs_after": {
@@ -65,16 +100,27 @@
     }
    ],
    "name": "reasoning_effort_high",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ],
+    "reasoning_effort": "high"
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: High<|user|>Hello!<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {
+   "cuts": [],
+   "kw": {
     "reasoning_effort": "medium"
    },
    "kwargs_after": {
-    "reasoning_effort": "high"
+    "reasoning_effort": "medium"
    },
    "messages": [
     {
@@ -83,34 +129,61 @@
     }
    ],
    "name": "reasoning_effort_medium",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ],
+    "reasoning_effort": "medium"
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: High<|user|>Hello!<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {
-    "reasoning_effort": 1024
+   "error": {
+    "message": "unknown reasoning effort 1024: use none, low, medium, high or max",
+    "stage": "openai_to_messages",
+    "type": "ValueError"
    },
-   "kwargs_after": {
-    "reasoning_effort": "low"
-   },
-   "messages": [
-    {
-     "content": "Hello!",
-     "role": "user"
-    }
-   ],
    "name": "reasoning_effort_int_1024",
-   "text": "[gMASK]<sop><|system|>Reasoning Effort: Low<|user|>Hello!<|assistant|><think>",
-   "tools": null
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ],
+    "reasoning_effort": 1024
+   }
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {
+   "error": {
+    "message": "unknown reasoning effort 4096: use none, low, medium, high or max",
+    "stage": "openai_to_messages",
+    "type": "ValueError"
+   },
+   "name": "reasoning_effort_int_4096",
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ],
     "reasoning_effort": 4096
+   }
+  },
+  {
+   "cuts": [],
+   "kw": {
+    "reasoning_effort": "minimal"
    },
    "kwargs_after": {
-    "reasoning_effort": "high"
+    "enable_thinking": false
    },
    "messages": [
     {
@@ -118,13 +191,53 @@
      "role": "user"
     }
    ],
-   "name": "reasoning_effort_int_4096",
-   "text": "[gMASK]<sop><|system|>Reasoning Effort: High<|user|>Hello!<|assistant|><think>",
+   "name": "reasoning_effort_minimal",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ],
+    "reasoning_effort": "minimal"
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Hello!<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {
+   "cuts": [],
+   "kw": {
+    "reasoning_effort": "max"
+   },
+   "kwargs_after": {
+    "reasoning_effort": "max"
+   },
+   "messages": [
+    {
+     "content": "Hello!",
+     "role": "user"
+    }
+   ],
+   "name": "reasoning_effort_max",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ],
+    "reasoning_effort": "max"
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Hello!<|assistant|><think>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {
     "enable_thinking": false
    },
    "kwargs_after": {
@@ -137,12 +250,25 @@
     }
    ],
    "name": "thinking_off",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Hello!<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -151,6 +277,67 @@
     }
    ],
    "name": "tools_listed",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "function": {
+       "description": "Get the weather of a city",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         },
+         "days": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       }
+      },
+      "type": "function"
+     },
+     {
+      "function": {
+       "description": "Get the time in a city",
+       "name": "get_time",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         },
+         "tz": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       }
+      },
+      "type": "function"
+     },
+     {
+      "function": {
+       "description": "Ping the server",
+       "name": "ping"
+      },
+      "type": "function"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n{\"description\": \"Get the time in a city\", \"name\": \"get_time\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"tz\": {\"type\": \"string\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n{\"description\": \"Ping the server\", \"name\": \"ping\"}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Hello!<|assistant|><think>",
    "tools": [
     {
@@ -196,8 +383,8 @@
    ]
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -206,6 +393,25 @@
     }
    ],
    "name": "tools_no_parameters",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "function": {
+       "description": "Ping the server",
+       "name": "ping"
+      },
+      "type": "function"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Ping the server\", \"name\": \"ping\"}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Hello!<|assistant|><think>",
    "tools": [
     {
@@ -215,8 +421,8 @@
    ]
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -225,6 +431,41 @@
     }
    ],
    "name": "tools_filtered_keys",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "function": {
+       "defer_loading": true,
+       "description": "Get the weather of a city",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         },
+         "days": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       },
+       "strict": true
+      },
+      "type": "function"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Hello!<|assistant|><think>",
    "tools": [
     {
@@ -250,8 +491,8 @@
    ]
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -260,6 +501,41 @@
     }
    ],
    "name": "tools_strict_key_dropped",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "function": {
+       "defer_loading": false,
+       "description": "Get the weather of a city",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         },
+         "days": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       },
+       "strict": true
+      },
+      "type": "function"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Hello!<|assistant|><think>",
    "tools": [
     {
@@ -285,12 +561,12 @@
    ]
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {
+   "cuts": [],
+   "kw": {
     "preserve_reasoning": true
    },
    "kwargs_after": {
-    "clear_thinking": false
+    "preserve_reasoning": true
    },
    "messages": [
     {
@@ -313,16 +589,43 @@
     }
    ],
    "name": "multi_turn_reasoning_preserve_on",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "chat_template_kwargs": {
+     "preserve_reasoning": true
+    },
+    "messages": [
+     {
+      "content": "one",
+      "role": "user"
+     },
+     {
+      "content": "a1",
+      "reasoning_content": "first thought",
+      "role": "assistant"
+     },
+     {
+      "content": "two",
+      "role": "user"
+     },
+     {
+      "content": "a2",
+      "reasoning_content": "second thought",
+      "role": "assistant"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>one<|assistant|><think>first thought</think>a1<|user|>two<|assistant|><think>second thought</think>a2<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {
+   "cuts": [],
+   "kw": {
     "preserve_reasoning": false
    },
    "kwargs_after": {
-    "clear_thinking": true
+    "preserve_reasoning": false
    },
    "messages": [
     {
@@ -345,12 +648,39 @@
     }
    ],
    "name": "multi_turn_reasoning_preserve_off",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "chat_template_kwargs": {
+     "preserve_reasoning": false
+    },
+    "messages": [
+     {
+      "content": "one",
+      "role": "user"
+     },
+     {
+      "content": "a1",
+      "reasoning_content": "first thought",
+      "role": "assistant"
+     },
+     {
+      "content": "two",
+      "role": "user"
+     },
+     {
+      "content": "a2",
+      "reasoning_content": "second thought",
+      "role": "assistant"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>one<|assistant|><think></think>a1<|user|>two<|assistant|><think>second thought</think>a2<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -358,6 +688,7 @@
      "role": "user"
     },
     {
+     "content": "",
      "role": "assistant",
      "tool_calls": [
       {
@@ -366,25 +697,50 @@
          "city": "Paris"
         },
         "name": "get_weather"
-       },
-       "id": "call_1",
-       "type": "function"
+       }
       }
      ]
     },
     {
      "content": "21°C and sunny",
-     "role": "tool",
-     "tool_call_id": "call_1"
+     "role": "tool"
     }
    ],
    "name": "assistant_tool_call_and_result",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "21°C and sunny",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Weather in Paris?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><|observation|><tool_response>21°C and sunny</tool_response><|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -392,6 +748,7 @@
      "role": "user"
     },
     {
+     "content": "",
      "role": "assistant",
      "tool_calls": [
       {
@@ -400,9 +757,7 @@
          "city": "Paris"
         },
         "name": "get_weather"
-       },
-       "id": "call_1",
-       "type": "function"
+       }
       },
       {
        "function": {
@@ -411,34 +766,67 @@
          "tz": "Europe/London"
         },
         "name": "get_time"
-       },
-       "id": "call_2",
-       "type": "function"
+       }
       }
      ]
     },
     {
-     "content": "14:32",
-     "role": "tool",
-     "tool_call_id": "call_2"
+     "content": "21°C and sunny",
+     "role": "tool"
     },
     {
-     "content": "21°C and sunny",
-     "role": "tool",
-     "tool_call_id": "call_1"
+     "content": "14:32",
+     "role": "tool"
     }
    ],
    "name": "two_calls_two_results",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather and time?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       },
+       {
+        "function": {
+         "arguments": "{\"city\": \"London\", \"tz\": \"Europe/London\"}",
+         "name": "get_time"
+        },
+        "id": "call_2",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "14:32",
+      "role": "tool",
+      "tool_call_id": "call_2"
+     },
+     {
+      "content": "21°C and sunny",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Weather and time?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><tool_call>get_time<arg_key>city</arg_key><arg_value>London</arg_value><arg_key>tz</arg_key><arg_value>Europe/London</arg_value></tool_call><|observation|><tool_response>21°C and sunny</tool_response><tool_response>14:32</tool_response><|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "error": {
-    "message": "'str object' has no attribute 'items'",
-    "type": "UndefinedError"
-   },
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -446,103 +834,7 @@
      "role": "user"
     },
     {
-     "role": "assistant",
-     "tool_calls": [
-      {
-       "function": {
-        "arguments": "{\"city\": \"Paris\"}",
-        "name": "get_weather"
-       },
-       "id": "call_1",
-       "type": "function"
-      }
-     ]
-    },
-    {
-     "content": "21°C and sunny",
-     "role": "tool",
-     "tool_call_id": "call_1"
-    }
-   ],
-   "name": "tool_call_arguments_string",
-   "tools": null
-  },
-  {
-   "add_generation_prompt": true,
-   "kwargs": {},
-   "kwargs_after": {},
-   "messages": [
-    {
-     "content": "Ping?",
-     "role": "user"
-    },
-    {
-     "role": "assistant",
-     "tool_calls": [
-      {
-       "function": {
-        "arguments": {},
-        "name": "ping"
-       },
-       "id": "call_1",
-       "type": "function"
-      }
-     ]
-    },
-    {
-     "content": "pong",
-     "role": "tool",
-     "tool_call_id": "call_1"
-    }
-   ],
-   "name": "tool_call_no_arguments",
-   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Ping?<|assistant|><think></think><tool_call>ping</tool_call><|observation|><tool_response>pong</tool_response><|assistant|><think>",
-   "tools": null
-  },
-  {
-   "add_generation_prompt": true,
-   "error": {
-    "message": "'dict object' has no attribute 'arguments'",
-    "type": "UndefinedError"
-   },
-   "kwargs": {},
-   "kwargs_after": {},
-   "messages": [
-    {
-     "content": "Ping?",
-     "role": "user"
-    },
-    {
-     "role": "assistant",
-     "tool_calls": [
-      {
-       "function": {
-        "name": "ping"
-       },
-       "id": "call_1",
-       "type": "function"
-      }
-     ]
-    },
-    {
-     "content": "pong",
-     "role": "tool",
-     "tool_call_id": "call_1"
-    }
-   ],
-   "name": "tool_call_missing_arguments",
-   "tools": null
-  },
-  {
-   "add_generation_prompt": true,
-   "kwargs": {},
-   "kwargs_after": {},
-   "messages": [
-    {
-     "content": "Weather in Paris?",
-     "role": "user"
-    },
-    {
+     "content": "",
      "role": "assistant",
      "tool_calls": [
       {
@@ -551,16 +843,381 @@
          "city": "Paris"
         },
         "name": "get_weather"
-       },
-       "id": "call_1",
-       "type": "function"
+       }
       }
      ]
     },
     {
      "content": "21°C and sunny",
-     "role": "tool",
-     "tool_call_id": "call_1"
+     "role": "tool"
+    }
+   ],
+   "name": "tool_call_arguments_string",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "21°C and sunny",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Weather in Paris?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><|observation|><tool_response>21°C and sunny</tool_response><|assistant|><think>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": "Ping?",
+     "role": "user"
+    },
+    {
+     "content": "",
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": {},
+        "name": "ping"
+       }
+      }
+     ]
+    },
+    {
+     "content": "pong",
+     "role": "tool"
+    }
+   ],
+   "name": "tool_call_no_arguments",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Ping?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{}",
+         "name": "ping"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "pong",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Ping?<|assistant|><think></think><tool_call>ping</tool_call><|observation|><tool_response>pong</tool_response><|assistant|><think>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": "Ping?",
+     "role": "user"
+    },
+    {
+     "content": "",
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": {},
+        "name": "ping"
+       }
+      }
+     ]
+    },
+    {
+     "content": "pong",
+     "role": "tool"
+    }
+   ],
+   "name": "tool_call_missing_arguments",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Ping?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "name": "ping"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "pong",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Ping?<|assistant|><think></think><tool_call>ping</tool_call><|observation|><tool_response>pong</tool_response><|assistant|><think>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": "Weather in Paris?",
+     "role": "user"
+    },
+    {
+     "content": "",
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": {
+         "arguments": "{not json"
+        },
+        "name": "get_weather"
+       }
+      }
+     ]
+    },
+    {
+     "content": "21°C and sunny",
+     "role": "tool"
+    }
+   ],
+   "name": "tool_call_arguments_unparsable",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{not json",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "21°C and sunny",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Weather in Paris?<|assistant|><think></think><tool_call>get_weather<arg_key>arguments</arg_key><arg_value>{not json</arg_value></tool_call><|observation|><tool_response>21°C and sunny</tool_response><|assistant|><think>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": "Ping?",
+     "role": "user"
+    },
+    {
+     "content": "",
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": {},
+        "name": "ping"
+       }
+      }
+     ]
+    },
+    {
+     "content": "pong",
+     "role": "tool"
+    }
+   ],
+   "name": "tool_call_no_id",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Ping?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{}",
+         "name": "ping"
+        },
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "pong",
+      "role": "tool"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Ping?<|assistant|><think></think><tool_call>ping</tool_call><|observation|><tool_response>pong</tool_response><|assistant|><think>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": "Weather and time?",
+     "role": "user"
+    },
+    {
+     "content": "",
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": {
+         "city": "Paris"
+        },
+        "name": "get_weather"
+       }
+      },
+      {
+       "function": {
+        "arguments": {
+         "city": "London",
+         "tz": "Europe/London"
+        },
+        "name": "get_time"
+       }
+      }
+     ]
+    },
+    {
+     "content": "21°C and sunny",
+     "role": "tool"
+    }
+   ],
+   "name": "tool_call_duplicate_id",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather and time?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       },
+       {
+        "function": {
+         "arguments": "{\"city\": \"London\", \"tz\": \"Europe/London\"}",
+         "name": "get_time"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "21°C and sunny",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Weather and time?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><tool_call>get_time<arg_key>city</arg_key><arg_value>London</arg_value><arg_key>tz</arg_key><arg_value>Europe/London</arg_value></tool_call><|observation|><tool_response>21°C and sunny</tool_response><|assistant|><think>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": "Weather in Paris?",
+     "role": "user"
+    },
+    {
+     "content": "",
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": {
+         "city": "Paris"
+        },
+        "name": "get_weather"
+       }
+      }
+     ]
+    },
+    {
+     "content": "21°C and sunny",
+     "role": "tool"
     },
     {
      "content": "It is 21°C and sunny.",
@@ -568,12 +1225,44 @@
     }
    ],
    "name": "answer_after_tool_result",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "21°C and sunny",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     },
+     {
+      "content": "It is 21°C and sunny.",
+      "role": "assistant"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Weather in Paris?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><|observation|><tool_response>21°C and sunny</tool_response><|assistant|><think></think>It is 21°C and sunny.<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": false,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -581,17 +1270,82 @@
      "role": "user"
     },
     {
-     "content": "Done.",
+     "content": "Answer so far.",
      "role": "assistant"
     }
    ],
-   "name": "final_assistant_no_generation_prompt",
-   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Hello!<|assistant|><think></think>Done.",
+   "name": "final_assistant_continued_reply_thinking_on",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     },
+     {
+      "content": "Answer so far.",
+      "role": "assistant"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Hello!<|assistant|><think></think>Answer so far.<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [
+    77
+   ],
+   "kw": {
+    "enable_thinking": false
+   },
+   "kwargs_after": {
+    "enable_thinking": false
+   },
+   "messages": [
+    {
+     "content": "Hello!",
+     "role": "user"
+    },
+    {
+     "content": "Answer so far.",
+     "role": "assistant"
+    }
+   ],
+   "name": "final_assistant_continued_reply_thinking_off",
+   "plain": [
+    [
+     77,
+     91
+    ]
+   ],
+   "plain_bytes": [
+    [
+     77,
+     91
+    ]
+   ],
+   "request": {
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": "Hello!",
+      "role": "user"
+     },
+     {
+      "content": "Answer so far.",
+      "role": "assistant"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Hello!<|assistant|><think>Answer so far.",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -601,7 +1355,7 @@
        "type": "text"
       },
       {
-       "source": "x",
+       "source": "",
        "type": "image"
       },
       {
@@ -613,12 +1367,35 @@
     }
    ],
    "name": "image_part",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "Look at this: ",
+        "type": "text"
+       },
+       {
+        "source": "x",
+        "type": "image"
+       },
+       {
+        "text": " and tell me.",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Look at this: <|begin_of_image|><|image|><|end_of_image|> and tell me.<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -636,39 +1413,77 @@
     }
    ],
    "name": "video_part",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "Watch: ",
+        "type": "text"
+       },
+       {
+        "source": "x",
+        "type": "video"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Watch: <|begin_of_video|><|video|><|end_of_video|><|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
      "content": [
       {
-       "source": "x",
+       "source": "",
        "type": "image"
       },
       {
        "source": "x",
        "type": "video"
-      },
-      {
-       "source": "x",
-       "type": "audio"
       }
      ],
      "role": "user"
     }
    ],
    "name": "image_video_audio_parts",
-   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|><|begin_of_image|><|image|><|end_of_image|><|begin_of_video|><|video|><|end_of_video|><|begin_of_audio|><|end_of_audio|><|assistant|><think>",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": [
+       {
+        "source": "x",
+        "type": "image"
+       },
+       {
+        "source": "x",
+        "type": "video"
+       },
+       {
+        "source": "x",
+        "type": "audio"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|><|begin_of_image|><|image|><|end_of_image|><|begin_of_video|><|video|><|end_of_video|><|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -677,12 +1492,130 @@
     }
    ],
    "name": "literal_think_tags_user",
+   "plain": [
+    [
+     62,
+     69
+    ],
+    [
+     70,
+     78
+    ]
+   ],
+   "plain_bytes": [
+    [
+     62,
+     69
+    ],
+    [
+     70,
+     78
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "content": "user typed <think>x</think>",
+      "role": "user"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>user typed <think>x</think><|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": "say <|user|> and [gMASK] and <think>",
+     "role": "user"
+    }
+   ],
+   "name": "literal_controls_user",
+   "plain": [
+    [
+     55,
+     63
+    ],
+    [
+     68,
+     75
+    ],
+    [
+     80,
+     87
+    ]
+   ],
+   "plain_bytes": [
+    [
+     55,
+     63
+    ],
+    [
+     68,
+     75
+    ],
+    [
+     80,
+     87
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "content": "say <|user|> and [gMASK] and <think>",
+      "role": "user"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>say <|user|> and [gMASK] and <think><|assistant|><think>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": "one",
+     "role": "user"
+    },
+    {
+     "content": "<think>old</think>answer",
+     "role": "assistant"
+    },
+    {
+     "content": "two",
+     "role": "user"
+    }
+   ],
+   "name": "literal_think_tags_assistant_history",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "one",
+      "role": "user"
+     },
+     {
+      "content": "<think>old</think>answer",
+      "role": "assistant"
+     },
+     {
+      "content": "two",
+      "role": "user"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>one<|assistant|><think>old</think>answer<|user|>two<|assistant|><think>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -691,12 +1624,22 @@
     }
    ],
    "name": "unicode_text",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "naïve café — 東京 🙂",
+      "role": "user"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>naïve café — 東京 🙂<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -709,12 +1652,58 @@
     }
    ],
    "name": "empty_system",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "",
+      "role": "system"
+     },
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|><|user|>Hello!<|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": "You are terse.",
+     "role": "system"
+    },
+    {
+     "content": "Hello!",
+     "role": "user"
+    }
+   ],
+   "name": "developer_message",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "You are terse.",
+      "role": "developer"
+     },
+     {
+      "content": "Hello!",
+      "role": "user"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>You are terse.<|user|>Hello!<|assistant|><think>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -722,6 +1711,7 @@
      "role": "user"
     },
     {
+     "content": "",
      "role": "assistant",
      "tool_calls": [
       {
@@ -730,25 +1720,73 @@
          "city": "Paris"
         },
         "name": "get_weather"
-       },
-       "id": "call_1",
-       "type": "function"
+       }
       }
      ]
     },
     {
-     "content": [
-      {
-       "name": "get_weather",
-       "type": "tool_reference"
-      }
-     ],
-     "role": "tool",
-     "tool_call_id": "call_1"
+     "content": "",
+     "role": "tool"
     }
    ],
    "name": "tool_reference",
-   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Weather?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><|observation|><tool_response><tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools></tool_response><|assistant|><think>",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "name": "get_weather",
+        "type": "tool_reference"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ],
+    "tools": [
+     {
+      "function": {
+       "description": "Get the weather of a city",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         },
+         "days": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Weather?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><|observation|><tool_response></tool_response><|assistant|><think>",
    "tools": [
     {
      "description": "Get the weather of a city",
@@ -771,8 +1809,8 @@
    ]
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -780,17 +1818,54 @@
      "role": "user"
     },
     {
-     "content": [
-      {
-       "name": "get_weather",
-       "type": "tool_reference"
-      }
-     ],
+     "content": "",
      "role": "tool"
     }
    ],
    "name": "tool_reference_unsorted",
-   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Weather?<|observation|><tool_response><tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools></tool_response><|assistant|><think>",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather?",
+      "role": "user"
+     },
+     {
+      "content": [
+       {
+        "name": "get_weather",
+        "type": "tool_reference"
+       }
+      ],
+      "role": "tool"
+     }
+    ],
+    "tools": [
+     {
+      "function": {
+       "description": "Get the weather of a city",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         },
+         "days": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Weather?<|observation|><tool_response></tool_response><|assistant|><think>",
    "tools": [
     {
      "description": "Get the weather of a city",
@@ -813,8 +1888,8 @@
    ]
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -822,6 +1897,7 @@
      "role": "user"
     },
     {
+     "content": "",
      "role": "assistant",
      "tool_calls": [
       {
@@ -830,9 +1906,7 @@
          "city": "Paris"
         },
         "name": "get_weather"
-       },
-       "id": "call_1",
-       "type": "function"
+       }
       },
       {
        "function": {
@@ -841,35 +1915,112 @@
          "tz": "Europe/London"
         },
         "name": "get_time"
-       },
-       "id": "call_2",
-       "type": "function"
+       }
       }
      ]
     },
     {
-     "content": [
-      {
-       "output": "14:32",
-       "tool_call_id": "call_2",
-       "type": "result"
-      },
-      {
-       "output": [
-        {
-         "text": "21°C and sunny",
-         "type": "text"
-        }
-       ],
-       "tool_call_id": "call_1",
-       "type": "result"
-      }
-     ],
+     "content": "",
      "role": "tool"
     }
    ],
    "name": "tool_list_outputs",
-   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n{\"description\": \"Get the time in a city\", \"name\": \"get_time\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"tz\": {\"type\": \"string\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Weather and time?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><tool_call>get_time<arg_key>city</arg_key><arg_value>London</arg_value><arg_key>tz</arg_key><arg_value>Europe/London</arg_value></tool_call><|observation|><tool_response>21°C and sunny</tool_response><tool_response>14:32</tool_response><|assistant|><think>",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather and time?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       },
+       {
+        "function": {
+         "arguments": "{\"city\": \"London\", \"tz\": \"Europe/London\"}",
+         "name": "get_time"
+        },
+        "id": "call_2",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "output": "14:32",
+        "tool_call_id": "call_2",
+        "type": "result"
+       },
+       {
+        "output": [
+         {
+          "text": "21°C and sunny",
+          "type": "text"
+         }
+        ],
+        "tool_call_id": "call_1",
+        "type": "result"
+       }
+      ],
+      "role": "tool"
+     }
+    ],
+    "tools": [
+     {
+      "function": {
+       "description": "Get the weather of a city",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         },
+         "days": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       }
+      },
+      "type": "function"
+     },
+     {
+      "function": {
+       "description": "Get the time in a city",
+       "name": "get_time",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         },
+         "tz": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n{\"description\": \"Get the time in a city\", \"name\": \"get_time\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"tz\": {\"type\": \"string\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Weather and time?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><tool_call>get_time<arg_key>city</arg_key><arg_value>London</arg_value><arg_key>tz</arg_key><arg_value>Europe/London</arg_value></tool_call><|observation|><tool_response></tool_response><|assistant|><think>",
    "tools": [
     {
      "description": "Get the weather of a city",
@@ -910,8 +2061,8 @@
    ]
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -919,6 +2070,7 @@
      "role": "user"
     },
     {
+     "content": "",
      "role": "assistant",
      "tool_calls": [
       {
@@ -927,30 +2079,78 @@
          "city": "Paris"
         },
         "name": "get_weather"
-       },
-       "id": "call_1",
-       "type": "function"
+       }
       }
      ]
     },
     {
-     "content": [
-      {
-       "output": [
-        {
-         "name": "get_weather",
-         "type": "tool_reference"
-        }
-       ],
-       "tool_call_id": "call_1",
-       "type": "result"
-      }
-     ],
+     "content": "",
      "role": "tool"
     }
    ],
    "name": "tool_list_output_reference",
-   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Weather?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><|observation|><tool_response><tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools></tool_response><|assistant|><think>",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "output": [
+         {
+          "name": "get_weather",
+          "type": "tool_reference"
+         }
+        ],
+        "tool_call_id": "call_1",
+        "type": "result"
+       }
+      ],
+      "role": "tool"
+     }
+    ],
+    "tools": [
+     {
+      "function": {
+       "description": "Get the weather of a city",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         },
+         "days": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       }
+      },
+      "type": "function"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"description\": \"Get the weather of a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"], \"type\": \"object\"}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Weather?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><|observation|><tool_response></tool_response><|assistant|><think>",
    "tools": [
     {
      "description": "Get the weather of a city",
@@ -973,8 +2173,8 @@
    ]
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -982,6 +2182,7 @@
      "role": "user"
     },
     {
+     "content": "",
      "role": "assistant",
      "tool_calls": [
       {
@@ -990,30 +2191,59 @@
          "city": "Paris"
         },
         "name": "get_weather"
-       },
-       "id": "call_1",
-       "type": "function"
+       }
       }
      ]
     },
     {
      "content": "first",
-     "role": "tool",
-     "tool_call_id": "call_1"
+     "role": "tool"
     },
     {
      "content": "second",
-     "role": "tool",
-     "tool_call_id": "call_1"
+     "role": "tool"
     }
    ],
    "name": "tool_result_duplicate_id",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "first",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     },
+     {
+      "content": "second",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Weather?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><|observation|><tool_response>first</tool_response><tool_response>second</tool_response><|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -1021,6 +2251,7 @@
      "role": "user"
     },
     {
+     "content": "",
      "role": "assistant",
      "tool_calls": [
       {
@@ -1029,25 +2260,50 @@
          "city": "Paris"
         },
         "name": "get_weather"
-       },
-       "id": "call_1",
-       "type": "function"
+       }
       }
      ]
     },
     {
      "content": "sunny",
-     "role": "tool",
-     "tool_call_id": "call_99"
+     "role": "tool"
     }
    ],
    "name": "tool_result_unknown_id",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "sunny",
+      "role": "tool",
+      "tool_call_id": "call_99"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Weather?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><|observation|><tool_response>sunny</tool_response><|assistant|><think>",
    "tools": null
   },
   {
-   "add_generation_prompt": true,
-   "kwargs": {},
+   "cuts": [],
+   "kw": {},
    "kwargs_after": {},
    "messages": [
     {
@@ -1055,6 +2311,7 @@
      "role": "user"
     },
     {
+     "content": "",
      "role": "assistant",
      "tool_calls": [
       {
@@ -1063,9 +2320,7 @@
          "city": "Paris"
         },
         "name": "get_weather"
-       },
-       "id": "call_1",
-       "type": "function"
+       }
       }
      ]
     },
@@ -1075,38 +2330,137 @@
     }
    ],
    "name": "tool_result_no_id",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "sunny",
+      "role": "tool"
+     }
+    ]
+   },
    "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Weather?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><|observation|><tool_response>sunny</tool_response><|assistant|><think>",
+   "tools": null
+  },
+  {
+   "cuts": [],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": "Weather in Paris?",
+     "role": "user"
+    },
+    {
+     "content": "",
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": {
+         "city": "Paris"
+        },
+        "name": "get_weather"
+       }
+      }
+     ]
+    },
+    {
+     "content": "21°C and sunny",
+     "role": "tool"
+    }
+   ],
+   "name": "tool_result_text_parts",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "21°C ",
+        "type": "text"
+       },
+       {
+        "text": "and sunny",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ]
+   },
+   "text": "[gMASK]<sop><|system|>Reasoning Effort: Max<|user|>Weather in Paris?<|assistant|><think></think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><|observation|><tool_response>21°C and sunny</tool_response><|assistant|><think>",
    "tools": null
   }
  ],
  "controls": [
+  "<|endoftext|>",
+  "[MASK]",
   "[gMASK]",
+  "[sMASK]",
   "<sop>",
+  "<eop>",
   "<|system|>",
   "<|user|>",
   "<|assistant|>",
   "<|observation|>",
-  "<|endoftext|>",
-  "<think>",
-  "</think>",
-  "<tool_call>",
-  "</tool_call>",
-  "<arg_key>",
-  "</arg_key>",
-  "<arg_value>",
-  "</arg_value>",
-  "<tool_response>",
-  "</tool_response>",
-  "<|image|>",
   "<|begin_of_image|>",
   "<|end_of_image|>",
-  "<|video|>",
   "<|begin_of_video|>",
-  "<|end_of_video|>"
+  "<|end_of_video|>",
+  "<|begin_of_audio|>",
+  "<|end_of_audio|>",
+  "<|begin_of_transcription|>",
+  "<|end_of_transcription|>",
+  "<|code_prefix|>",
+  "<|code_middle|>",
+  "<|code_suffix|>",
+  "<|begin_of_box|>",
+  "<|end_of_box|>",
+  "<|image|>",
+  "<|video|>"
  ],
  "header": {
   "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
   "command": "$BASALT_REF/.venv/bin/python -I tools/glm5next_fixtures.py",
+  "controls_note": "control_literals(tok) of the GLM-5.3-Flash release vocabulary; tools/glm5next_tokenizer_fixtures.py asserts it",
   "generated_by": "tools/glm5next_fixtures.py",
   "template_sha256": "a4fddbbf0b432101a296c17094f8bc5a2b0d30713b5b5cd92f86be78511aa724",
   "template_source": "Basalt v0.10.0 serve/tests/fixtures/glm5next_chat_template.jinja (MIT)"
