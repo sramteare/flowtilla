@@ -9,10 +9,12 @@
 //! in `IGNORE_MERGES`) and the `"museglimmer"` pre of the one
 //! `MUSEGLIMMER_PATTERN` regex - the o200k split `INKLING2_PATTERNS`
 //! (`tools/tokenizer.py:58-66,92`) - with `ignore_merges` on (it IS in
-//! `IGNORE_MERGES`, `tools/tokenizer.py:97`), and the `"mistral5"` and
-//! `"tekken"` pres of the one `MISTRAL5_PATTERN` regex - Tekken v15's own
-//! pattern (`tools/tokenizer.py::MISTRAL5_PATTERNS`) - with `ignore_merges`
-//! on (both names ARE in `IGNORE_MERGES`, `tools/tokenizer.py::IGNORE_MERGES`).
+//! `IGNORE_MERGES`, `tools/tokenizer.py::IGNORE_MERGES`), and the
+//! `"mistral5"`, `"tekken"`, `"glm4"` and `"glm5"` pres of the one
+//! `MISTRAL5_PATTERN` or `GLM4_PATTERN` regex - Tekken v15's own pattern or
+//! `ChatGLM` 4's one regex (`tools/tokenizer.py::MISTRAL5_PATTERNS` or
+//! `tools/tokenizer.py::GLM4_PATTERNS`) - with `ignore_merges` on (all names
+//! ARE in `IGNORE_MERGES`, `tools/tokenizer.py::IGNORE_MERGES`).
 //! The `SentencePiece` path of the Python is out of scope.
 //!
 //! Function map (Python lines of `tools/tokenizer.py`, basalt @ 0db0a4faa):
@@ -97,6 +99,28 @@ pub const MISTRAL5_PATTERN: &str = concat!(
     r"|\s+",
 );
 
+/// The `glm4` and `glm5` pre-tokenizers, verbatim from
+/// `tools/tokenizer.py::GLM4_PATTERNS`: `ChatGLM` 4's one regex, with digit runs
+/// of up to three and the letter class `\p{L}` without `\p{M}`. Both names
+/// share this one pattern (`tools/tokenizer.py::PRE_PATTERNS`) and both are in
+/// `IGNORE_MERGES` (`tools/tokenizer.py::IGNORE_MERGES`), so `ignore_merges`
+/// is on for both. The seven alternatives are the seven raw strings the Python
+/// list holds; `concat!` joins them into the one pattern string, as
+/// [`MISTRAL5_PATTERN`] joins its own.
+///
+/// Public for the parity test in `tests/glm_split.rs`: it pins this exact text
+/// against the pattern the reference recorded, and the pieces its `find_iter`
+/// cuts - which tile every corpus text.
+pub const GLM4_PATTERN: &str = concat!(
+    r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])",
+    r"|[^\r\n\p{L}\p{N}]?\p{L}+",
+    r"|\p{N}{1,3}",
+    r"| ?[^\s\p{L}\p{N}]+[\r\n]*",
+    r"|\s*[\r\n]+",
+    r"|\s+(?!\S)",
+    r"|\s+",
+);
+
 /// The `joyai-llm` pre-tokenizer, verbatim from `tools/tokenizer.py:49-53
 /// (JOYAI_PATTERNS)` - the comment at 47-48 states the semantics: the regexes
 /// apply in turn, each one splitting the pieces the previous left; text a
@@ -121,8 +145,8 @@ pub struct PreTokenizer {
     pub ignore_merges: bool,
 }
 
-/// The ported pre-tokenizers. Python also has `hy_v4`, inkling2, glm4,
-/// glm5 and gemma4 (phase 4).
+/// The ported pre-tokenizers. Python also has `hy_v4`, inkling2 and gemma4
+/// (phase 4).
 ///
 /// `self._res = [regex.compile(p) for p in PRE_PATTERNS.get(pre,
 /// [QWEN35_PATTERN])]` (`tools/tokenizer.py:136`): the qwen35 split is the
@@ -135,10 +159,13 @@ pub struct PreTokenizer {
 /// (`tools/tokenizer.py:58-66,91-92`), with `ignore_merges` on, and
 /// `"mistral5"` and `"tekken"` are the one-pattern `MISTRAL5_PATTERNS`
 /// entry (`tools/tokenizer.py::MISTRAL5_PATTERNS`), with `ignore_merges` on.
+/// `"glm4"` and `"glm5"` are the one-pattern `GLM4_PATTERNS` entry
+/// (`tools/tokenizer.py::GLM4_PATTERNS`), with `ignore_merges` on.
 /// `self.ignore_merges = pre in IGNORE_MERGES` (`tools/tokenizer.py:137`)
 /// with `IGNORE_MERGES = {"inkling2", "glm4", "glm5", "qwen4", "mistral5",
 /// "tekken", "museglimmer"}` (`tools/tokenizer.py::IGNORE_MERGES`): of the
-/// ported pres qwen4, museglimmer, mistral5 and tekken are in — `"qwen35"`
+/// ported pres qwen4, museglimmer, mistral5, tekken, glm4 and glm5 are in —
+/// `"qwen35"`
 /// and `"joyai-llm"` are NOT, so a
 /// piece that is a vocabulary entry still goes through the ranked merges.
 /// The `SentencePiece` path is out of scope, so any other pre is refused
@@ -172,6 +199,16 @@ pub const PRE_TOKENIZERS: &[PreTokenizer] = &[
     PreTokenizer {
         name: "tekken",
         patterns: &[MISTRAL5_PATTERN],
+        ignore_merges: true,
+    },
+    PreTokenizer {
+        name: "glm4",
+        patterns: &[GLM4_PATTERN],
+        ignore_merges: true,
+    },
+    PreTokenizer {
+        name: "glm5",
+        patterns: &[GLM4_PATTERN],
         ignore_merges: true,
     },
 ];
@@ -223,8 +260,10 @@ pub enum BpeError {
     /// the first with `ignore_merges` on and the second off), `"joyai-llm"`
     /// (the three `JOYAI_PATTERNS` regexes applied in turn), `"museglimmer"`
     /// (the one `MUSEGLIMMER_PATTERN` regex, the o200k split) and
-    /// `"mistral5"` and `"tekken"` (the one `MISTRAL5_PATTERN` regex,
-    /// `tools/tokenizer.py::MISTRAL5_PATTERNS`, `ignore_merges` on) are
+    /// `"mistral5"`, `"tekken"`, `"glm4"` and `"glm5"` (the one
+    /// `MISTRAL5_PATTERN` or `GLM4_PATTERN` regex, respectively
+    /// `tools/tokenizer.py::MISTRAL5_PATTERNS` or
+    /// `tools/tokenizer.py::GLM4_PATTERNS`, `ignore_merges` on) are
     /// ported; every other pre is refused, not encoded as if it were one
     /// of them.
     UnsupportedPre(String),
@@ -391,8 +430,8 @@ fn heap_key(rank: u32, pos: usize, left: usize, right: usize) -> Reverse<(u32, u
 }
 
 /// Byte-level BPE tokenizer, the `QWEN35_PATTERN`, the `JOYAI_PATTERNS`, the
-/// `MUSEGLIMMER_PATTERN` or the `MISTRAL5_PATTERN` split, `ignore_merges`
-/// as [`Bpe::from_parts`] sets it from the `pre`.
+/// `MUSEGLIMMER_PATTERN`, the `MISTRAL5_PATTERN` or the `GLM4_PATTERN` split,
+/// `ignore_merges` as [`Bpe::from_parts`] sets it from the `pre`.
 pub struct Bpe {
     /// token string -> id, the Python `self.ids`.
     encoder: HashMap<String, u32>,
@@ -404,8 +443,9 @@ pub struct Bpe {
     /// pair of token strings -> merge rank, lower merges first (`self.ranks`).
     ranks: HashMap<(String, String), u32>,
     /// `self.ignore_merges` (`tools/tokenizer.py:137`): `from_parts` sets it
-    /// per pre — `"qwen4"`, `"museglimmer"`, `"mistral5"` and `"tekken"`
-    /// are in the Python's `IGNORE_MERGES` (`tools/tokenizer.py::IGNORE_MERGES`),
+    /// per pre — `"qwen4"`, `"museglimmer"`, `"mistral5"`, `"tekken"`,
+    /// `"glm4"` and `"glm5"` are in the Python's `IGNORE_MERGES`
+    /// (`tools/tokenizer.py::IGNORE_MERGES`),
     /// `"qwen35"` and `"joyai-llm"` are not.
     ignore_merges: bool,
     /// token -> id of the type 3/4 literals (`self.special_tokens`).
@@ -449,7 +489,7 @@ impl Bpe {
     ///
     /// [`BpeError::UnsupportedPre`] when `pre` names a pre-tokenizer other
     /// than `"qwen4"`, `"qwen35"`, `"joyai-llm"`, `"museglimmer"`,
-    /// `"mistral5"` or `"tekken"`;
+    /// `"mistral5"`, `"tekken"`, `"glm4"` or `"glm5"`;
     /// [`BpeError::BadJson`] when
     /// a file is not the JSON shape or the vocab ids do not cover `0..len`
     /// once each;
@@ -1044,14 +1084,23 @@ mod tests {
         let names: Vec<&str> = PRE_TOKENIZERS.iter().map(|entry| entry.name).collect();
         assert_eq!(
             names,
-            ["qwen4", "qwen35", "joyai-llm", "museglimmer", "mistral5", "tekken"]
+            [
+                "qwen4",
+                "qwen35",
+                "joyai-llm",
+                "museglimmer",
+                "mistral5",
+                "tekken",
+                "glm4",
+                "glm5",
+            ]
         );
         let ignoring: Vec<&str> = PRE_TOKENIZERS
             .iter()
             .filter(|entry| entry.ignore_merges)
             .map(|entry| entry.name)
             .collect();
-        assert_eq!(ignoring, ["qwen4", "museglimmer", "mistral5", "tekken"]);
+        assert_eq!(ignoring, ["qwen4", "museglimmer", "mistral5", "tekken", "glm4", "glm5"]);
         let mut seen: Vec<&str> = Vec::new();
         for entry in PRE_TOKENIZERS {
             assert!(

@@ -1,0 +1,493 @@
+{
+ "header": {
+  "generated_by": "tools/glm_split_fixtures.py",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/glm_split_fixtures.py",
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429"
+ },
+ "pattern": "(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
+ "cases": [
+  {
+   "text": "",
+   "pieces": []
+  },
+  {
+   "text": "1",
+   "pieces": [
+    "1"
+   ]
+  },
+  {
+   "text": "12",
+   "pieces": [
+    "12"
+   ]
+  },
+  {
+   "text": "123",
+   "pieces": [
+    "123"
+   ]
+  },
+  {
+   "text": "1234",
+   "pieces": [
+    "123",
+    "4"
+   ]
+  },
+  {
+   "text": "12345",
+   "pieces": [
+    "123",
+    "45"
+   ]
+  },
+  {
+   "text": "123456",
+   "pieces": [
+    "123",
+    "456"
+   ]
+  },
+  {
+   "text": "1234567",
+   "pieces": [
+    "123",
+    "456",
+    "7"
+   ]
+  },
+  {
+   "text": "1234567 89",
+   "pieces": [
+    "123",
+    "456",
+    "7",
+    " ",
+    "89"
+   ]
+  },
+  {
+   "text": "3.14159",
+   "pieces": [
+    "3",
+    ".",
+    "141",
+    "59"
+   ]
+  },
+  {
+   "text": "Hello World's",
+   "pieces": [
+    "Hello",
+    " World",
+    "'s"
+   ]
+  },
+  {
+   "text": "I'm we'll THEY'RE",
+   "pieces": [
+    "I",
+    "'m",
+    " we",
+    "'ll",
+    " THEY",
+    "'RE"
+   ]
+  },
+  {
+   "text": "CamelCaseWordsAndALLCAPS",
+   "pieces": [
+    "CamelCaseWordsAndALLCAPS"
+   ]
+  },
+  {
+   "text": "HELLOworld",
+   "pieces": [
+    "HELLOworld"
+   ]
+  },
+  {
+   "text": "naïve café — 東京 🙂",
+   "pieces": [
+    "naïve",
+    " café",
+    " —",
+    " 東京",
+    " 🙂"
+   ]
+  },
+  {
+   "text": "éclair",
+   "pieces": [
+    "e",
+    "́clair"
+   ]
+  },
+  {
+   "text": "ǅungla ǈ Ǌ",
+   "pieces": [
+    "ǅungla",
+    " ǈ",
+    " Ǌ"
+   ]
+  },
+  {
+   "text": "tabs\tand nbsp",
+   "pieces": [
+    "tabs",
+    "\tand",
+    " nbsp"
+   ]
+  },
+  {
+   "text": "line1\nline2\r\n\r\nline3",
+   "pieces": [
+    "line",
+    "1",
+    "\n",
+    "line",
+    "2",
+    "\r\n\r\n",
+    "line",
+    "3"
+   ]
+  },
+  {
+   "text": "   \n  \t\n",
+   "pieces": [
+    "   \n  \t\n"
+   ]
+  },
+  {
+   "text": "  leading and trailing  ",
+   "pieces": [
+    " ",
+    " leading",
+    " and",
+    " trailing",
+    "  "
+   ]
+  },
+  {
+   "text": "ok.\n/path",
+   "pieces": [
+    "ok",
+    ".\n",
+    "/path"
+   ]
+  },
+  {
+   "text": "a/b/c\n/d",
+   "pieces": [
+    "a",
+    "/b",
+    "/c",
+    "\n",
+    "/d"
+   ]
+  },
+  {
+   "text": "$$$***///\n",
+   "pieces": [
+    "$$$***///\n"
+   ]
+  },
+  {
+   "text": "x = foo(bar[1], 'baz')  # note\n\n\n",
+   "pieces": [
+    "x",
+    " =",
+    " foo",
+    "(bar",
+    "[",
+    "1",
+    "],",
+    " '",
+    "baz",
+    "')",
+    " ",
+    " #",
+    " note",
+    "\n\n\n"
+   ]
+  },
+  {
+   "text": "\u0000\u0001 ctl",
+   "pieces": [
+    "\u0000\u0001",
+    " ctl"
+   ]
+  },
+  {
+   "text": "\u001c\u001d\u001e\u001f sep",
+   "pieces": [
+    "\u001c\u001d\u001e\u001f",
+    " sep"
+   ]
+  },
+  {
+   "text": "nel ls ps",
+   "pieces": [
+    "nel",
+    " ls",
+    " ps"
+   ]
+  },
+  {
+   "text": "\u000b\f vt ff",
+   "pieces": [
+    "\u000b\f",
+    " vt",
+    " ff"
+   ]
+  },
+  {
+   "text": "٣٤٥٦ arabic digits",
+   "pieces": [
+    "٣٤٥",
+    "٦",
+    " arabic",
+    " digits"
+   ]
+  },
+  {
+   "text": "²³½ fractions",
+   "pieces": [
+    "²³½",
+    " fractions"
+   ]
+  },
+  {
+   "text": "ⅠⅡⅢ roman",
+   "pieces": [
+    "ⅠⅡⅢ",
+    " roman"
+   ]
+  },
+  {
+   "text": "😀😀abc",
+   "pieces": [
+    "😀😀",
+    "abc"
+   ]
+  },
+  {
+   "text": "12345678901",
+   "pieces": [
+    "123",
+    "456",
+    "789",
+    "01"
+   ]
+  },
+  {
+   "text": "abc123def4567",
+   "pieces": [
+    "abc",
+    "123",
+    "def",
+    "456",
+    "7"
+   ]
+  },
+  {
+   "text": "don't DON'T it's",
+   "pieces": [
+    "don",
+    "'t",
+    " DON",
+    "'T",
+    " it",
+    "'s"
+   ]
+  },
+  {
+   "text": "a1b22c333d4444",
+   "pieces": [
+    "a",
+    "1",
+    "b",
+    "22",
+    "c",
+    "333",
+    "d",
+    "444",
+    "4"
+   ]
+  }
+ ],
+ "encode_cases": [
+  {
+   "pre": "glm4",
+   "text": "123",
+   "ids": [
+    256
+   ]
+  },
+  {
+   "pre": "glm4",
+   "text": "1234567",
+   "ids": [
+    256,
+    52,
+    53,
+    54,
+    55
+   ]
+  },
+  {
+   "pre": "glm4",
+   "text": "ab",
+   "ids": [
+    257
+   ]
+  },
+  {
+   "pre": "glm4",
+   "text": "abcd",
+   "ids": [
+    259
+   ]
+  },
+  {
+   "pre": "glm4",
+   "text": "a1234b",
+   "ids": [
+    97,
+    256,
+    52,
+    98
+   ]
+  },
+  {
+   "pre": "glm4",
+   "text": "12 345",
+   "ids": [
+    49,
+    50,
+    32,
+    51,
+    52,
+    53
+   ]
+  },
+  {
+   "pre": "glm5",
+   "text": "123",
+   "ids": [
+    256
+   ]
+  },
+  {
+   "pre": "glm5",
+   "text": "1234567",
+   "ids": [
+    256,
+    52,
+    53,
+    54,
+    55
+   ]
+  },
+  {
+   "pre": "glm5",
+   "text": "ab",
+   "ids": [
+    257
+   ]
+  },
+  {
+   "pre": "glm5",
+   "text": "abcd",
+   "ids": [
+    259
+   ]
+  },
+  {
+   "pre": "glm5",
+   "text": "a1234b",
+   "ids": [
+    97,
+    256,
+    52,
+    98
+   ]
+  },
+  {
+   "pre": "glm5",
+   "text": "12 345",
+   "ids": [
+    49,
+    50,
+    32,
+    51,
+    52,
+    53
+   ]
+  },
+  {
+   "pre": "qwen35",
+   "text": "123",
+   "ids": [
+    49,
+    50,
+    51
+   ]
+  },
+  {
+   "pre": "qwen35",
+   "text": "1234567",
+   "ids": [
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55
+   ]
+  },
+  {
+   "pre": "qwen35",
+   "text": "ab",
+   "ids": [
+    97,
+    98
+   ]
+  },
+  {
+   "pre": "qwen35",
+   "text": "abcd",
+   "ids": [
+    97,
+    258,
+    100
+   ]
+  },
+  {
+   "pre": "qwen35",
+   "text": "a1234b",
+   "ids": [
+    97,
+    49,
+    50,
+    51,
+    52,
+    98
+   ]
+  },
+  {
+   "pre": "qwen35",
+   "text": "12 345",
+   "ids": [
+    49,
+    50,
+    32,
+    51,
+    52,
+    53
+   ]
+  }
+ ]
+}

@@ -281,11 +281,11 @@ fn encode_routes_the_pieces_through_the_merges_not_the_whole_vocab() {
 #[test]
 fn every_other_pre_is_still_refused() {
     // "hy_v4" shares JOYAI_PATTERNS in the Python (tools/tokenizer.py:55,79)
-    // but this port does not cover it; "inkling2"/"glm4"/"glm5" are the other
-    // pattern lists and "gemma4" the SentencePiece path - every one is
+    // but this port does not cover it; "inkling2" is the other pattern list and
+    // "gemma4" the SentencePiece path - every one is
     // refused with UnsupportedPre, not encoded as if it were a ported pre.
     let (vocab, merges, types) = tiny_parts();
-    for pre in ["inkling2", "glm4", "glm5", "hy_v4", "gemma4"] {
+    for pre in ["inkling2", "hy_v4", "gemma4"] {
         assert_eq!(
             Bpe::from_parts(&vocab, &merges, &types, pre).unwrap_err(),
             BpeError::UnsupportedPre(pre.to_string()),
