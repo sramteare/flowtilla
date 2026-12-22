@@ -325,8 +325,19 @@ the router log. The exit code is 1 when any check fails. It covers:
 - a screenshot per page, theme and width.
 
 Each check was planted, and failed: a `console.error` in `shell.js` failed all 20 console checks, and a 520 px body
-failed the 10 phone checks, and a broken state-stream URL failed the live state check. Still open from the table above: totals against `llm-stats`, token contrast, the `g` keys
-and Escape, focus visibility, and the controls' key, 403 and `model_busy` paths.
+failed the 10 phone checks, and a broken state-stream URL failed the live state check.
+
+Added the same day (P7.8b):
+
+- WCAG AA contrast of every visible text element against its painted background, on each page, theme and width. CSS transitions are switched off first, so a colour is never read half-way;
+- a visible focus ring on the first 15 Tab stops;
+- the `g o`, `g c`, `g t`, `g e` and `g r` page keys (added to `shell.js` in the same change); they are ignored in a text field;
+- Escape closes the controls dialog and returns focus to the button that opened it;
+- a 403 from the no-key control gate shows in the dialog (the request is intercepted with the gate's exact body, standing in for a call from another machine);
+- an unload while 12 requests run is refused with `model_busy`, shown in the dialog;
+- the Overview's header and model table equal `llm-stats --once` on the same router once it is idle. llm-stats is not in this repo: set `LLM_STATS` or have it on `PATH`, else the check is reported as skipped. This check found that the Overview showed a not-loaded model's old rates; it now dashes them as llm-stats does.
+
+Each new check was planted and failed, and nothing else did. Not checked yet: the `?` key list (not built) and the `L` key.
 
 ## 7. Decided (the user, 2026-12-21)
 
