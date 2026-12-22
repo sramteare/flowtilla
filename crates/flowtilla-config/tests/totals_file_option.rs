@@ -80,3 +80,49 @@ fn the_command_line_wins_over_the_server_key() {
         "other/totals.json"
     );
 }
+
+/// The first model's merged `totals_reset` for this config and these extra command-line words.
+fn totals_reset(tag: &str, server: &Value, extra: &[&str]) -> bool {
+    let path = config_at(
+        tag,
+        &json!({"version": 2, "server": server, "models": [{"model": "m.basalt"}]}),
+    );
+    let file = match schema::load_config_file(&path) {
+        Ok(file) => file,
+        Err(e) => panic!("{tag}: the config refused at load: {e}"),
+    };
+    let mut argv = vec!["--config".to_string(), path.to_string_lossy().into_owned()];
+    argv.extend(extra.iter().map(|word| (*word).to_string()));
+    let parsed = match cli::parse_server_cli(&argv) {
+        Ok(parsed) => parsed,
+        Err(e) => panic!("{tag}: the command line refused: {e}"),
+    };
+    let models = match cli::model_settings(&file, &parsed) {
+        Ok(models) => models,
+        Err(e) => panic!("{tag}: the merge refused: {e}"),
+    };
+    let Some(first) = models.first() else {
+        panic!("{tag}: no model settings")
+    };
+    first.args.totals_reset
+}
+
+#[test]
+fn the_reset_is_off_when_absent() {
+    assert!(!totals_reset("reset_absent", &json!({}), &[]));
+}
+
+#[test]
+fn the_reset_server_key_true_turns_it_on() {
+    assert!(totals_reset("reset_key_true", &json!({"totals-reset": true}), &[]));
+}
+
+#[test]
+fn the_reset_server_key_false_leaves_it_off() {
+    assert!(!totals_reset("reset_key_false", &json!({"totals-reset": false}), &[]));
+}
+
+#[test]
+fn the_reset_flag_on_the_command_line_turns_it_on() {
+    assert!(totals_reset("reset_cli", &json!({}), &["--totals-reset"]));
+}

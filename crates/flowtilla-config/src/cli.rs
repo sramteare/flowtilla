@@ -101,6 +101,9 @@ pub struct ServerArgs {
     /// file for persistent token counts (default: <config>.totals.json next to the config, and with several models <config>.totals.<model>.json, the name lowercased with spaces dropped; 'none' or 'off' disables)
     #[arg(long, default_value = "")]
     pub totals_file: String,
+    /// reset the persistent counters: move the current file to .prev.json and start fresh
+    #[arg(long)]
+    pub totals_reset: bool,
 }
 
 /// The parsed command line: the server's typed options, the words as given
