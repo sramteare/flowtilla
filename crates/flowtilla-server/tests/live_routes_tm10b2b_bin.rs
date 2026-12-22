@@ -79,6 +79,16 @@ const CHILD_LINE: &str = "tm10b2b2b child log line";
 /// carry it while it carries [`CHILD_LINE`].
 const CHILD_BAR: &str = "basalt load: weights 1 4";
 
+/// The env var the profile hands the engine child, so the `socat` it execs
+/// carries this test's own marker in `/proc/<pid>/environ`.
+const MARK_VAR: &str = "TM10B2B_TEST_MARK";
+
+/// This test's marker: the test process's pid (nextest runs one test per
+/// process) and the fake's port, so no other run's proxy carries it.
+fn test_mark(fake_port: u16) -> String {
+    format!("tm10b2b-{}-{fake_port}", std::process::id())
+}
+
 /// A `Result` or a `panic!` naming `what`: the workspace denies
 /// `clippy::unwrap_used` and `clippy::expect_used`, so every fallible step of
 /// this rig goes through here and says what failed.
@@ -162,7 +172,7 @@ fn write_config(dir: &Path, fake_port: u16) -> PathBuf {
             "name": "fakechild",
             "argv": ["/bin/sh", "-c",
                      format!("printf '{CHILD_BAR}\\n{CHILD_LINE}\\n'; exec socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}")],
-            "env": [],
+            "env": [[MARK_VAR, test_mark(fake_port)]],
             "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
             "stop": "signals",
             "caps": {"tools": false, "grammar": false, "logprobs": false,
@@ -222,22 +232,26 @@ fn is_socat(pid: u32) -> bool {
     })
 }
 
-/// Every live `socat` forwarding to `fake_port`: its argv carries the fake's
-/// port, which a test run alone knows - so a match is always this test's own
-/// child or a child it failed to end.
-fn socats_forwarding(fake_port: u16) -> Vec<u32> {
-    let needle = format!("TCP:127.0.0.1:{fake_port}");
+/// Every live `socat` that is this test's own: its argv names `socat` and its
+/// environment carries this test's marker ([`MARK_VAR`] = [`test_mark`]). A
+/// port alone is not enough - the fake's port is ephemeral, and another run's
+/// proxy may forward to the same number - so a foreign socat is never reported
+/// as a leak of this test nor signalled by its `Drop`.
+fn our_socats(fake_port: u16) -> Vec<u32> {
+    let entry = format!("{MARK_VAR}={}", test_mark(fake_port));
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else {
         return found;
     };
-    for entry in entries.flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+    for dir in entries.flatten() {
+        let Ok(pid) = dir.file_name().to_string_lossy().parse::<u32>() else {
             continue;
         };
-        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
-            let text = String::from_utf8_lossy(&raw);
-            if text.contains(&needle) && text.contains("socat") {
+        if !is_socat(pid) {
+            continue;
+        }
+        if let Ok(raw) = fs::read(format!("/proc/{pid}/environ")) {
+            if raw.split(|b| *b == 0).any(|word| word == entry.as_bytes()) {
                 found.push(pid);
             }
         }
@@ -248,8 +262,8 @@ fn socats_forwarding(fake_port: u16) -> Vec<u32> {
 /// The started binary: the child we own, its port, the fake's port and its two
 /// log files. Its `Drop` is the last guard: an assertion failing mid-test ends
 /// the `flowtilla` child and the forwarders it spawned (SIGKILL on the pids read
-/// from our own child's process tree and on every stray forwarding to this
-/// test's fake port), so a red test still leaks no process.
+/// from our own child's process tree and on every stray socat carrying this
+/// test's marker), so a red test still leaks no process.
 struct Boot {
     child: Child,
     port: u16,
@@ -329,7 +343,7 @@ impl Drop for Boot {
                 let _ = Command::new("kill").args(["-9", &kid.to_string()]).status();
             }
         }
-        for stray in socats_forwarding(self.fake_port) {
+        for stray in our_socats(self.fake_port) {
             let _ = Command::new("kill").args(["-9", &stray.to_string()]).status();
         }
         let running = self.child.try_wait().is_ok_and(|status| status.is_none());
@@ -534,7 +548,7 @@ async fn stop_and_wait(boot: &mut Boot) -> ExitStatus {
 
 /// The test's end: SIGTERM the flowtilla child and wait (bounded) for the
 /// clean exit, end the fake, then the two no-orphan checks - the fake's port is
-/// bindable again, and no `socat` forwarding to it is left alive anywhere.
+/// bindable again, and no `socat` carrying this test's marker is left alive.
 async fn finish(boot: &mut Boot, fake: fake::Fake) {
     let fake_port = fake.port;
     let status = stop_and_wait(boot).await;
@@ -554,7 +568,7 @@ async fn finish(boot: &mut Boot, fake: fake::Fake) {
     drop(probe);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let left = loop {
-        let left = socats_forwarding(fake_port);
+        let left = our_socats(fake_port);
         if left.is_empty() || tokio::time::Instant::now() >= deadline {
             break left;
         }
@@ -953,4 +967,54 @@ async fn the_started_binary_answers_the_key_gate_on_the_log_and_monitor_routes()
         "the keyed GET /api/logs does not carry the ring's lines: {body}"
     );
     finish(&mut boot, fake).await;
+}
+
+/// A `socat` that another run left forwarding to the very port this test's
+/// fake drew is not this test's: [`our_socats`] matches the test's env marker,
+/// not the port, so a foreign proxy on the same port neither fails the
+/// no-orphan check nor is killed by `Drop`. A socat that does carry the
+/// marker is found.
+#[test]
+fn a_foreign_socat_on_the_fake_port_is_not_this_tests() {
+    require_socat();
+    let fake = settled(TcpListener::bind(("127.0.0.1", 0)), "a fake port binds");
+    let fake_port = settled(fake.local_addr(), "the fake port reads").port();
+    let spawn = |marked: bool| {
+        let listen = settled(TcpListener::bind(("127.0.0.1", 0)), "a listen port binds");
+        let port = settled(listen.local_addr(), "the listen port reads").port();
+        drop(listen);
+        let mut command = Command::new("socat");
+        command
+            .arg(format!("TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork"))
+            .arg(format!("TCP:127.0.0.1:{fake_port}"))
+            .env_remove(MARK_VAR)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if marked {
+            command.env(MARK_VAR, test_mark(fake_port));
+        }
+        settled(command.spawn(), "a socat spawns")
+    };
+    let mut foreign = spawn(false);
+    let mut ours = spawn(true);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !(is_socat(foreign.id()) && is_socat(ours.id())) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let found = our_socats(fake_port);
+    let _ = foreign.kill();
+    let _ = ours.kill();
+    let _ = foreign.wait();
+    let _ = ours.wait();
+    drop(fake);
+    assert!(
+        !found.contains(&foreign.id()),
+        "a foreign socat {} forwarding to the fake's port {fake_port} was taken for this test's: {found:?}",
+        foreign.id()
+    );
+    assert!(
+        found.contains(&ours.id()),
+        "the socat {} carrying this test's marker was not found: {found:?}",
+        ours.id()
+    );
 }

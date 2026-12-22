@@ -292,6 +292,44 @@ rust = [
   "crates/flowtilla-models/src/parse.rs",
 ]
 
+[goldens.glm5next_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/glm5next/parser_corpus.json",
+  "crates/flowtilla-families/tests/data/glm5next/render_corpus.json",
+]
+args = []
+family = "render"
+python = [
+  "serve/models/glm5next.py::GlmParser.feed",
+  "serve/models/glm5next.py::GlmParser.finish",
+  "serve/models/glm5next.py::Glm5Next.effort_level",
+  "serve/models/glm5next.py::Glm5Next.template_kwargs",
+  "serve/models/glm5next.py::Glm5Next.forced_opening",
+  "serve/frontend.py::ChatTemplate.render",
+]
+rust = [
+  "crates/flowtilla-families/src/glm5next/dialect.rs",
+  "crates/flowtilla-families/src/glm5next/engines/basalt.rs",
+]
+
+[goldens.glm5next_tokenizer_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/glm5next/tokenizer_corpus.json",
+]
+args = ["--pack"]
+family = "models"
+python = [
+  "serve/server.py::tokenizer_of",
+  "serve/util/text.py::control_literals",
+  "serve/prompt.py::PromptText.ids",
+]
+rust = [
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-families/src/kit.rs",
+]
+
 [goldens.grammar_open_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-api/tests/data/grammar_open/cases.json"]
@@ -787,6 +825,14 @@ rust = ["crates/flowtilla-families/src/mistral5/render.rs"]
 [goldens.mistral5_split_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-models/tests/data/mistral5/split_corpus.json"]
+args = []
+family = "models"
+python = ["serve/server.py::tokenizer_of"]
+rust = ["crates/flowtilla-models/src/bpe.rs"]
+
+[goldens.glm_split_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-models/tests/data/glm/split_corpus.json"]
 args = []
 family = "models"
 python = ["serve/server.py::tokenizer_of"]
@@ -1363,3 +1409,46 @@ python = [
   "serve/api/responses.py::input_messages",
 ]
 rust = ["crates/flowtilla-api/src/documents.rs"]
+
+[goldens.totals_seed_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-server/tests/data/totals_seed/cases.json"]
+args = []
+family = "metrics"
+python = [
+  "serve/service_core.py::ServiceCore.load_totals",
+  "serve/service_core.py::ServiceCore._save_totals",
+]
+rust = [
+  "crates/flowtilla-server/src/telemetry/totals.rs",
+  "crates/flowtilla-server/src/telemetry/live_input.rs",
+]
+
+[goldens.totals_path_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-server/tests/data/totals_path/cases.json"]
+args = []
+family = "metrics"
+python = [
+  "serve/totals.py::totals_path_of",
+  "serve/totals.py::totals_path_for_model",
+]
+rust = [
+  "crates/flowtilla-server/src/telemetry/totals.rs",
+  "crates/flowtilla-server/src/telemetry/live_input.rs",
+]
+
+[goldens.totals_reset_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-server/tests/data/totals_reset/cases.json"]
+args = []
+family = "metrics"
+python = [
+  "serve/totals.py::totals_reset_file",
+  "serve/totals.py::totals_path_of",
+  "serve/service_core.py::ServiceCore.load_totals",
+]
+rust = [
+  "crates/flowtilla-server/src/telemetry/totals.rs",
+  "crates/flowtilla-server/src/telemetry/live_input.rs",
+]

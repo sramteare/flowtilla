@@ -18,7 +18,7 @@ use crate::placements;
 
 /// The placeholders a profile's `argv` and `env` words may carry, written
 /// `{model_path}`, `{port}`, `{alias}`, `{cards}`, `{free_vram_mib}`,
-/// `{n_cards}` and `{shares}`.
+/// `{n_cards}`, `{shares}` and `{save_dir}`.
 ///
 /// `{cards}` is the comma-separated card list and `{free_vram_mib}` the free
 /// VRAM of each launch card as a comma-separated list, which the router reads
@@ -26,8 +26,10 @@ use crate::placements;
 /// of cards in the launch, decimal, and `{shares}` the per-card shares as a
 /// comma-separated list in the order of `{cards}`, each the shortest decimal of
 /// its `f64` — what a multi-card launch word needs (`--tensor-parallel-size
-/// {n_cards}`, `--tp-size {n_cards}`, `--tensor-split {shares}`). Any other `{...}`
-/// in an argv or env word is a refusal.
+/// {n_cards}`, `--tp-size {n_cards}`, `--tensor-split {shares}`).
+///
+/// `{save_dir}` is the replica's save folder, which the adapter fills at launch.
+/// Any other `{...}` in an argv or env word is a refusal.
 pub const PLACEHOLDERS: &[&str] = &[
     "model_path",
     "port",
@@ -36,10 +38,11 @@ pub const PLACEHOLDERS: &[&str] = &[
     "free_vram_mib",
     "n_cards",
     "shares",
+    "save_dir",
 ];
 
 /// The keys a profile object may carry, in the order a refusal names them.
-const PROFILE_KEYS: [&str; 13] = [
+const PROFILE_KEYS: [&str; 14] = [
     "name",
     "argv",
     "env",
@@ -53,6 +56,7 @@ const PROFILE_KEYS: [&str; 13] = [
     "card_index",
     "service_path",
     "service_timeout_s",
+    "save",
 ];
 
 /// The keys a `health` object may carry.
@@ -60,6 +64,9 @@ const HEALTH_KEYS: [&str; 3] = ["path", "loading_status", "ready_status"];
 
 /// The keys a `slots` or `metrics` object may carry.
 const ENDPOINT_KEYS: [&str; 2] = ["path", "format"];
+
+/// The keys a `save` object may carry.
+const SAVE_KEYS: [&str; 4] = ["save_path", "restore_path", "bound_s", "min_tokens"];
 
 /// The keys a `sleep` object may carry.
 const SLEEP_KEYS: [&str; 2] = ["sleep_path", "wake_path"];
@@ -152,6 +159,22 @@ pub struct HealthProbe {
     pub ready_status: u16,
 }
 
+/// How the adapter asks the engine to save and restore one slot's conversation (P6.11): llama-server's
+/// `POST /slots/{slot}?action=save|restore` with the body `{"filename": ...}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SaveCalls {
+    /// The path a slot's save is posted to; `{slot}` is the slot's id.
+    pub save_path: String,
+    /// The path a slot's restore is posted to; `{slot}` is the slot's id.
+    pub restore_path: String,
+    /// The whole save at a stop, every slot together, in seconds (1 to 3600, default 60); the restore at a start
+    /// has the same bound.
+    pub bound_s: u64,
+    /// A slot with fewer tokens than this is not saved (default 1024).
+    pub min_tokens: u32,
+}
+
 /// The checkpoint sleep's two calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -217,6 +240,9 @@ pub struct EngineProfile {
     pub stop: StopMethod,
     /// The checkpoint sleep's two calls, `None` when the engine has no sleep.
     pub sleep: Option<SleepCalls>,
+    /// How to save and restore the engine's
+    /// conversations at a stop and a start (P6.11), `None` when the engine has no such API.
+    pub save: Option<SaveCalls>,
     /// What the engine can do.
     pub caps: ProfileCaps,
     /// Which numbering the model's card numbers use.
@@ -309,6 +335,12 @@ fn parse_profile(here: &str, value: &Value) -> Result<EngineProfile, String> {
     let metrics = endpoint_at(here, "metrics", given.get("metrics"))?;
     let stop = word_at(&format!("{here}.stop"), given.get("stop"), &STOP_METHOD_WORDS)?;
     let sleep = sleep_at(here, given.get("sleep"))?;
+    let save = save_at(here, given.get("save"))?;
+    if save.is_some() && slots.is_none() {
+        return Err(format!(
+            "{here}.save: needs \"slots\" (the slot ids to save come from the slot table)"
+        ));
+    }
     let caps = caps_at(here, given.get("caps"))?;
     let card_index = match given.get("card_index") {
         None => CardIndexSpace::default(),
@@ -346,6 +378,7 @@ fn parse_profile(here: &str, value: &Value) -> Result<EngineProfile, String> {
         metrics,
         stop,
         sleep,
+        save,
         caps,
         card_index,
         service_path,
@@ -450,6 +483,61 @@ fn sleep_at(here: &str, value: Option<&Value>) -> Result<Option<SleepCalls>, Str
     let sleep_path = text_at(&format!("{at}.sleep_path"), given.get("sleep_path"))?;
     let wake_path = text_at(&format!("{at}.wake_path"), given.get("wake_path"))?;
     Ok(Some(SleepCalls { sleep_path, wake_path }))
+}
+
+fn check_save_path(at: &str, path: &str, action: &str) -> Result<(), String> {
+    let mut rest = path;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else {
+            break;
+        };
+        let name = &rest[open + 1..open + close];
+        if name != "slot" {
+            return Err(format!("{at}: unknown placeholder '{{{name}}}' (only {{slot}})"));
+        }
+        rest = &rest[open + close + 1..];
+    }
+    if !path.starts_with('/') || !path.contains("{slot}") {
+        return Err(format!(
+            "{at}: a path such as \"/slots/{{slot}}?action={action}\" (it names the slot with {{slot}})"
+        ));
+    }
+    Ok(())
+}
+
+fn save_at(here: &str, value: Option<&Value>) -> Result<Option<SaveCalls>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let at = format!("{here}.save");
+    let given = object_at(&at, Some(value))?;
+    check_keys(&at, "a save call", given, &SAVE_KEYS)?;
+    let save_path_at = format!("{at}.save_path");
+    let save_path = text_at(&save_path_at, given.get("save_path"))?;
+    check_save_path(&save_path_at, &save_path, "save")?;
+    let restore_path_at = format!("{at}.restore_path");
+    let restore_path = text_at(&restore_path_at, given.get("restore_path"))?;
+    check_save_path(&restore_path_at, &restore_path, "restore")?;
+    let bound_s = match given.get("bound_s") {
+        None => 60,
+        Some(value) => match value.as_u64() {
+            Some(seconds) if (1..=3600).contains(&seconds) => seconds,
+            _ => return Err(format!("{at}.bound_s: whole seconds from 1 to 3600")),
+        },
+    };
+    let min_tokens = match given.get("min_tokens") {
+        None => 1024,
+        Some(value) => match value.as_u64().and_then(|tokens| u32::try_from(tokens).ok()) {
+            Some(tokens) => tokens,
+            None => return Err(format!("{at}.min_tokens: a whole number of tokens (0 or more)")),
+        },
+    };
+    Ok(Some(SaveCalls {
+        save_path,
+        restore_path,
+        bound_s,
+        min_tokens,
+    }))
 }
 
 /// A profile's "caps": what the engine can do.

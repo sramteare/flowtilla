@@ -103,6 +103,21 @@ const ROWS: &[Row] = &[
         tokenizer: gap("no Gemma 4 pack on this machine"),
     },
     Row {
+        name: "glm5next",
+        render: present(
+            "crates/flowtilla-families/tests/data/glm5next/render_corpus.json",
+            "flowtilla-families --test glm5next_render",
+        ),
+        parser: present(
+            "crates/flowtilla-families/tests/data/glm5next/parser_corpus.json",
+            "flowtilla-families --test glm5next_dialect",
+        ),
+        tokenizer: present(
+            "crates/flowtilla-families/tests/data/glm5next/tokenizer_corpus.json",
+            "flowtilla-families --test glm5next_tokenizer",
+        ),
+    },
+    Row {
         name: "mistral5",
         render: present(
             "crates/flowtilla-families/tests/data/mistral5/render_corpus.json",

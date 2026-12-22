@@ -1,0 +1,273 @@
+{
+ "cases": [
+  {
+   "config": "conf/config.json",
+   "files_after": {
+    "conf/config.totals.prev.json": {
+     "decode_ms": 2.5,
+     "prompt": 1000,
+     "prompt_ms": 1.5,
+     "requests": 7,
+     "reused": 10,
+     "since": 1765411200,
+     "written": 50
+    }
+   },
+   "files_before": {
+    "conf/config.totals.json": {
+     "decode_ms": 2.5,
+     "prompt": 1000,
+     "prompt_ms": 1.5,
+     "requests": 7,
+     "reused": 10,
+     "since": 1765411200,
+     "written": 50
+    }
+   },
+   "given": "",
+   "models": [
+    "A"
+   ],
+   "multi": false,
+   "name": "saved_one_model",
+   "reset": true,
+   "results": {
+    "A": {
+     "line_printed": true,
+     "loaded": {
+      "requests_done": 0,
+      "since": 1797900000.0
+     },
+     "prev": "conf/config.totals.prev.json",
+     "text": "reset A, previous saved to conf/config.totals.prev.json",
+     "tp": "conf/config.totals.json"
+    }
+   }
+  },
+  {
+   "config": "conf/config.json",
+   "files_after": {},
+   "files_before": {},
+   "given": "",
+   "models": [
+    "A"
+   ],
+   "multi": false,
+   "name": "no_file",
+   "reset": true,
+   "results": {
+    "A": {
+     "line_printed": false,
+     "loaded": {
+      "requests_done": 0,
+      "since": 1797900000.0
+     },
+     "prev": null,
+     "text": null,
+     "tp": "conf/config.totals.json"
+    }
+   }
+  },
+  {
+   "config": "conf/config.json",
+   "files_after": {
+    "conf/config.totals.prev.json": {
+     "decode_ms": 2.5,
+     "prompt": 1000,
+     "prompt_ms": 1.5,
+     "requests": 7,
+     "reused": 10,
+     "since": 1765411200,
+     "written": 50
+    }
+   },
+   "files_before": {
+    "conf/config.totals.json": {
+     "decode_ms": 2.5,
+     "prompt": 1000,
+     "prompt_ms": 1.5,
+     "requests": 7,
+     "reused": 10,
+     "since": 1765411200,
+     "written": 50
+    },
+    "conf/config.totals.prev.json": {
+     "decode_ms": 0.5,
+     "prompt": 5,
+     "prompt_ms": 0.5,
+     "requests": 99,
+     "reused": 0,
+     "since": 1700000000,
+     "written": 1
+    }
+   },
+   "given": "",
+   "models": [
+    "A"
+   ],
+   "multi": false,
+   "name": "old_prev_replaced",
+   "reset": true,
+   "results": {
+    "A": {
+     "line_printed": true,
+     "loaded": {
+      "requests_done": 0,
+      "since": 1797900000.0
+     },
+     "prev": "conf/config.totals.prev.json",
+     "text": "reset A, previous saved to conf/config.totals.prev.json",
+     "tp": "conf/config.totals.json"
+    }
+   }
+  },
+  {
+   "config": "conf/config.json",
+   "files_after": {
+    "keep/lifetime.prev.json": {
+     "decode_ms": 2.5,
+     "prompt": 1000,
+     "prompt_ms": 1.5,
+     "requests": 7,
+     "reused": 10,
+     "since": 1765411200,
+     "written": 50
+    }
+   },
+   "files_before": {
+    "keep/lifetime": {
+     "decode_ms": 2.5,
+     "prompt": 1000,
+     "prompt_ms": 1.5,
+     "requests": 7,
+     "reused": 10,
+     "since": 1765411200,
+     "written": 50
+    }
+   },
+   "given": "keep/lifetime",
+   "models": [
+    "A"
+   ],
+   "multi": false,
+   "name": "named_without_suffix",
+   "reset": true,
+   "results": {
+    "A": {
+     "line_printed": true,
+     "loaded": {
+      "requests_done": 0,
+      "since": 1797900000.0
+     },
+     "prev": "keep/lifetime.prev.json",
+     "text": "reset A, previous saved to keep/lifetime.prev.json",
+     "tp": "keep/lifetime"
+    }
+   }
+  },
+  {
+   "config": "conf/config.json",
+   "files_after": {
+    "keep/lifetime.a.prev.json": {
+     "decode_ms": 2.5,
+     "prompt": 1000,
+     "prompt_ms": 1.5,
+     "requests": 7,
+     "reused": 10,
+     "since": 1765411200,
+     "written": 50
+    }
+   },
+   "files_before": {
+    "keep/lifetime.a.json": {
+     "decode_ms": 2.5,
+     "prompt": 1000,
+     "prompt_ms": 1.5,
+     "requests": 7,
+     "reused": 10,
+     "since": 1765411200,
+     "written": 50
+    }
+   },
+   "given": "keep/lifetime.json",
+   "models": [
+    "A",
+    "B"
+   ],
+   "multi": true,
+   "name": "several_models",
+   "reset": true,
+   "results": {
+    "A": {
+     "line_printed": true,
+     "loaded": {
+      "requests_done": 0,
+      "since": 1797900000.0
+     },
+     "prev": "keep/lifetime.a.prev.json",
+     "text": "reset A, previous saved to keep/lifetime.a.prev.json",
+     "tp": "keep/lifetime.a.json"
+    },
+    "B": {
+     "line_printed": false,
+     "loaded": {
+      "requests_done": 0,
+      "since": 1797900000.0
+     },
+     "prev": null,
+     "text": null,
+     "tp": "keep/lifetime.b.json"
+    }
+   }
+  },
+  {
+   "config": "conf/config.json",
+   "files_after": {
+    "conf/config.totals.json": {
+     "decode_ms": 2.5,
+     "prompt": 1000,
+     "prompt_ms": 1.5,
+     "requests": 7,
+     "reused": 10,
+     "since": 1765411200,
+     "written": 50
+    }
+   },
+   "files_before": {
+    "conf/config.totals.json": {
+     "decode_ms": 2.5,
+     "prompt": 1000,
+     "prompt_ms": 1.5,
+     "requests": 7,
+     "reused": 10,
+     "since": 1765411200,
+     "written": 50
+    }
+   },
+   "given": "",
+   "models": [
+    "A"
+   ],
+   "multi": false,
+   "name": "switch_off_keeps",
+   "reset": false,
+   "results": {
+    "A": {
+     "line_printed": false,
+     "loaded": {
+      "requests_done": 7,
+      "since": 1765411200
+     },
+     "prev": null,
+     "text": null,
+     "tp": "conf/config.totals.json"
+    }
+   }
+  }
+ ],
+ "header": {
+  "command": "$BASALT_REF/.venv/bin/python -I tools/totals_reset_fixtures.py",
+  "now": 1797900000,
+  "source": "Basalt v0.10.0 @ a4cfc94f7, serve/server.py start-up order over serve/totals.py totals_path_of / totals_path_for_model / totals_reset_file and serve/service_core.py ServiceCore.load_totals"
+ }
+}

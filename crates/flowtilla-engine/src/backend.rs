@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::time::Duration;
 
 use flowtilla_config::profile::CardIndexSpace;
 use flowtilla_config::schema::ModelSpec;
@@ -125,6 +126,8 @@ pub struct LaunchSpec {
     /// Python: `serve/config.py:730` (`--alias NAME`: the model name the API
     /// reports, the name in the file).
     pub alias: Option<String>,
+    /// The replica's save folder (P6.11), what `{save_dir}` renders; the adapter fills it at launch, `None` before.
+    pub save_dir: Option<String>,
     /// The free VRAM per card in MiB, one entry per card in
     /// [`LaunchSpec::cards`] in the same order, handed in by the router since
     /// the engine crate may not read the hardware (`docs/design.md` §5.6,
@@ -157,6 +160,7 @@ impl LaunchSpec {
             vision: None,
             port: None,
             alias: None,
+            save_dir: None,
             free_vram_mib: Vec::new(),
         }
     }
@@ -224,6 +228,13 @@ impl LaunchSpec {
         self
     }
 
+    /// [`LaunchSpec::save_dir`].
+    #[must_use]
+    pub fn with_save_dir(mut self, save_dir: Option<String>) -> Self {
+        self.save_dir = save_dir;
+        self
+    }
+
     /// [`LaunchSpec::free_vram_mib`].
     #[must_use]
     pub fn with_free_vram_mib(mut self, free_vram_mib: Vec<u64>) -> Self {
@@ -262,6 +273,7 @@ impl LaunchSpec {
             vision: spec.launch.vision.clone(),
             port: None,
             alias: None,
+            save_dir: None,
             free_vram_mib: Vec::new(),
         }
     }
@@ -433,6 +445,24 @@ pub struct NotUnderstood {
     pub malformed: u64,
     /// Unparsed lines whose first word looks like a protocol word, one per line.
     pub unknown_word: u64,
+}
+
+/// What the router saved through an engine's own API before ending it (P6.11),
+/// summed since the backend was built and alive across restarts.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SaveTotals {
+    pub saved: u64,
+    pub failed: u64,
+    pub tokens: u64,
+    pub seconds: f64,
+}
+
+pub(crate) struct SaveOutcome {
+    pub(crate) saved: Vec<(u32, u64)>,
+    pub(crate) failed: Vec<(u32, String)>,
+    pub(crate) small: u32,
+    pub(crate) elapsed: std::time::Duration,
+    pub(crate) unread: Option<String>,
 }
 
 /// What an engine shows of itself beyond its counters: the figures Python's
@@ -900,6 +930,17 @@ pub trait Backend: Send + Sync + 'static {
     ///
     /// Python: the capability questions `serve/service.py` asks the engine.
     fn capabilities(&self) -> Capabilities;
+
+    /// The conversations this backend saved through the engine's own API before ending it (P6.11), `None` for an
+    /// engine that has no such API (every backend but an `openai_child` one whose profile has a save block).
+    fn conversation_saves(&self) -> Option<SaveTotals> {
+        None
+    }
+
+    /// The time this backend's stop may spend before its own stop ladder (P6.11's save).
+    fn stop_extra(&self) -> Duration {
+        Duration::ZERO
+    }
 
     /// Why the engine's process last ended, if it ever died on its own.
     ///

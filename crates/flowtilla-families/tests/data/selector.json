@@ -26,7 +26,7 @@
  {
   "arch": "glm5next",
   "expected": {
-   "error": "not_ported"
+   "ok": "glm5next"
   },
   "protocol": null,
   "template": null
@@ -34,7 +34,7 @@
  {
   "arch": "glm5-next",
   "expected": {
-   "error": "not_ported"
+   "ok": "glm5next"
   },
   "protocol": null,
   "template": null
