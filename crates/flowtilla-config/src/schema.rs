@@ -29,6 +29,20 @@ pub enum ModelKind {
     Chat,
     /// An embeddings service (`POST /v1/embeddings`), allowed only with `--services`.
     Embeddings,
+    /// A speech-to-text service (`POST /v1/audio/transcriptions`),
+    /// allowed only with `--services`.
+    Asr,
+}
+
+impl ModelKind {
+    #[must_use]
+    pub const fn config_word(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Embeddings => "embeddings",
+            Self::Asr => "asr",
+        }
+    }
 }
 
 /// A model entry's own options, and what it may also inherit from "engine".
@@ -121,6 +135,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "answer-room"
         | "api-key"
         | "api-key-file"
+        | "audio-max-mib"
         | "cost-cache-hit"
         | "cost-cache-write"
         | "cost-in"
@@ -486,12 +501,11 @@ fn budget_or_kind_words(
 /// The `--kind` words of one config-file value.
 fn kind_words(where_: &str, key: &str, value: &Value, flag: &str) -> Result<Vec<String>, ConfigError> {
     match value.as_str() {
-        Some(text) if text == "chat" || text == "embeddings" => Ok(vec![flag.to_string(), text.to_string()]),
-        Some("asr") => Err(error(format!(
-            "{where_}.{key}: \"asr\" comes with slice 2b; use \"chat\" or \"embeddings\""
-        ))),
+        Some(text) if text == "chat" || text == "embeddings" || text == "asr" => {
+            Ok(vec![flag.to_string(), text.to_string()])
+        }
         _ => Err(error(format!(
-            "{where_}.{key}: \"chat\" or \"embeddings\", not {}",
+            "{where_}.{key}: \"chat\", \"embeddings\" or \"asr\", not {}",
             placements::py_repr(value)
         ))),
     }

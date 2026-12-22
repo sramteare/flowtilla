@@ -87,6 +87,12 @@ struct Config {
 pub enum FakeForward {
     /// Answer with this status and body, unchanged.
     Reply { status: u16, body: Vec<u8> },
+    /// Answer with this status, `Content-Type` and body, unchanged (P6.10 slice 2b).
+    ReplyTyped {
+        status: u16,
+        content_type: String,
+        body: Vec<u8>,
+    },
     /// Fail the forwarded operation as a dead engine, with this note.
     Dies(String),
 }
@@ -935,7 +941,20 @@ impl Backend for FakeBackend {
         self.lock_state().last_forward = Some((path.to_string(), content_type.to_string(), body));
         let answer = self.cfg.forward.clone();
         std::future::ready(match answer {
-            Some(FakeForward::Reply { status, body }) => Ok(crate::backend::Forwarded { status, body }),
+            Some(FakeForward::Reply { status, body }) => Ok(crate::backend::Forwarded {
+                status,
+                content_type: None,
+                body,
+            }),
+            Some(FakeForward::ReplyTyped {
+                status,
+                content_type,
+                body,
+            }) => Ok(crate::backend::Forwarded {
+                status,
+                content_type: Some(content_type),
+                body,
+            }),
             Some(FakeForward::Dies(note)) => Err(EngineError::Died { note }),
             None => Err(EngineError::Unsupported("forward")),
         })

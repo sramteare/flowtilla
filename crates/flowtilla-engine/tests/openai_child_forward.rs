@@ -309,6 +309,103 @@ async fn forward_passes_the_child_reply_through() {
 }
 
 #[tokio::test]
+async fn forward_hands_back_the_child_content_type() {
+    let run = async {
+        let mut response = json_response(200, b"hello".to_vec());
+        response.headers = vec![("content-type".to_string(), "text/plain; charset=utf-8".to_string())];
+        let mut routes = ready();
+        routes.push(Route::post("/v1/embeddings", vec![vec![Step::Send(response)]]));
+        let (_fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &Value::Null,
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "forward_content_type",
+        )
+        .await;
+        let _guard = KillGuard::new(pid);
+        let forwarded = match bounded!(backend.forward(lease(1), "/v1/embeddings", "application/json", b"{}".to_vec(),))
+        {
+            Ok(f) => f,
+            Err(e) => panic!("the forward succeeds: {e}"),
+        };
+        assert_eq!(forwarded.content_type, Some("text/plain; charset=utf-8".into()));
+        assert_eq!(forwarded.body, b"hello".to_vec());
+        let _ = bounded!(backend.unload());
+        let _ = wait_gone(pid).await;
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
+async fn forward_waits_the_service_timeout_not_the_stall_bound() {
+    let run = async {
+        let mut routes = ready();
+        routes.push(Route::post(
+            "/v1/embeddings",
+            vec![vec![
+                Step::Stall(Duration::from_secs(2)),
+                Step::Send(json_response(200, b"{}".to_vec())),
+            ]],
+        ));
+        let (_fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &json!({"service_timeout_s": 10}),
+            routes,
+            bounds(Duration::from_secs(1), Duration::from_secs(10)),
+            "forward_service_timeout",
+        )
+        .await;
+        let _guard = KillGuard::new(pid);
+        let forwarded = match bounded!(backend.forward(lease(1), "/v1/embeddings", "application/json", b"{}".to_vec(),))
+        {
+            Ok(f) => f,
+            Err(e) => panic!("the forward succeeds: {e}"),
+        };
+        assert_eq!(forwarded.status, 200);
+        let _ = bounded!(backend.unload());
+        let _ = wait_gone(pid).await;
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
+async fn forward_times_out_at_the_service_timeout() {
+    let run = async {
+        let mut routes = ready();
+        routes.push(Route::post(
+            "/v1/embeddings",
+            vec![vec![
+                Step::Stall(Duration::from_secs(4)),
+                Step::Send(json_response(200, b"{}".to_vec())),
+            ]],
+        ));
+        let (_fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &json!({"service_timeout_s": 1}),
+            routes,
+            bounds(Duration::from_secs(30), Duration::from_secs(30)),
+            "forward_service_timeout_exceeded",
+        )
+        .await;
+        let _guard = KillGuard::new(pid);
+        match bounded!(backend.forward(lease(1), "/v1/embeddings", "application/json", b"{}".to_vec(),)) {
+            Err(EngineError::TimedOut { op, after_s }) => {
+                assert_eq!(op, "forward");
+                assert_eq!(after_s, 1);
+            }
+            _ => panic!("the forward did not time out at the service timeout"),
+        }
+        let _ = bounded!(backend.unload());
+        let _ = wait_gone(pid).await;
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
 async fn forward_keeps_a_non_json_body_unchanged() {
     let run = async {
         let reply_body = br#"{"object":"list","data":[]}"#.to_vec();

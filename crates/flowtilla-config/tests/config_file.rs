@@ -465,15 +465,14 @@ fn model_kind_accepts_chat_and_embeddings() {
 }
 
 #[test]
-fn model_kind_refuses_asr_with_slice_2b_text() {
-    let msg = err_of(
+fn model_kind_accepts_asr() {
+    let cfg = load(
         "kind_asr",
         json!({"version": 2, "models": [{"model": "a.basalt", "kind": "asr"}]}),
     );
-    assert_eq!(
-        msg,
-        r#"models[0].kind: "asr" comes with slice 2b; use "chat" or "embeddings""#
-    );
+    let parsed = parse_cli(&[]);
+    let settings = cli::model_settings(&cfg, &parsed).expect("a valid kind merges");
+    assert_eq!(settings[0].kind(), schema::ModelKind::Asr);
 }
 
 #[test]
@@ -482,12 +481,12 @@ fn model_kind_refuses_other_values() {
         "kind_number",
         json!({"version": 2, "models": [{"model": "a.basalt", "kind": 5}]}),
     );
-    assert_eq!(number, r#"models[0].kind: "chat" or "embeddings", not 5"#);
+    assert_eq!(number, r#"models[0].kind: "chat", "embeddings" or "asr", not 5"#);
     let bogus = err_of(
         "kind_bogus",
         json!({"version": 2, "models": [{"model": "a.basalt", "kind": "bogus"}]}),
     );
-    assert_eq!(bogus, r#"models[0].kind: "chat" or "embeddings", not 'bogus'"#);
+    assert_eq!(bogus, r#"models[0].kind: "chat", "embeddings" or "asr", not 'bogus'"#);
 }
 
 #[test]

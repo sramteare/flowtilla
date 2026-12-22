@@ -48,7 +48,9 @@ mod ops;
 pub mod pricing;
 mod pyjson;
 mod responses;
+mod service;
 mod status;
+mod transcriptions;
 mod turn;
 pub mod ui_state;
 mod util;
@@ -63,6 +65,10 @@ pub struct ServerConfig {
     /// The names of the models booked with `"kind": "embeddings"` (P6.10 slice 2a, beyond parity);
     /// empty without --services.
     pub service_names: Vec<String>,
+    /// The names of the models booked with `"kind": "asr"` (P6.10 slice 2b, beyond parity); empty without --services.
+    pub asr_names: Vec<String>,
+    /// Each service model's profile `service_path`, by model name, when its profile sets one (P6.10 slice 2b).
+    pub service_paths: std::collections::BTreeMap<String, String>,
     /// The configured models: each alias with the `ModelId` the `Core` gave it.
     /// `GET /v1/models` lists these, and `/v1/load`, `/v1/unload` and
     /// `GET /slots?model=` resolve names through them.
@@ -97,6 +103,8 @@ pub struct ServerConfig {
     /// `serve/security.py:130-146`, called from
     /// `serve/server.py:653-656`).
     pub host_names: std::collections::BTreeSet<String>,
+    /// The `/v1/audio/transcriptions` upload cap in bytes (`--audio-max-mib`, default 100; P6.10 slice 2b)
+    pub audio_max: usize,
     /// The request body cap in bytes (`--max-payload-mib`; Python
     /// `serve/config.py:809` defaults to 256 and `serve/server.py:643-645`
     /// takes at least 1 and shifts by 20).
@@ -247,6 +255,8 @@ impl Default for ServerConfig {
         let no_facts = crate::facts::EngineFacts::none();
         Self {
             service_names: Vec::new(),
+            asr_names: Vec::new(),
+            service_paths: std::collections::BTreeMap::new(),
             models: Vec::new(),
             api_key: String::new(),
             events_dir: None,
@@ -258,6 +268,7 @@ impl Default for ServerConfig {
             allowed_hosts: Vec::new(),
             cors_origins: Vec::new(),
             host_names: crate::security::host_names_for("127.0.0.1", &[], &[], None, &[]),
+            audio_max: 100 << 20,
             max_payload: 256 << 20,
             session_headers: Vec::new(),
             control_wait: Duration::from_secs(3600),
@@ -418,6 +429,23 @@ fn mount_embeddings(router: Router<Shared>, shared: &Shared) -> Router<Shared> {
     )
 }
 
+fn mount_transcriptions(router: Router<Shared>, shared: &Shared) -> Router<Shared> {
+    if shared.cfg.asr_names.is_empty() {
+        return router;
+    }
+    let drain = (*shared.cfg.drain).clone();
+    let shared = Shared::clone(shared);
+    router.route(
+        "/v1/audio/transcriptions",
+        gated_post!(
+            post(transcriptions::transcriptions),
+            drain::DrainKind::Completions,
+            drain,
+            shared
+        ),
+    )
+}
+
 /// The app: every route task 6b-1 owns (`docs/plan.md` §6). A GET on a POST
 /// route is answered by [`fallback`], which gives the Python's `POST_ONLY_PATHS`
 /// 405 with `Allow: POST` - both the unmounted paths (through `.fallback`) and
@@ -496,6 +524,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     // `parse_request` fronts the page); CSP from `trusted_origins`.
     .merge(web::router_with(&shared.cfg.trusted_origins).with_state(()));
     let app = mount_embeddings(app, &shared);
+    let app = mount_transcriptions(app, &shared);
 
     let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone(), live_drain);
     let mut app = app.merge(ui_state::router(ui_state_routes).with_state(()));
@@ -859,12 +888,16 @@ pub(crate) async fn await_generation_name(shared: &Shared, name: &str) -> Result
             .iter()
             .find(|(id, _)| *id == model)
             .map(|(_, name)| name)?;
-        if !shared.cfg.service_names.contains(name) {
+        let (serves, route) = if shared.cfg.service_names.contains(name) {
+            ("embeddings", "/v1/embeddings")
+        } else if shared.cfg.asr_names.contains(name) {
+            ("speech-to-text", "/v1/audio/transcriptions")
+        } else {
             return None;
-        }
+        };
         let body = serde_json::json!({
             "error": {
-                "message": format!("{name} serves embeddings: POST /v1/embeddings"),
+                "message": format!("{name} serves {serves}: POST {route}"),
                 "type": "invalid_request_error",
                 "param": "model",
                 "code": "model_is_a_service",

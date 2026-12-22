@@ -26,6 +26,8 @@ use crate::outcome::{EngineError, EngineResult};
 pub struct Forwarded {
     /// The child's HTTP status.
     pub status: u16,
+    /// The child's `Content-Type` header, if it sent one.
+    pub content_type: Option<String>,
     /// The child's body, as it sent it.
     pub body: Vec<u8>,
 }

@@ -221,6 +221,13 @@ const CASES: &[Case] = &[
         body: r#"{"model": "A", "input": "hi"}"#,
     },
     Case {
+        path: "/v1/audio/transcriptions",
+        probe: "/v1/audio/transcriptions",
+        gated: true,
+        reason: "starts a turn (gated_post! Completions); mounted only with an asr service booked",
+        body: r#"{"model": "A"}"#,
+    },
+    Case {
         path: "/tokenize",
         probe: "/tokenize",
         gated: false,
@@ -537,6 +544,8 @@ async fn every_post_route_is_gated_or_ungated_as_listed() {
         cfg.live.monitor = Some(Arc::new(StubHub));
         // The services-only /v1/embeddings mount exists only with a booked service.
         cfg.service_names = vec!["A".to_string()];
+        // ... and /v1/audio/transcriptions only with an asr service.
+        cfg.asr_names = vec!["A".to_string()];
     })
     .await
     .expect("server");
