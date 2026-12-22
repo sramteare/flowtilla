@@ -76,9 +76,15 @@ fn scratch(name: &str) -> PathBuf {
 /// that die before ready (no `sleep`) stay verbatim.
 fn proxied_argv(argv: &[&str]) -> Vec<String> {
     if argv.len() >= 3 && argv[0] == "sh" && argv[1] == "-c" && argv[2].contains("sleep") {
+        // A trailing foreground `sleep 600` is a child of `sh` here (dash does not exec it
+        // behind a background job), so it gets its own parent-death signal too; background
+        // member sleeps stay as written, for the tests of the stop's group kill.
+        let body = match argv[2].strip_suffix("sleep 600") {
+            Some(head) => format!("{head}setpriv --pdeathsig KILL sleep 600"),
+            None => argv[2].to_string(),
+        };
         let script = format!(
-            "setpriv --pdeathsig KILL socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{{free_vram_mib}} & {}",
-            argv[2]
+            "setpriv --pdeathsig KILL socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{{free_vram_mib}} & {body}"
         );
         let mut out = vec![argv[0].to_string(), argv[1].to_string(), script];
         out.extend(argv[3..].iter().map(std::string::ToString::to_string));
