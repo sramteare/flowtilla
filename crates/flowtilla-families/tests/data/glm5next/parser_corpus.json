@@ -1,0 +1,5669 @@
+{
+ "constants": {
+  "CALL": "<tool_call>",
+  "CALL_END": "</tool_call>",
+  "HOLD": [
+   "<tool_call>",
+   "</tool_call>",
+   "<arg_key>",
+   "</arg_key>",
+   "<arg_value>",
+   "</arg_value>",
+   "<think>",
+   "</think>",
+   "<|endoftext|>",
+   "<|user|>",
+   "<|observation|>"
+  ],
+  "KEY": "<arg_key>",
+  "KEY_END": "</arg_key>",
+  "RESPONSE": "<tool_response>",
+  "RESPONSE_END": "</tool_response>",
+  "THINK": "<think>",
+  "THINK_END": "</think>",
+  "VALUE": "<arg_value>",
+  "VALUE_END": "</arg_value>"
+ },
+ "controls": [
+  "[gMASK]",
+  "<sop>",
+  "<|system|>",
+  "<|user|>",
+  "<|assistant|>",
+  "<|observation|>",
+  "<|endoftext|>",
+  "<think>",
+  "</think>",
+  "<tool_call>",
+  "</tool_call>",
+  "<arg_key>",
+  "</arg_key>",
+  "<arg_value>",
+  "</arg_value>",
+  "<tool_response>",
+  "</tool_response>",
+  "<|image|>",
+  "<|begin_of_image|>",
+  "<|end_of_image|>",
+  "<|video|>",
+  "<|begin_of_video|>",
+  "<|end_of_video|>"
+ ],
+ "dialect": {
+  "answer_lead": "",
+  "call_newlines": 1,
+  "caps": {
+   "supports_parallel_tool_calls": true,
+   "supports_preserve_reasoning": true,
+   "supports_reasoning_effort": true,
+   "supports_system_role": true,
+   "supports_tool_calls": true
+  },
+  "effort_turn": "",
+  "forced_call_ends_reply": false,
+  "grammar_bans_thinking": false,
+  "image_pad": "<|image|>",
+  "image_start": "<|begin_of_image|>",
+  "in_engine_vision": false,
+  "marked_controls": [],
+  "minimal_effort": false,
+  "name": "glm5next",
+  "none_effort": false,
+  "nothink_lead": "",
+  "reasoning_ban": "",
+  "reasoning_close": "</think>",
+  "reasoning_wrap_up": "",
+  "stop_texts": [
+   "<|endoftext|>",
+   "<|user|>",
+   "<|observation|>"
+  ],
+  "thinks_in_blocks": false,
+  "video_marker": "<|begin_of_video|><|video|><|end_of_video|>",
+  "video_max_tokens": 0,
+  "video_pad": "<|video|>",
+  "vision_layers_key": ""
+ },
+ "effort_level": [
+  {
+   "input": "minimal",
+   "output": "low"
+  },
+  {
+   "input": "low",
+   "output": "low"
+  },
+  {
+   "input": "medium",
+   "output": "high"
+  },
+  {
+   "input": "high",
+   "output": "high"
+  },
+  {
+   "input": "max",
+   "output": "max"
+  },
+  {
+   "error": {
+    "message": "'xhigh'",
+    "type": "KeyError"
+   },
+   "input": "xhigh"
+  },
+  {
+   "error": {
+    "message": "'none'",
+    "type": "KeyError"
+   },
+   "input": "none"
+  },
+  {
+   "error": {
+    "message": "'foo'",
+    "type": "KeyError"
+   },
+   "input": "foo"
+  },
+  {
+   "input": 0,
+   "output": "low"
+  },
+  {
+   "input": 2048,
+   "output": "low"
+  },
+  {
+   "input": 2049,
+   "output": "high"
+  },
+  {
+   "input": 100000,
+   "output": "high"
+  }
+ ],
+ "forced_opening": [
+  {
+   "input": null,
+   "output": "<tool_call>"
+  },
+  {
+   "input": "",
+   "output": "<tool_call>"
+  },
+  {
+   "input": "get_weather",
+   "output": "<tool_call>get_weather<arg_key>"
+  },
+  {
+   "input": "ns.fn",
+   "output": "<tool_call>ns.fn<arg_key>"
+  },
+  {
+   "input": "a\"b",
+   "output": "<tool_call>a\"b<arg_key>"
+  }
+ ],
+ "header": {
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/glm5next_fixtures.py",
+  "generated_by": "tools/glm5next_fixtures.py",
+  "template_sha256": "a4fddbbf0b432101a296c17094f8bc5a2b0d30713b5b5cd92f86be78511aa724",
+  "template_source": "Basalt v0.10.0 serve/tests/fixtures/glm5next_chat_template.jinja (MIT)"
+ },
+ "literal_tags": [
+  [
+   "<|begin_of_image|>",
+   986652
+  ],
+  [
+   "<|begin_of_video|>",
+   986655
+  ],
+  [
+   "<|vision_start|>",
+   986627
+  ],
+  [
+   "</tool_response>",
+   986634
+  ],
+  [
+   "<|end_of_image|>",
+   986653
+  ],
+  [
+   "<|end_of_video|>",
+   986656
+  ],
+  [
+   "<tool_response>",
+   986633
+  ],
+  [
+   "<|observation|>",
+   986645
+  ],
+  [
+   "<|vision_end|>",
+   986629
+  ],
+  [
+   "<|image_pad|>",
+   986628
+  ],
+  [
+   "<|video_pad|>",
+   986630
+  ],
+  [
+   "<|assistant|>",
+   986644
+  ],
+  [
+   "<|endoftext|>",
+   986646
+  ],
+  [
+   "</tool_call>",
+   986631
+  ],
+  [
+   "</arg_value>",
+   986650
+  ],
+  [
+   "<tool_call>",
+   986632
+  ],
+  [
+   "<arg_value>",
+   986649
+  ],
+  [
+   "<|system|>",
+   986642
+  ],
+  [
+   "</arg_key>",
+   986648
+  ],
+  [
+   "<arg_key>",
+   986647
+  ],
+  [
+   "<|image|>",
+   986651
+  ],
+  [
+   "<|video|>",
+   986654
+  ],
+  [
+   "</think>",
+   986626
+  ],
+  [
+   "<|user|>",
+   986643
+  ],
+  [
+   "<think>",
+   986625
+  ],
+  [
+   "[gMASK]",
+   986640
+  ],
+  [
+   "<sop>",
+   986641
+  ]
+ ],
+ "parser": [
+  {
+   "deltas": [
+    "Hello, world!"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "Hello, world!"
+    }
+   ],
+   "finish": [],
+   "name": "plain_answer",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "H",
+    "e",
+    "l",
+    "l",
+    "o",
+    ",",
+    " ",
+    "w",
+    "o",
+    "r",
+    "l",
+    "d",
+    "!"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "H"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "e"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "l"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "l"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "o"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": ","
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": " "
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "w"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "o"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "r"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "l"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "d"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "!"
+    }
+   ],
+   "finish": [],
+   "name": "plain_answer_chars",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<think>Let me think.</think>Hello!"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "Let me think."
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "Hello!"
+    }
+   ],
+   "finish": [],
+   "name": "reasoning_then_answer",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<",
+    "t",
+    "h",
+    "i",
+    "n",
+    "k",
+    ">",
+    "L",
+    "e",
+    "t",
+    " ",
+    "m",
+    "e",
+    " ",
+    "t",
+    "h",
+    "i",
+    "n",
+    "k",
+    ".",
+    "<",
+    "/",
+    "t",
+    "h",
+    "i",
+    "n",
+    "k",
+    ">",
+    "H",
+    "e",
+    "l",
+    "l",
+    "o",
+    "!"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "L"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "e"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "t"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": " "
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "m"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "e"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": " "
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "t"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "h"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "i"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "n"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "k"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "."
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "H"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "e"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "l"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "l"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "o"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "!"
+    }
+   ],
+   "finish": [],
+   "name": "reasoning_then_answer_chars",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<think>Let me think.",
+    "</thi",
+    "nk>Hello!"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "Let me think."
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "Hello!"
+    }
+   ],
+   "finish": [],
+   "name": "reasoning_close_split",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<think>",
+    "thought",
+    "</think>",
+    "answer"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "thought"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "answer"
+    }
+   ],
+   "finish": [],
+   "name": "leading_think_dropped",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<think>Partial thought"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "Partial thought"
+    }
+   ],
+   "finish": [],
+   "name": "reasoning_cut_off",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<",
+    "t",
+    "h",
+    "i",
+    "n",
+    "k",
+    ">",
+    "P",
+    "a",
+    "r",
+    "t",
+    "i",
+    "a",
+    "l",
+    " ",
+    "t",
+    "h",
+    "o",
+    "u",
+    "g",
+    "h",
+    "t"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "P"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "a"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "r"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "t"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "i"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "a"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "l"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": " "
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "t"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "h"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "o"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "u"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "g"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "h"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "t"
+    }
+   ],
+   "finish": [],
+   "name": "reasoning_cut_off_chars",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<think>Partial thought </thi"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "Partial thought "
+    }
+   ],
+   "finish": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "</thi"
+    }
+   ],
+   "name": "reasoning_partial_close",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "\n\nAnswer\n\n"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "Answer"
+    }
+   ],
+   "finish": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "\n\n"
+    }
+   ],
+   "name": "answer_lead_and_trailing",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "\n",
+    "\n",
+    "A",
+    "n",
+    "s",
+    "w",
+    "e",
+    "r",
+    "\n",
+    "\n"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "A"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "n"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "s"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "w"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "e"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "r"
+    }
+   ],
+   "finish": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "\n\n"
+    }
+   ],
+   "name": "answer_lead_and_trailing_chars",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "answer",
+    "\n\n"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "answer"
+    }
+   ],
+   "finish": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "\n\n"
+    }
+   ],
+   "name": "trailing_newlines_only",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "Straight answer.<think>afterthought</think>done"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "Straight answer."
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "afterthought"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "done"
+    }
+   ],
+   "finish": [],
+   "name": "answer_then_think",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "Straight answer.",
+    "<think>afterthought",
+    "</think>",
+    "done"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "Straight answer."
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "afterthought"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "done"
+    }
+   ],
+   "finish": [],
+   "name": "answer_then_think_split",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<think>despite the switch</think>answer"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "despite the switch"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "answer"
+    }
+   ],
+   "finish": [],
+   "name": "thinking_off_leading_think",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_one_string",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<",
+    "t",
+    "o",
+    "o",
+    "l",
+    "_",
+    "c",
+    "a",
+    "l",
+    "l",
+    ">",
+    "g",
+    "e",
+    "t",
+    "_",
+    "w",
+    "e",
+    "a",
+    "t",
+    "h",
+    "e",
+    "r",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "c",
+    "i",
+    "t",
+    "y",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "P",
+    "a",
+    "r",
+    "i",
+    "s",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "<",
+    "/",
+    "t",
+    "o",
+    "o",
+    "l",
+    "_",
+    "c",
+    "a",
+    "l",
+    "l",
+    ">"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_one_string_chars",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>ping</tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "ping"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "ping"
+     },
+     "kind": "tool_args",
+     "text": "{}"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "ping"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_no_args",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Rome</arg_value><arg_key>days</arg_key><arg_value>1</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Rome\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": ", \"days\": 1"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Rome",
+       "days": 1
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_two_args",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call><tool_call>get_weather<arg_key>city</arg_key><arg_value>Rome</arg_value><arg_key>days</arg_key><arg_value>1</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Rome\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": ", \"days\": 1"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Rome",
+       "days": 1
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "two_calls_one_delta",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>",
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Rome</arg_value><arg_key>days</arg_key><arg_value>1</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Rome\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": ", \"days\": 1"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Rome",
+       "days": 1
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "two_calls_separate_deltas",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "Sure.\n<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "Sure."
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "content_before_call",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "Sure.\n\n<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "Sure."
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "content_before_call_newlines",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>done"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "done"
+    }
+   ],
+   "finish": [],
+   "name": "content_after_call",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>typed<arg_key>n</arg_key><arg_value>1.5</arg_value><arg_key>i</arg_key><arg_value>42</arg_value><arg_key>b</arg_key><arg_value>true</arg_value><arg_key>o</arg_key><arg_value>{\"k\": [1, 2]}</arg_value><arg_key>a</arg_key><arg_value>[1, \"x\"]</arg_value><arg_key>s</arg_key><arg_value>007</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": "{\"n\": 1.5"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": ", \"i\": 42"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": ", \"b\": true"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": ", \"o\": {\"k\": [1, 2]}"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": ", \"a\": [1, \"x\"]"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": ", \"s\": \"007\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "a": [
+        1,
+        "x"
+       ],
+       "b": true,
+       "i": 42,
+       "n": 1.5,
+       "o": {
+        "k": [
+         1,
+         2
+        ]
+       },
+       "s": "007"
+      },
+      "name": "typed"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "typed_args",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<",
+    "t",
+    "o",
+    "o",
+    "l",
+    "_",
+    "c",
+    "a",
+    "l",
+    "l",
+    ">",
+    "t",
+    "y",
+    "p",
+    "e",
+    "d",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "n",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "1",
+    ".",
+    "5",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "i",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "4",
+    "2",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "b",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "t",
+    "r",
+    "u",
+    "e",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "o",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "{",
+    "\"",
+    "k",
+    "\"",
+    ":",
+    " ",
+    "[",
+    "1",
+    ",",
+    " ",
+    "2",
+    "]",
+    "}",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "a",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "[",
+    "1",
+    ",",
+    " ",
+    "\"",
+    "x",
+    "\"",
+    "]",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "s",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "0",
+    "0",
+    "7",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "<",
+    "/",
+    "t",
+    "o",
+    "o",
+    "l",
+    "_",
+    "c",
+    "a",
+    "l",
+    "l",
+    ">"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": "{\"n\": 1.5"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": ", \"i\": 42"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": ", \"b\": true"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": ", \"o\": {\"k\": [1, 2]}"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": ", \"a\": [1, \"x\"]"
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": ", \"s\": \"007\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "a": [
+        1,
+        "x"
+       ],
+       "b": true,
+       "i": 42,
+       "n": 1.5,
+       "o": {
+        "k": [
+         1,
+         2
+        ]
+       },
+       "s": "007"
+      },
+      "name": "typed"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "typed_args_chars",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>typed<arg_key>i</arg_key><arg_value>forty</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": "{\"i\": \"forty\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "typed"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "i": "forty"
+      },
+      "name": "typed"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "typed_bad_decode",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>\nParis\n</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "arg_surrounding_newlines",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>a<b</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"a<b\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "a<b"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "value_less_than",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>nope<arg_key>x</arg_key><arg_value>1</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "nope"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "nope"
+     },
+     "kind": "tool_args",
+     "text": "{\"x\": \"1\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "nope"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "x": "1"
+      },
+      "name": "nope"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_unknown_tool",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>  get_weather  <arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_name_spaces",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_",
+    "call>get_weather<arg_",
+    "key>city</arg_key>",
+    "<arg_value>Paris</arg_val",
+    "ue></tool_",
+    "call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_split_awkward",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<",
+    "t",
+    "o",
+    "o",
+    "l",
+    "_",
+    "c",
+    "a",
+    "l",
+    "l",
+    ">",
+    "g",
+    "e",
+    "t",
+    "_",
+    "w",
+    "e",
+    "a",
+    "t",
+    "h",
+    "e",
+    "r",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "c",
+    "i",
+    "t",
+    "y",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "k",
+    "e",
+    "y",
+    ">",
+    "<",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "P",
+    "a",
+    "r",
+    "i",
+    "s",
+    "<",
+    "/",
+    "a",
+    "r",
+    "g",
+    "_",
+    "v",
+    "a",
+    "l",
+    "u",
+    "e",
+    ">",
+    "<",
+    "/",
+    "t",
+    "o",
+    "o",
+    "l",
+    "_",
+    "c",
+    "a",
+    "l",
+    "l",
+    ">"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_split_awkward_chars",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_cut_off_before_first_arg",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_wea"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_cut_off_inside_name",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_cut_off_inside_key",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Par"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_cut_off_inside_value",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_cut_off_after_key_end",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    }
+   ],
+   "name": "call_cut_off_after_complete_value",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_ca"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    }
+   ],
+   "name": "call_cut_off_inside_call_end",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_stream_tools_false",
+   "stream_tools": false,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "cutoff_stream_tools_false",
+   "stream_tools": false,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<think>reason</think><tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "reason"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "thinking_call_after_close",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "answer<|endof"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "answer"
+    }
+   ],
+   "finish": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "<|endof"
+    }
+   ],
+   "name": "held_eos_prefix",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "answer<|endoftext|>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "answer<|endoftext|>"
+    }
+   ],
+   "finish": [],
+   "name": "held_eos_full",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "before <|user|> after"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "before <|user|> after"
+    }
+   ],
+   "finish": [],
+   "name": "role_token_text",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "b",
+    "e",
+    "f",
+    "o",
+    "r",
+    "e",
+    " ",
+    "<",
+    "|",
+    "u",
+    "s",
+    "e",
+    "r",
+    "|",
+    ">",
+    " ",
+    "a",
+    "f",
+    "t",
+    "e",
+    "r"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "b"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "e"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "f"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "o"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "r"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "e"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": " "
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "<|user|>"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": " "
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "a"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "f"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "t"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "e"
+    },
+    {
+     "call": null,
+     "kind": "content",
+     "text": "r"
+    }
+   ],
+   "finish": [],
+   "name": "role_token_text_chars",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "before <tool_response>after</tool_response>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "before <tool_response>after</tool_response>"
+    }
+   ],
+   "finish": [],
+   "name": "response_markers_text",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "Answer: <arg_key > is not a marker"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "Answer: <arg_key > is not a marker"
+    }
+   ],
+   "finish": [],
+   "name": "near_miss_markers",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "answer <tool_"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "answer "
+    }
+   ],
+   "finish": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "<tool_"
+    }
+   ],
+   "name": "partial_call_marker_at_end",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<think>Partial thought",
+    "</thi"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "Partial thought"
+    }
+   ],
+   "finish": [
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "</thi"
+    }
+   ],
+   "name": "reasoning_cut_off_held",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": null
+  },
+  {
+   "deltas": [
+    ""
+   ],
+   "events": [],
+   "finish": [],
+   "name": "reasoning_empty_delta",
+   "stream_tools": true,
+   "thinking": true,
+   "tools": null
+  },
+  {
+   "deltas": [
+    ""
+   ],
+   "events": [],
+   "finish": [],
+   "name": "content_empty_delta",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "answer<think>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "answer"
+    }
+   ],
+   "finish": [],
+   "name": "answer_then_think_open_only",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "answer<think>thought"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "answer"
+    },
+    {
+     "call": null,
+     "kind": "reasoning",
+     "text": "thought"
+    }
+   ],
+   "finish": [],
+   "name": "answer_then_think_plain_remaining",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_open_only",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_cut_off_at_value_open",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value></arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": ""
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "call_empty_value",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>a<b"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "value_less_than_cutoff",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value></arg_val"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "value_partial_end_only",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_"
+   ],
+   "events": [],
+   "finish": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": "<tool_"
+    }
+   ],
+   "name": "partial_marker_only",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": null
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value>trailing"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    }
+   ],
+   "finish": [
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    }
+   ],
+   "name": "cutoff_after_value_with_text",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  },
+  {
+   "deltas": [
+    "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>"
+   ],
+   "events": [
+    {
+     "call": null,
+     "kind": "content",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_start",
+     "text": ""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\""
+    },
+    {
+     "call": {
+      "arguments": {},
+      "name": "get_weather"
+     },
+     "kind": "tool_args",
+     "text": "}"
+    },
+    {
+     "call": {
+      "arguments": {
+       "city": "Paris"
+      },
+      "name": "get_weather"
+     },
+     "kind": "tool_call",
+     "text": ""
+    }
+   ],
+   "finish": [],
+   "name": "forced_opening_parse",
+   "stream_tools": true,
+   "thinking": false,
+   "tools": [
+    {
+     "description": "Get the weather of a city",
+     "name": "get_weather",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "description": "Get the time in a city",
+     "name": "get_time",
+     "parameters": {
+      "properties": {
+       "city": {
+        "type": "string"
+       },
+       "tz": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "typed",
+     "parameters": {
+      "properties": {
+       "a": {
+        "type": "array"
+       },
+       "b": {
+        "type": "boolean"
+       },
+       "i": {
+        "type": "integer"
+       },
+       "n": {
+        "type": "number"
+       },
+       "o": {
+        "type": "object"
+       },
+       "s": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ]
+  }
+ ],
+ "template_kwargs": [
+  {
+   "input": {},
+   "output": {}
+  },
+  {
+   "input": {
+    "preserve_reasoning": true
+   },
+   "output": {
+    "clear_thinking": false
+   }
+  },
+  {
+   "input": {
+    "preserve_reasoning": false
+   },
+   "output": {
+    "clear_thinking": true
+   }
+  },
+  {
+   "input": {
+    "preserve_reasoning": true,
+    "reasoning_effort": "low"
+   },
+   "output": {
+    "clear_thinking": false,
+    "reasoning_effort": "low"
+   }
+  },
+  {
+   "input": {
+    "clear_thinking": true
+   },
+   "output": {
+    "clear_thinking": true
+   }
+  },
+  {
+   "input": {
+    "enable_thinking": false
+   },
+   "output": {
+    "enable_thinking": false
+   }
+  }
+ ],
+ "video_text": [
+  {
+   "output": "<0.0 seconds><|begin_of_video|><|video|><|end_of_video|>",
+   "rows": 1,
+   "times": [
+    0.0
+   ]
+  },
+  {
+   "output": "<0.0 seconds><|begin_of_video|><|video|><|end_of_video|><2.5 seconds><|begin_of_video|><|video|><|end_of_video|><10.2 seconds><|begin_of_video|><|video|><|end_of_video|>",
+   "rows": 3,
+   "times": [
+    0.0,
+    2.5,
+    10.25
+   ]
+  }
+ ]
+}
