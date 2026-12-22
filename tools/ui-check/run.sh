@@ -2,6 +2,7 @@
 # Real-browser harness for the web pages (P7.8).
 # Runs against a fake engine on 127.0.0.1:187xx, never a live server.
 # Needs google-chrome (or CHROME=<path>) and node.
+# the router sees two fake 96 GB GPUs (tools/shadow/fakehw), never this machine's
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -27,7 +28,8 @@ if [ -z "$PORT" ]; then
     exit 1
 fi
 
-FLOWTILLA_EVENTS_DIR="$OUT/fixture/events" XDG_CACHE_HOME="$OUT/cache" "$BIN" --config "$OUT/fixture/config.json" --engine-bin "$OUT/fixture/engine-bin" --host 127.0.0.1 --port "$PORT" --co-resident --card-share > "$OUT/router.log" 2>&1 &
+HW="$PWD/$OUT/fixture/hw"
+SHADOW_HW_STATE="$HW/state.json" LD_LIBRARY_PATH="$HW${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" PATH="$HW:$PATH" FLOWTILLA_EVENTS_DIR="$OUT/fixture/events" XDG_CACHE_HOME="$OUT/cache" "$BIN" --config "$OUT/fixture/config.json" --engine-bin "$OUT/fixture/engine-bin" --host 127.0.0.1 --port "$PORT" --co-resident --card-share > "$OUT/router.log" 2>&1 &
 ROUTER=$!
 trap 'kill "$ROUTER" 2>/dev/null; for _ in {1..50}; do kill -0 "$ROUTER" 2>/dev/null || break; sleep 0.1; done; kill -9 "$ROUTER" 2>/dev/null || true; wait "$ROUTER" 2>/dev/null || true' EXIT
 

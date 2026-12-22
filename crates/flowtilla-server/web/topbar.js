@@ -230,12 +230,18 @@ const ICON = {
     return pp(" mdl", rows, t("topbar.models"), "dialog");
   }
   function morePop(v) {
+    // at phone width Share lives here, under the menu's other rows (design note 1: it sat left of the wordmark)
+    const phone = typeof matchMedia === "function" && matchMedia("(max-width: 640px)").matches;
+    const can = !v.off && !v.none && !!shareData();
+    const share = phone ? `<div class="lab">${esc(t("topbar.share"))}</div>`
+      + `<button type="button" class="mi" data-k="m:best" data-act="best"${can ? "" : ` disabled title="${esc(t("topbar.shareNeeds"))}"`}><span class="tx">${esc(t("topbar.bestSession"))}</span></button>`
+      + `<button type="button" class="mi" data-k="m:bench" data-act="bench"><span class="tx">${esc(t("topbar.bench"))}</span></button><div class="hr"></div>` : "";
     const langs = Object.keys(BTI18N.names).map(c => `<button type="button" class="mi lng" role="menuitemradio" aria-checked="${c === BTI18N.lang}" data-k="l:${c}" data-lang="${c}">`
       + `<span class="tx">${esc(BTI18N.names[c])}</span>${c === BTI18N.lang ? ICO.check : ""}</button>`).join("");
     const pick = typeof BTTheme !== "undefined" ? BTTheme.pref() : "system";
     const themes = ["system", "light", "dark"].map(p => `<button type="button" class="mi lng" role="menuitemradio" aria-checked="${p === pick}" data-k="th:${p}" data-theme-pick="${p}">`
       + `<span class="tx">${esc(t(`topbar.theme_${p}`))}</span>${p === pick ? ICO.check : ""}</button>`).join("");
-    return pp(" r", `<div class="lab">${esc(t("topbar.address"))}</div><div class="fld"><span>${esc(location.host)}</span>`
+    return pp(" r", share + `<div class="lab">${esc(t("topbar.address"))}</div><div class="fld"><span>${esc(location.host)}</span>`
       + `<button type="button" data-k="copy" data-act="copy" class="${copied ? "ok" : ""}" aria-label="${esc(t("topbar.copyAddress"))}" title="${esc(t("topbar.copyAddress"))}">${copied ? ICO.check : ICO.copy}</button></div>`
       + `<div class="hr"></div><div class="lab">${ICO.globe}<span>${esc(t("topbar.language"))}</span></div><div style="height:6px"></div>${langs}`
       + `<div class="hr"></div><div class="lab">${ICO.theme}<span>${esc(t("topbar.theme"))}</span></div><div style="height:6px"></div>${themes}`, t("topbar.menu"));
@@ -262,7 +268,7 @@ const ICON = {
       + `<div class="dd"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="grow"></span>`
       + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${ni("console")}<span>${esc(t("topbar.console"))}</span></a><a href="cards" data-view="cards"${cur("cards")}>${ni("cards")}<span>${esc(t("topbar.cards"))}</span></a><a href="engines" data-view="engines"${cur("engines")}>${ni("engines")}<span>${esc(t("topbar.engines"))}</span></a><a href="api-monitor" data-view="requests"${cur("requests")}>${ni("requests")}<span>${esc(t("topbar.requests"))}</span>${n}</a><a href="timeline" data-view="timeline"${cur("timeline")}>${ni("timeline")}<span>${esc(t("topbar.timeline"))}</span></a>`
       + `<button type="button" class="chatnav" data-act="chat" aria-expanded="${typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen()}" aria-controls="chat">${ni("chat")}<span>${esc(t("topbar.chat"))}</span></button></nav>`
-      + `<span class="sep"></span><div class="dd"${open === "share" ? " data-open" : ""}><button type="button" class="btn" data-k="share" data-dd="share" aria-haspopup="menu" aria-expanded="${open === "share"}">${esc(t("topbar.share"))}</button>${open === "share" ? sharePop(v) : ""}</div>`
+      + `<span class="sep"></span><div class="dd sharedd"${open === "share" ? " data-open" : ""}><button type="button" class="btn" data-k="share" data-dd="share" aria-haspopup="menu" aria-expanded="${open === "share"}">${esc(t("topbar.share"))}</button>${open === "share" ? sharePop(v) : ""}</div>`
       + `<div class="dd"${open === "more" ? " data-open" : ""}><button type="button" class="t dots btn q" data-k="more" data-dd="more" aria-haspopup="menu" aria-expanded="${open === "more"}" aria-label="${esc(t("topbar.menu"))}">${ICO.dots}</button>${open === "more" ? morePop(v) : ""}</div>`;
   }
 
