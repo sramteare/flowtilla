@@ -308,9 +308,20 @@ python = [
   "serve/models/glm5next.py::Glm5Next.forced_opening",
   "serve/frontend.py::ChatTemplate.render",
 ]
-rust = [
-  "crates/flowtilla-families/src/glm5next/dialect.rs",
+
+[goldens.glm5next_tokenizer_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/glm5next/tokenizer_corpus.json",
 ]
+args = ["--pack"]
+family = "models"
+python = [
+  "serve/server.py::tokenizer_of",
+  "serve/util/text.py::control_literals",
+  "serve/prompt.py::PromptText.ids",
+]
+rust = ["crates/flowtilla-models/src/bpe.rs"]
 
 [goldens.grammar_open_fixtures]
 ref = "v0.10.0"
