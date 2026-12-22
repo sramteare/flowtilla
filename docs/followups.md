@@ -2,6 +2,21 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Services: embeddings (2026-12-21, P6.10 slice 2a)
+
+- Beyond parity: Python answers 501 for `/v1/embeddings` (`serve/handler.py::NOT_IMPLEMENTED_FAMILIES`). With
+  `--services` and a model entry `"kind": "embeddings"` (an `openai_child` model, e.g. the `llama_server` profile
+  with `--embedding` in its engine words), the router places it only on a free card, beside a budgeted LLM when the
+  card-share fit allows, or on cards whose residents are all idle; it never evicts or drains a busy LLM, and a
+  request that finds none waits to its queue deadline. `POST /v1/embeddings` is forwarded to the child unchanged.
+  Without a booked service the 501 is unchanged.
+- LOW: the route writes no mid-request death line of its own (the chat routes do); the engine's exit watcher still
+  logs the death.
+- LOW: the child's path is fixed at `/v1/embeddings` and the reply is read up to 4 MiB; a per-profile path and a
+  larger cap come with slice 2b (whisper-server's `/inference`).
+- LOW: the forwarded JSON body is re-serialized from the parsed object, so key order may change (the content is
+  the same).
+
 ## Control POST peer gate (2026-12-21, P7.6)
 
 - With no API key, a control POST from a non-loopback socket peer now answers 403 before the route; a loopback peer is served as today, and setting an API key leaves the existing key gate unchanged. This goes beyond Basalt v0.10.0's `serve/handler.py::make_handler` `Handler._authorized`, which lets every peer through with no key. Behind a reverse proxy on the same host every peer is loopback, so set an API key in that setup. Live binds remain `127.0.0.1`, so no live bind changes.

@@ -253,7 +253,7 @@ fn json_response(status: u16, body: Vec<u8>) -> fake::Resp {
 }
 
 #[tokio::test]
-async fn forward_passes_the_childs_reply_through() {
+async fn forward_passes_the_child_reply_through() {
     let run = async {
         let reply_body = br#"{"object":"list","data":[{"embedding":[0.25,-0.5]}]}"#.to_vec();
         let request_body = br#"{"model":"m","input":["hello"]}"#.to_vec();
