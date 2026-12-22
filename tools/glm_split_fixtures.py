@@ -17,8 +17,6 @@ sys.dont_write_bytecode = True
 _pin_spec = _pin_importlib.spec_from_file_location(
     "goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py"
 )
-assert _pin_spec is not None
-assert _pin_spec.loader is not None
 _pin_mod = _pin_importlib.module_from_spec(_pin_spec)
 _pin_spec.loader.exec_module(_pin_mod)
 _pin_mod.require_pin(__file__)
