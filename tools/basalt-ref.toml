@@ -1363,3 +1363,17 @@ python = [
   "serve/api/responses.py::input_messages",
 ]
 rust = ["crates/flowtilla-api/src/documents.rs"]
+
+[goldens.totals_seed_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-server/tests/data/totals_seed/cases.json"]
+args = []
+family = "metrics"
+python = [
+  "serve/service_core.py::ServiceCore.load_totals",
+  "serve/service_core.py::ServiceCore._save_totals",
+]
+rust = [
+  "crates/flowtilla-server/src/telemetry/totals.rs",
+  "crates/flowtilla-server/src/telemetry/live_input.rs",
+]

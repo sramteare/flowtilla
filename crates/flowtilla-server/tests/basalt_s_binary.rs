@@ -2311,3 +2311,113 @@ fn a_first_basalt_launch_that_fails_once_is_retried_and_the_server_comes_up() {
         boot.tails()
     );
 }
+
+/// `GET /metrics` as JSON (an unreadable answer is `Null`).
+fn metrics_of(boot: &Boot, deadline: Instant) -> Value {
+    let reply = exchange(boot.port, &wire("GET", "/metrics", &[]), deadline);
+    serde_json::from_slice(&reply.body).unwrap_or(Value::Null)
+}
+
+/// Wait until `/metrics` `totals.requests` reads `want`, at most [`SETTLE_WAIT`] (and never past
+/// `deadline`); the last READABLE body comes back either way, so a wrong count names itself.
+fn metrics_at(boot: &Boot, deadline: Instant, want: u64) -> Value {
+    let until = deadline.min(Instant::now() + SETTLE_WAIT);
+    let mut last = Value::Null;
+    loop {
+        let body = metrics_of(boot, deadline);
+        if !body.is_null() {
+            last = body;
+        }
+        if last["totals"]["requests"].as_u64() == Some(want) || Instant::now() >= until {
+            return last;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// How long [`metrics_at`] waits for the accounting to settle: one small file write per request.
+const SETTLE_WAIT: Duration = Duration::from_secs(10);
+
+/// The history row ids `/metrics` lists, sorted.
+fn row_ids(body: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = body["requests"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row["id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+/// (t) The totals' `requests` and the history row ids continue across a restart: Python v0.10.0's
+/// `ServiceCore.load_totals` (serve/service_core.py) sets `requests_done` from the saved file and
+/// `serve/service_finish.py` numbers each finished request `r_{requests_done:04d}`. N completions,
+/// our SIGTERM, a second boot over the SAME config (so the same `config.totals.json`), M more:
+/// `/metrics` `totals.requests` and the file's `requests` are N+M, and the second boot's rows are
+/// `r_0003`..`r_0005`. Without the start-up seed the second boot counted from 1 and wrote M.
+#[test]
+fn the_request_count_and_row_ids_continue_across_a_restart() {
+    const N: u64 = 2;
+    const M: u64 = 3;
+    let mut rig = Rig::new("totals_restart");
+    for _ in 0..N {
+        let reply = rig.completions(&json!({"model": ALIAS, "prompt": prompt_a()}));
+        assert_eq!(
+            reply.status,
+            200,
+            "a first-boot completion answers 200: {}",
+            rig.boot.tails()
+        );
+    }
+    let first = metrics_at(&rig.boot, rig.deadline, N);
+    assert_eq!(
+        first["totals"]["requests"].as_u64(),
+        Some(N),
+        "the first boot counts N: {first}"
+    );
+    rig.ended();
+    let dir = rig.dir.clone();
+    drop(rig);
+
+    let config = dir.join("config.json");
+    let mut boot = Boot::over(&dir, &config);
+    wait_health(&mut boot, BOOT_WAIT);
+    let mut rig = Rig {
+        dir: dir.clone(),
+        boot,
+        deadline: Instant::now() + TEST_BUDGET,
+    };
+    for _ in 0..M {
+        let reply = rig.completions(&json!({"model": ALIAS, "prompt": prompt_a()}));
+        assert_eq!(
+            reply.status,
+            200,
+            "a second-boot completion answers 200: {}",
+            rig.boot.tails()
+        );
+    }
+    let second = metrics_at(&rig.boot, rig.deadline, N + M);
+    assert_eq!(
+        second["totals"]["requests"].as_u64(),
+        Some(N + M),
+        "the count continues across the restart (N+M, not M): {}",
+        second["totals"]
+    );
+    assert_eq!(
+        row_ids(&second),
+        vec!["r_0003".to_string(), "r_0004".to_string(), "r_0005".to_string()],
+        "the second boot's rows are numbered on from the first boot's"
+    );
+    let saved: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("config.totals.json")).expect("the totals file reads"))
+            .expect("the totals file is JSON");
+    assert_eq!(
+        saved["requests"].as_u64(),
+        Some(N + M),
+        "the file's requests is N+M: {saved}"
+    );
+    rig.ended();
+}

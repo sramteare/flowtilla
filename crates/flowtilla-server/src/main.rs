@@ -397,7 +397,16 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // installs them at READY, after the sampler has its list), and a plain
     // model's replica is booked on its first `--gpu` card only.
     let watched = startup::watched_cards(&settings);
-    let totals = totals_start_up(&cfg, config_path);
+    let (totals, seeds) = totals_start_up(&cfg, config_path);
+    // The restart seed (Python's `ServiceCore.load_totals` sets `requests_done`
+    // from the saved `requests`, basalt v0.10.0 serve/service_core.py): each
+    // model's core counter continues from its totals file, so the books'
+    // `requests` and the history row ids carry on across a restart.
+    for (model, name) in &cfg.models {
+        if let Some((_, seed)) = seeds.iter().find(|(seeded, _)| seeded == name) {
+            setup.seed_requests(*model, *seed);
+        }
+    }
     // i. the actor, and one machine reading pushed before the first request
     // (the second `Arc` of the same reader stands behind `hardware`). The
     // start-up registry rides with it (rule 12c): the routes read the state the
@@ -899,7 +908,8 @@ fn telemetry_switch_off() -> bool {
 /// cannot be read or would share one - is said here and the model serves
 /// without books; refusing the model at start-up as Python's `refuse(i, why)`
 /// does is the plan item that lands those flags.
-fn totals_start_up(cfg: &ServerConfig, config_path: &Path) -> TotalsRegistry {
+/// It also hands back each model's restored `requests`, the router core's restart seed.
+fn totals_start_up(cfg: &ServerConfig, config_path: &Path) -> (TotalsRegistry, Vec<(String, u64)>) {
     let model_names: Vec<String> = cfg.models.iter().map(|(_, name)| name.clone()).collect();
     let totals_start = TotalsRegistry::spawn(&TotalsSetup {
         given: None,
@@ -916,7 +926,7 @@ fn totals_start_up(cfg: &ServerConfig, config_path: &Path) -> TotalsRegistry {
     for note in &totals_start.notes {
         tracing::info!("totals: {note}");
     }
-    totals_start.registry
+    (totals_start.registry, totals_start.seeds)
 }
 
 /// Step `m` under TM12's measurement switch: [`telemetry_switch_off`] is read
