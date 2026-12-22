@@ -5,7 +5,7 @@ Never re-implements Basalt logic: every expected value comes from a call into th
 reference tree (serve.engine.process and the serve.api key functions it uses).
 
 Usage:
-  BASALT/.venv/bin/python -I crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py --basalt BASALT [--check]
+  BASALT/.venv/bin/python -I tools/basalt_wire_goldens_fixtures.py --basalt BASALT [--check]
 """
 
 from __future__ import annotations
@@ -17,13 +17,20 @@ import re
 import struct
 import subprocess
 import sys
+from pathlib import Path
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.abspath(os.path.join(HERE, *([os.pardir] * 5)))
-GEN_REL = os.path.relpath(HERE, REPO) + "/gen_wire_goldens.py"
+REPO = Path(__file__).resolve().parents[1]
+OUT_DIR = REPO / "crates/flowtilla-engine/tests/data/basalt"
+GEN_REL = "tools/basalt_wire_goldens_fixtures.py"
 COMMAND = (
     "BASALT/.venv/bin/python -I "
-    "crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py "
+    "tools/basalt_wire_goldens_fixtures.py "
     "--basalt BASALT [--check]"
 )
 
@@ -512,7 +519,7 @@ def main():
         bad = []
         for name, obj in files.items():
             want = render(obj)
-            path = os.path.join(HERE, name)
+            path = os.path.join(OUT_DIR, name)
             try:
                 with open(path, encoding="utf-8") as fh:
                     got = fh.read()
@@ -529,7 +536,7 @@ def main():
 
     for name, obj in files.items():
         text = render(obj)
-        with open(os.path.join(HERE, name), "w", encoding="utf-8") as fh:
+        with open(os.path.join(OUT_DIR, name), "w", encoding="utf-8") as fh:
             fh.write(text)
         print(f"wrote {name}: {len(obj['cases'])} cases, {text.count(chr(10))} lines")
 

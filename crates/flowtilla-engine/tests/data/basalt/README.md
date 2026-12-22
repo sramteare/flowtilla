@@ -12,7 +12,7 @@ of the Basalt repository at the commit named in each generated file's header.
 - `done_lines.json` — what `_parse_done` leaves in `self.last` for each DONE line.
 - `bdone_lines.json` — what `_note_bdone` records and `_bdone_last` leaves in
   `self.last` for each BDONE line, from one fixed `prior_last`.
-- `gen_wire_goldens.py` — the generator.
+- `tools/basalt_wire_goldens_fixtures.py` — the generator.
 
 In `sampling_keys.json`, each case's `typed` is the fed dict (after the `_logit_bias`
 conversion) in key order, each value tagged: `bool`, `int` (decimal text), `float`
@@ -23,14 +23,14 @@ the Rust side receives as `GenRequest.grammar`.
 Regenerate (from the repo root):
 
     BASALT/.venv/bin/python -I \
-      crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py \
+      tools/basalt_wire_goldens_fixtures.py \
       --basalt BASALT
 
 Check the files on disk match a fresh generation (exit 1 and the differing file
 otherwise):
 
     BASALT/.venv/bin/python -I \
-      crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py \
+      tools/basalt_wire_goldens_fixtures.py \
       --basalt BASALT --check
 
 Never hand-edit: regenerate.
