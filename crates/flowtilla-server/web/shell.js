@@ -45,7 +45,7 @@ const BTShell = (function () {
   function onPageKey(e) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.target && e.target.closest && e.target.closest("input, textarea, select, [contenteditable], #chat, dialog, [role=\"dialog\"], .scrim")) { gAt = 0; return; }
-    if (document.body.classList.contains("locked") || document.querySelector(".dlg-back:not([hidden])")) { gAt = 0; return; }
+    if (document.body.classList.contains("locked") || document.querySelector(".dlg-back:not([hidden]), .scrim, #chat.open, .top .pp")) { gAt = 0; return; }   // an open dialog, card, drawer or menu owns the keys
     const now = Date.now();
     if (gAt && now - gAt < 1500) {
       gAt = 0;

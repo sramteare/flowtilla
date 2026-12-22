@@ -561,12 +561,12 @@ try {
   let focusChecked = 0;
   for (let index = 0; index < 15; index += 1) {
     await pressKey("Tab", "Tab", 9);
-    const focus = await evaluate(`(() => { const a = document.activeElement; if (!a || a === document.body || a === document.documentElement) return null; const cs = getComputedStyle(a); const ring = (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0) || cs.boxShadow !== "none"; return { ring, what: a.tagName.toLowerCase() + (typeof a.className === "string" && a.className ? "." + a.className.trim().split(/\\s+/)[0] : "") + " " + ((a.getAttribute("aria-label") || a.textContent || "").trim().slice(0, 20)) }; })()`);
+    const focus = await evaluate(`(() => { const a = document.activeElement; if (!a || a === document.body || a === document.documentElement) return null; const cs = getComputedStyle(a); const ring = (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0 && !/rgba\\(.*,\\s*0\\)$/.test(cs.outlineColor) && cs.outlineColor !== "transparent") || cs.boxShadow !== "none"; return { ring, what: a.tagName.toLowerCase() + (typeof a.className === "string" && a.className ? "." + a.className.trim().split(/\\s+/)[0] : "") + " " + ((a.getAttribute("aria-label") || a.textContent || "").trim().slice(0, 20)) }; })()`);
     if (!focus) continue;
     focusChecked += 1;
     if (!focus.ring) focusFailures.push(focus);
   }
-  record("focus ring", focusFailures.length === 0, focusFailures.length ? focusFailures.map((f) => f.what).join(" | ").slice(0, 400) : `${focusChecked} focus stops show a ring`);
+  record("focus ring", focusChecked > 0 && focusFailures.length === 0, focusFailures.length ? focusFailures.map((f) => f.what).join(" | ").slice(0, 400) : `${focusChecked} focus stops show a ring`);
 
   await navigate("/", viewports[0], "dark");
   await evaluate("window.__uicheck = 3");
@@ -653,8 +653,15 @@ try {
       if (unloadClicked) break;
       await sleep(200);
     }
-    if (!unloadClicked) {
-      record("unload refused while busy (model_busy)", false, "no Unload button");
+    let busyNow = false;
+    const busyDeadline = Date.now() + 8000;
+    while (unloadClicked && Date.now() < busyDeadline) {
+      busyNow = await evaluate(`(() => { const s = typeof BTBar !== "undefined" && BTBar.snapshot ? BTBar.snapshot() : null; const t = s && s.total; return !!t && ((t.busy || 0) + (t.queued || 0)) > 0; })()`);
+      if (busyNow) break;
+      await sleep(100);
+    }
+    if (!unloadClicked || !busyNow) {
+      record("unload refused while busy (model_busy)", false, unloadClicked ? "the model never showed busy" : "no Unload button");
     } else {
       await evaluate(`document.querySelector('.ctl[data-ctl="unload"][data-model="ui-alpha"]').click()`);
       await sleep(300);
@@ -665,7 +672,9 @@ try {
   } catch (error) {
     record("unload refused while busy (model_busy)", false, (error?.message || String(error)).slice(0, 400));
   } finally {
-    await Promise.race([Promise.allSettled(busyPosts), sleep(60000)]);
+    let capTimer;
+    await Promise.race([Promise.allSettled(busyPosts), new Promise((resolve) => { capTimer = setTimeout(resolve, 60000); })]);
+    clearTimeout(capTimer);
     try {
       await closeDialog();
     } catch {}
@@ -679,12 +688,15 @@ try {
   } else {
     try {
       await navigate("/", viewports[0], "dark");
+      let wasIdle = false;
       const readyDeadline = Date.now() + 30000;
       while (Date.now() < readyDeadline) {
         const idle = await evaluate(`(() => { const b = document.querySelector("#ov-head b"); return !!b && b.textContent.trim().startsWith("0/"); })()`);
+        wasIdle = idle;
         if (idle) break;
         await sleep(250);
       }
+      if (!wasIdle) throw new Error("the Overview never showed busy 0 within 30 s; not comparing live figures");
       await sleep(3000);
       const stdout = await new Promise((resolve, reject) => execFile(bin, ["--once", "--port", new URL(base).port, "--host", "127.0.0.1", "--color", "never"], { timeout: 20000 }, (error, out) => error ? reject(error) : resolve(String(out))));
       writeFileSync(join(out, "llm-stats.txt"), stdout);
@@ -718,13 +730,14 @@ try {
         if (pageValue !== statsValue) diffs.push(`header ${headerFields[i]}: page=${pageValue} llm-stats=${statsValue}`);
       }
       const pageRows = page.rows;
-      const pageByName = new Map(pageRows.map((cells) => [cells[1], cells]));
+      const cut19 = (name) => (name.length <= 19 ? name : name.slice(0, 18) + "~");
+      const pageByName = new Map(pageRows.map((cells) => [cut19(cells[1]), cells]));
       const statsByName = new Map(rows.map((row) => [row.name, row]));
       for (const row of rows) {
         if (!pageByName.has(row.name)) diffs.push(`missing ${row.name} in page`);
       }
       for (const cells of pageRows) {
-        if (!statsByName.has(cells[1])) diffs.push(`missing ${cells[1]} in llm-stats`);
+        if (!statsByName.has(cut19(cells[1]))) diffs.push(`missing ${cut19(cells[1])} in llm-stats`);
       }
       const modelFields = ["state", "mode-gpu", "busy", "prefill", "gen", "cache", "reqs"];
       for (const row of rows) {
