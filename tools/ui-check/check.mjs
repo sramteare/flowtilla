@@ -9,7 +9,7 @@ const argValue = (name) => {
 };
 const base = argValue("--base");
 const out = argValue("--out");
-if (!base || !out || !/^http:\/\/127\.0\.0\.1:18\d\d\d$/.test(base)) {
+if (!base || !out || !/^http:\/\/127\.0\.0\.1:187\d\d$/.test(base)) {
   console.error("usage: node tools/ui-check/check.mjs --base <allowed-local-base> --out <dir>");
   process.exit(2);
 }
@@ -63,10 +63,19 @@ function viewExpression(name) {
 }
 
 function killChrome() {
-  if (chrome && !chrome.killed) {
-    try {
-      chrome.kill("SIGTERM");
-    } catch {}
+  if (chrome && chrome.exitCode === null && chrome.signalCode === null) {
+    try { chrome.kill("SIGKILL"); } catch {}
+  }
+}
+
+async function stopChrome() {
+  if (!chrome || chrome.exitCode !== null || chrome.signalCode !== null) return;
+  const exited = new Promise((resolve) => chrome.once("exit", resolve));
+  try { chrome.kill("SIGTERM"); } catch {}
+  const timer = new Promise((resolve) => setTimeout(resolve, 3000, "timeout"));
+  if (await Promise.race([exited, timer]) === "timeout") {
+    try { chrome.kill("SIGKILL"); } catch {}
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2000))]);
   }
 }
 
@@ -74,6 +83,10 @@ process.on("exit", killChrome);
 process.on("SIGINT", () => {
   killChrome();
   process.exit(130);
+});
+process.on("SIGTERM", () => {
+  killChrome();
+  process.exit(143);
 });
 
 function makeCdp(webSocket) {
@@ -204,6 +217,7 @@ async function postChat() {
       signal: controller.signal,
     });
     await response.arrayBuffer();
+    if (!response.ok) throw new Error(`chat completion answered HTTP ${response.status}`);
   } finally {
     clearTimeout(timer);
   }
@@ -305,6 +319,9 @@ try {
   cdp.on("Page.loadEventFired", (_params, sessionId) => {
     if (sessionId === pageSession) loadEventCount += 1;
   });
+  cdp.on("Page.frameNavigated", (params, sessionId) => {
+    if (sessionId === pageSession && !params.frame.parentId) errors.length = 0;   // a new document: the old page's errors are not this one's
+  });
   cdp.on("Runtime.consoleAPICalled", (params, sessionId) => {
     if (sessionId !== pageSession || (params.type !== "error" && params.type !== "assert")) return;
     const text = (params.args || []).map((argument) => {
@@ -398,54 +415,41 @@ try {
   }
 
   await navigate("/", viewports[0], "dark", true);
-  await sleep(6000);
-  record("live state stream", streamDataCount >= 2, String(streamDataCount));
-
   await evaluate("window.__uicheck = 1");
   await evaluate(`document.querySelector('.top .nav a[href$="api-monitor"]').click()`);
   await sleep(800);
+  const stateBefore = await evaluate("JSON.stringify(typeof BTBar !== 'undefined' && BTBar.snapshot ? BTBar.snapshot() : null)");
+  const rowsBefore = await evaluate(`document.querySelectorAll("#rows .mon-row").length`);
   let postError = "";
   try {
     await postChat();
   } catch (error) {
     postError = error?.message || String(error);
-    console.error(error?.stack || error);
   }
-
-  let appeared = false;
+  let stateChanged = false;
+  let rowAppeared = false;
   let pollError = "";
   const pollDeadline = Date.now() + 10000;
-  while (Date.now() < pollDeadline) {
+  while (Date.now() < pollDeadline && !(stateChanged && rowAppeared)) {
     try {
-      appeared = await evaluate(`document.querySelectorAll("#rows .mon-row").length >= 1`);
+      stateChanged = stateChanged || (await evaluate("JSON.stringify(typeof BTBar !== 'undefined' && BTBar.snapshot ? BTBar.snapshot() : null)")) !== stateBefore;
+      rowAppeared = rowAppeared || await evaluate(`[...document.querySelectorAll("#rows .mon-row")].length > ${rowsBefore} && [...document.querySelectorAll("#rows .mon-row")].some((row) => row.textContent.includes("completions"))`);
     } catch (error) {
       pollError = error?.message || String(error);
       break;
     }
-    if (appeared) break;
-    await sleep(250);
+    if (!(stateChanged && rowAppeared)) await sleep(250);
   }
-  let marker = false;
-  let pathname = "";
-  let finalError = "";
-  try {
-    marker = await evaluate("window.__uicheck === 1");
-    pathname = await evaluate("location.pathname") || "";
-  } catch (error) {
-    finalError = error?.message || String(error);
-  }
+  const marker = await evaluate("window.__uicheck === 1");
+  const pathname = (await evaluate("location.pathname")) || "";
+  record("live state stream", stateChanged && !postError, `state changed after a chat completion: ${stateChanged}; stream chunks: ${streamDataCount}${postError ? "; POST=" + postError : ""}`);
   const rowFailures = [];
-  if (!appeared) rowFailures.push("no requests row");
+  if (!rowAppeared) rowFailures.push(`no new chat completions row (rows before: ${rowsBefore})`);
   if (!marker) rowFailures.push("page reloaded");
   if (!pathname.endsWith("/api-monitor")) rowFailures.push(`path=${pathname}`);
   if (postError) rowFailures.push(`POST=${postError}`);
   if (pollError) rowFailures.push(`poll=${pollError}`);
-  if (finalError) rowFailures.push(`evaluate=${finalError}`);
-  record(
-    "live requests row",
-    appeared && marker && pathname.endsWith("/api-monitor") && !postError && !pollError && !finalError,
-    rowFailures.length ? rowFailures.join("; ") : `rows=${appeared}; marker=${marker}; path=${pathname}`,
-  );
+  record("live requests row", rowFailures.length === 0, rowFailures.length ? rowFailures.join("; ") : `a new row without a reload (rows before: ${rowsBefore})`);
 
   await navigate("/", viewports[0], "dark");
   let reached = false;
@@ -468,39 +472,43 @@ try {
     if (reached) break;
   }
   record("keyboard reaches nav", reached, String(presses));
-
-  await evaluate("window.__uicheck = 2");
-  await cdp.send("Input.dispatchKeyEvent", {
-    type: "keyDown",
-    key: "Enter",
-    code: "Enter",
-    windowsVirtualKeyCode: 13,
-    text: "\r",
-  }, pageSession);
-  await cdp.send("Input.dispatchKeyEvent", {
-    type: "keyUp",
-    key: "Enter",
-    code: "Enter",
-    windowsVirtualKeyCode: 13,
-  }, pageSession);
-  await sleep(800);
-  const cardsPath = await evaluate("location.pathname") || "";
-  const cardsVisible = await evaluate(viewExpression("cards"));
-  const keyboardMarker = await evaluate("window.__uicheck === 2");
-  const keyboardFailures = [];
-  if (!cardsPath.endsWith("/cards")) keyboardFailures.push(`path=${cardsPath}`);
-  if (!cardsVisible) keyboardFailures.push("view-cards is not visible");
-  if (!keyboardMarker) keyboardFailures.push("window.__uicheck !== 2");
-  record(
-    "keyboard opens cards",
-    keyboardFailures.length === 0,
-    keyboardFailures.length ? keyboardFailures.join("; ") : "cards opened without reload",
-  );
+  if (!reached) {
+    record("keyboard opens cards", false, "skipped: Tab never reached the Cards link");
+  } else {
+    await evaluate("window.__uicheck = 2");
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+      text: "\r",
+    }, pageSession);
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+    }, pageSession);
+    await sleep(800);
+    const cardsPath = await evaluate("location.pathname") || "";
+    const cardsVisible = await evaluate(viewExpression("cards"));
+    const keyboardMarker = await evaluate("window.__uicheck === 2");
+    const keyboardFailures = [];
+    if (!cardsPath.endsWith("/cards")) keyboardFailures.push(`path=${cardsPath}`);
+    if (!cardsVisible) keyboardFailures.push("view-cards is not visible");
+    if (!keyboardMarker) keyboardFailures.push("window.__uicheck !== 2");
+    record(
+      "keyboard opens cards",
+      keyboardFailures.length === 0,
+      keyboardFailures.length ? keyboardFailures.join("; ") : "cards opened without reload",
+    );
+  }
 } catch (error) {
   failure = error;
+  record("harness error", false, (error?.message || String(error)).slice(0, 400));
   console.error(error?.stack || error);
 } finally {
-  killChrome();
+  await stopChrome();
   try {
     writeOutputs();
   } catch (error) {

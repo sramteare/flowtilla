@@ -320,12 +320,12 @@ the router log. The exit code is 1 when any check fails. It covers:
 - every page loads, in both themes, at 1280 x 800 and 375 x 812;
 - no console errors or exceptions;
 - phone width: no horizontal scroll past 375 px, and the bottom nav fixed at the bottom;
-- live updates: state-stream chunks keep arriving, and a chat completion shows in Requests without a reload;
+- live updates: after a chat completion the streamed state changes, and a new row shows in Requests without a reload;
 - keyboard: Tab reaches the Cards link, and Enter opens Cards without a reload;
 - a screenshot per page, theme and width.
 
 Each check was planted, and failed: a `console.error` in `shell.js` failed all 20 console checks, and a 520 px body
-failed the 10 phone checks. Still open from the table above: totals against `llm-stats`, token contrast, the `g` keys
+failed the 10 phone checks, and a broken state-stream URL failed the live state check. Still open from the table above: totals against `llm-stats`, token contrast, the `g` keys
 and Escape, focus visibility, and the controls' key, 403 and `model_busy` paths.
 
 ## 7. Decided (the user, 2026-12-21)
