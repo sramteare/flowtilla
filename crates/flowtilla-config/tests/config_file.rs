@@ -449,6 +449,62 @@ fn test_errors() {
 
 /// Python: tests/test_config.py::ConfigFile::test_unknown_engine_key
 #[test]
+fn model_kind_accepts_chat_and_embeddings() {
+    for (tag, value, expected) in [
+        ("kind_chat", "chat", schema::ModelKind::Chat),
+        ("kind_embeddings", "embeddings", schema::ModelKind::Embeddings),
+    ] {
+        let cfg = load(
+            tag,
+            json!({"version": 2, "models": [{"model": "a.basalt", "kind": value}]}),
+        );
+        let parsed = parse_cli(&[]);
+        let settings = cli::model_settings(&cfg, &parsed).expect("a valid kind merges");
+        assert_eq!(settings[0].kind(), expected);
+    }
+}
+
+#[test]
+fn model_kind_refuses_asr_with_slice_2b_text() {
+    let msg = err_of(
+        "kind_asr",
+        json!({"version": 2, "models": [{"model": "a.basalt", "kind": "asr"}]}),
+    );
+    assert_eq!(
+        msg,
+        r#"models[0].kind: "asr" comes with slice 2b; use "chat" or "embeddings""#
+    );
+}
+
+#[test]
+fn model_kind_refuses_other_values() {
+    let number = err_of(
+        "kind_number",
+        json!({"version": 2, "models": [{"model": "a.basalt", "kind": 5}]}),
+    );
+    assert_eq!(number, r#"models[0].kind: "chat" or "embeddings", not 5"#);
+    let bogus = err_of(
+        "kind_bogus",
+        json!({"version": 2, "models": [{"model": "a.basalt", "kind": "bogus"}]}),
+    );
+    assert_eq!(bogus, r#"models[0].kind: "chat" or "embeddings", not 'bogus'"#);
+}
+
+#[test]
+fn model_settings_kind_defaults_and_last_occurrence_wins() {
+    let cfg = load(
+        "kind_last_occurrence",
+        json!({"version": 2, "models": [{"model": "a.basalt"}]}),
+    );
+    let parsed = parse_cli(&["--kind", "chat", "--kind", "embeddings"]);
+    let settings = cli::model_settings(&cfg, &parsed).expect("the last kind wins");
+    assert_eq!(settings[0].kind(), schema::ModelKind::Embeddings);
+    let parsed = parse_cli(&[]);
+    let settings = cli::model_settings(&cfg, &parsed).expect("the default kind stands");
+    assert_eq!(settings[0].kind(), schema::ModelKind::Chat);
+}
+
+#[test]
 fn test_unknown_engine_key() {
     let known: BTreeSet<String> = ["--spec", "--kv"].iter().map(|s| (*s).to_string()).collect();
     let words = |items: &[&str]| strs(items);

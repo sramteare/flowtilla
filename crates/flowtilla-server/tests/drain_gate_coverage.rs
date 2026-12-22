@@ -214,6 +214,13 @@ const CASES: &[Case] = &[
         body: r#"{"model": "A", "input": "hi"}"#,
     },
     Case {
+        path: "/v1/embeddings",
+        probe: "/v1/embeddings",
+        gated: true,
+        reason: "starts a turn (gated_post! Completions); mounted only with a service booked",
+        body: r#"{"model": "A", "input": "hi"}"#,
+    },
+    Case {
         path: "/tokenize",
         probe: "/tokenize",
         gated: false,
@@ -528,6 +535,8 @@ async fn every_post_route_is_gated_or_ungated_as_listed() {
         cfg.trace_timeout = Duration::from_millis(500);
         cfg.live.totals = Some(TotalsRegistry::default());
         cfg.live.monitor = Some(Arc::new(StubHub));
+        // The services-only /v1/embeddings mount exists only with a booked service.
+        cfg.service_names = vec!["A".to_string()];
     })
     .await
     .expect("server");

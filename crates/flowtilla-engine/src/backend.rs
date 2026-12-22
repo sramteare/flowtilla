@@ -20,6 +20,16 @@ use crate::capabilities::Capabilities;
 use crate::generate::{GenRequest, GenStream, Lease};
 use crate::outcome::{EngineError, EngineResult};
 
+/// One forwarded reply (P6.10 slice 2a, beyond parity): the child's status
+/// and body, unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forwarded {
+    /// The child's HTTP status.
+    pub status: u16,
+    /// The child's body, as it sent it.
+    pub body: Vec<u8>,
+}
+
 /// What a launch needs: which model, where its weights are, which cards and
 /// the extra engine flags, plus the words a profile-driven launch fills its
 /// `argv` and `env` templates with (`docs/design.md` §5.6 "What P0a must add
@@ -797,6 +807,20 @@ pub trait Backend: Send + Sync + 'static {
     fn wrap_up(&self, lease: Lease) -> impl Future<Output = EngineResult<()>> + Send {
         let _ = lease;
         std::future::ready(Err(EngineError::Unsupported("wrap_up")))
+    }
+
+    /// POST `body` (of `content_type`) to the engine's own `path` and hand
+    /// back its reply unchanged: the router-started services' routes (P6.10
+    /// slice 2a, beyond parity). The default answers [`EngineError::Unsupported`].
+    fn forward(
+        &self,
+        lease: Lease,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> impl Future<Output = EngineResult<Forwarded>> + Send {
+        let _ = (lease, path, content_type, body);
+        std::future::ready(Err(EngineError::Unsupported("forward")))
     }
 
     /// The engine's flight-recorder dump: write the ring and answer where

@@ -41,7 +41,7 @@ use tokio::sync::{oneshot, watch, Notify};
 use flowtilla_config::profile::{EngineProfile, SleepCalls};
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Parked, Ready, SlotRow,
+    Backend, Exit, Forwarded, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Parked, Ready, SlotRow,
     SpawnReport, Spawned,
 };
 use crate::capabilities::Capabilities;
@@ -1248,6 +1248,35 @@ impl OpenAiChildBackend {
         });
     }
 
+    fn leased_addr(&self, lease: &crate::generate::Lease) -> EngineResult<SocketAddr> {
+        let (addr, generation) = match self.state() {
+            RunState::Running { addr, generation, .. } => (addr, generation),
+            RunState::Exited { exit, .. } => return Err(EngineError::Died { note: exit.note }),
+            RunState::Starting { .. } | RunState::Down => {
+                return Err(EngineError::Died {
+                    note: "not running".to_string(),
+                })
+            }
+        };
+        if lease.generation < generation.0 {
+            return Err(EngineError::Died {
+                note: format!(
+                    "the request's lease names generation {}, which this engine has left: it runs {}",
+                    lease.generation, generation.0
+                ),
+            });
+        }
+        if lease.generation > generation.0 {
+            return Err(EngineError::Died {
+                note: format!(
+                    "the request's lease names generation {}, which this engine has not reached: it runs {}",
+                    lease.generation, generation.0
+                ),
+            });
+        }
+        Ok(addr)
+    }
+
     /// The address of the running child, or the [`EngineError::Died`] a data
     /// plane call answers for a state that has no process: the death note of
     /// one that ended, the words "not running" while none runs (and none has
@@ -1342,31 +1371,7 @@ impl OpenAiChildBackend {
         lease: crate::generate::Lease,
         request: crate::generate::GenRequest,
     ) -> EngineResult<crate::generate::GenStream> {
-        let (addr, generation) = match self.state() {
-            RunState::Running { addr, generation, .. } => (addr, generation),
-            RunState::Exited { exit, .. } => return Err(EngineError::Died { note: exit.note }),
-            RunState::Starting { .. } | RunState::Down => {
-                return Err(EngineError::Died {
-                    note: "not running".to_string(),
-                })
-            }
-        };
-        if lease.generation < generation.0 {
-            return Err(EngineError::Died {
-                note: format!(
-                    "the request's lease names generation {}, which this engine has left: it runs {}",
-                    lease.generation, generation.0
-                ),
-            });
-        }
-        if lease.generation > generation.0 {
-            return Err(EngineError::Died {
-                note: format!(
-                    "the request's lease names generation {}, which this engine has not reached: it runs {}",
-                    lease.generation, generation.0
-                ),
-            });
-        }
+        let addr = self.leased_addr(&lease)?;
         // The name the engine serves the model under: kept with the launch
         // record at start. The borrow is dropped at the end of this
         // statement — no watch borrow may reach the `spawn` below.
@@ -2050,6 +2055,43 @@ impl Backend for OpenAiChildBackend {
         // The checks below run no await, so the answer is ready at once: the
         // wait for the stream's first event belongs to the returned stream.
         std::future::ready(self.generate_engine(lease, request))
+    }
+
+    fn forward(
+        &self,
+        lease: crate::generate::Lease,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> impl Future<Output = EngineResult<Forwarded>> + Send {
+        let addr = self.leased_addr(&lease);
+        let stall = self.bounds.stall;
+        let run = self.run.subscribe();
+        let path = path.to_string();
+        let model = self
+            .launch
+            .borrow()
+            .as_ref()
+            .map_or_else(|| self.profile.name.clone(), |launch| launch.served.clone());
+        let body = if content_type.starts_with("application/json") {
+            match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body) {
+                Ok(mut object) => {
+                    object.insert("model".to_owned(), serde_json::Value::String(model));
+                    serde_json::to_vec(&object).unwrap_or(body)
+                }
+                Err(_) => body,
+            }
+        } else {
+            body
+        };
+        let content_type = content_type.to_string();
+        async move {
+            let addr = addr?;
+            match probe::post_through(addr, &path, &content_type, body, stall).await {
+                Ok((status, body)) => Ok(Forwarded { status, body }),
+                Err(e) => Err(error_or_death(run, e).await),
+            }
+        }
     }
 
     /// Park: the checkpoint calls are run (b)'s, and the profile's sleep is

@@ -21,6 +21,16 @@ use crate::profile::{self, BackendKind, CardIndexSpace, EngineProfile};
 /// The config file's "version"; a file without one is this format's first.
 pub const CONFIG_VERSION: i64 = 2;
 
+/// What a model serves (P6.10 slice 2a, beyond parity): chat (the default) or a service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelKind {
+    /// A chat model: today's behaviour.
+    #[default]
+    Chat,
+    /// An embeddings service (`POST /v1/embeddings`), allowed only with `--services`.
+    Embeddings,
+}
+
 /// A model entry's own options, and what it may also inherit from "engine".
 pub const MODEL_OPTIONS: &[&str] = &[
     "engine-bin",
@@ -35,6 +45,7 @@ pub const MODEL_OPTIONS: &[&str] = &[
     "min-free-vram-mib",
     "vram-budget-mib",
     "grow-evict",
+    "kind",
     "fit-max-tokens",
     "wire-tap",
     "allow-unverified-engine",
@@ -102,6 +113,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "placed-holds"
         | "replace-drain"
         | "request-lines"
+        | "services"
         | "totals-reset" => OptKind::Switch,
         "grammar" | "grow-evict" | "monitor" | "no-grammar" | "no-grow-evict" | "no-kv-pool" => OptKind::BoolOpt,
         "allowed-host" | "cors-origin" | "image-dir" | "image-url-host" | "script" => OptKind::Append,
@@ -127,6 +139,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "host"
         | "idle-sleep"
         | "idle-unload"
+        | "kind"
         | "kv-pool"
         | "max-payload-mib"
         | "max-running"
@@ -457,6 +470,33 @@ fn vram_budget_words(where_: &str, key: &str, value: &Value, flag: &str) -> Resu
     Ok(vec![flag.to_string(), mib.to_string()])
 }
 
+fn budget_or_kind_words(
+    where_: &str,
+    key: &str,
+    value: &Value,
+    flag: &str,
+    name: &str,
+) -> Result<Vec<String>, ConfigError> {
+    match name {
+        "kind" => kind_words(where_, key, value, flag),
+        _ => vram_budget_words(where_, key, value, flag),
+    }
+}
+
+/// The `--kind` words of one config-file value.
+fn kind_words(where_: &str, key: &str, value: &Value, flag: &str) -> Result<Vec<String>, ConfigError> {
+    match value.as_str() {
+        Some(text) if text == "chat" || text == "embeddings" => Ok(vec![flag.to_string(), text.to_string()]),
+        Some("asr") => Err(error(format!(
+            "{where_}.{key}: \"asr\" comes with slice 2b; use \"chat\" or \"embeddings\""
+        ))),
+        _ => Err(error(format!(
+            "{where_}.{key}: \"chat\" or \"embeddings\", not {}",
+            placements::py_repr(value)
+        ))),
+    }
+}
+
 /// The command-line words of the `monitor` server key: on by default and
 /// the only off form is `--no-monitor`, so `true` needs no word and
 /// `false` becomes the one switch.
@@ -517,8 +557,8 @@ fn option_words(
     if name == "monitor" {
         return monitor_words(where_, key, value);
     }
-    if name == "vram-budget-mib" {
-        return vram_budget_words(where_, key, value, &flag);
+    if name == "vram-budget-mib" || name == "kind" {
+        return budget_or_kind_words(where_, key, value, &flag, &name);
     }
     if (name == "gpu" || name == "gpu-share") && value.is_array() {
         let items = match value {

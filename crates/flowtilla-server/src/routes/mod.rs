@@ -35,6 +35,7 @@ mod chat;
 mod control;
 pub(crate) mod control_peer;
 pub mod drain;
+mod embeddings;
 mod error_map;
 pub mod events;
 mod gates;
@@ -59,6 +60,9 @@ pub mod web;
 #[allow(clippy::struct_excessive_bools)] // tools/lint-allows.toml: separate switches (card_share, co_resident, gbnf_grammar, monitor, placed_holds)
 #[derive(Clone)]
 pub struct ServerConfig {
+    /// The names of the models booked with `"kind": "embeddings"` (P6.10 slice 2a, beyond parity);
+    /// empty without --services.
+    pub service_names: Vec<String>,
     /// The configured models: each alias with the `ModelId` the `Core` gave it.
     /// `GET /v1/models` lists these, and `/v1/load`, `/v1/unload` and
     /// `GET /slots?model=` resolve names through them.
@@ -242,6 +246,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         let no_facts = crate::facts::EngineFacts::none();
         Self {
+            service_names: Vec::new(),
             models: Vec::new(),
             api_key: String::new(),
             events_dir: None,
@@ -395,6 +400,24 @@ fn mount_responses(router: Router<Shared>, shared: &Shared) -> Router<Shared> {
         )
 }
 
+fn mount_embeddings(router: Router<Shared>, shared: &Shared) -> Router<Shared> {
+    if shared.cfg.service_names.is_empty() {
+        return router;
+    }
+    let drain = (*shared.cfg.drain).clone();
+    let shared = Shared::clone(shared);
+    // Embeddings uses the shared drain table like completions.
+    router.route(
+        "/v1/embeddings",
+        gated_post!(
+            post(embeddings::embeddings),
+            drain::DrainKind::Completions,
+            drain,
+            shared
+        ),
+    )
+}
+
 /// The app: every route task 6b-1 owns (`docs/plan.md` §6). A GET on a POST
 /// route is answered by [`fallback`], which gives the Python's `POST_ONLY_PATHS`
 /// 405 with `Allow: POST` - both the unmounted paths (through `.fallback`) and
@@ -472,6 +495,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     // TM5b: the web router, merged before the edge layer (Python's
     // `parse_request` fronts the page); CSP from `trusted_origins`.
     .merge(web::router_with(&shared.cfg.trusted_origins).with_state(()));
+    let app = mount_embeddings(app, &shared);
 
     let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone(), live_drain);
     let mut app = app.merge(ui_state::router(ui_state_routes).with_state(()));
@@ -828,14 +852,42 @@ fn name_still_starting() -> Result<ModelId, Response> {
 /// (`serve/handler.py` 676-679, 538-540, 896-898) - and a blank name stays
 /// the 404: a conversation must name its model.
 pub(crate) async fn await_generation_name(shared: &Shared, name: &str) -> Result<ModelId, Response> {
+    let refuse_service = |model: ModelId| {
+        let name = shared
+            .cfg
+            .models
+            .iter()
+            .find(|(id, _)| *id == model)
+            .map(|(_, name)| name)?;
+        if !shared.cfg.service_names.contains(name) {
+            return None;
+        }
+        let body = serde_json::json!({
+            "error": {
+                "message": format!("{name} serves embeddings: POST /v1/embeddings"),
+                "type": "invalid_request_error",
+                "param": "model",
+                "code": "model_is_a_service",
+            }
+        })
+        .to_string();
+        Some(body::json_response(StatusCode::BAD_REQUEST, &body))
+    };
     match await_name(shared, name).await {
-        Ok(model) => Ok(model),
+        Ok(model) => match refuse_service(model) {
+            Some(answer) => Err(answer),
+            None => Ok(model),
+        },
         Err(answer)
             if answer.status() == StatusCode::NOT_FOUND && !name.trim().is_empty() && shared.cfg.models.len() <= 1 =>
         {
             // The one model serves the unknown name; with nothing shown the
             // 404 stands as the shared lookup answered it.
-            shown_model(shared).ok_or(answer)
+            let model = shown_model(shared).ok_or(answer)?;
+            match refuse_service(model) {
+                Some(answer) => Err(answer),
+                None => Ok(model),
+            }
         }
         Err(answer) => Err(answer),
     }

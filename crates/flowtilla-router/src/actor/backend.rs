@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use flowtilla_engine::backend::{
-    Backend, CacheFigures, EngineView, Exit, Generation as EngineGeneration, Health, LaunchSpec, Metrics, ParkCheck,
-    ParkOutcome, Ready, SlotRow, SlotTable, SpawnReport, TraceDump,
+    Backend, CacheFigures, EngineView, Exit, Forwarded, Generation as EngineGeneration, Health, LaunchSpec, Metrics,
+    ParkCheck, ParkOutcome, Ready, SlotRow, SlotTable, SpawnReport, TraceDump,
 };
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
@@ -103,6 +103,15 @@ pub trait ReplicaBackend: Send + Sync + 'static {
 
     /// [`Backend::wrap_up`]: the thinking-budget wrap-up of one request (P0a).
     fn wrap_up_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>>;
+
+    /// [`Backend::forward`]: the child's status and body, unchanged (P6.10 slice 2a).
+    fn forward_op(
+        self: Arc<Self>,
+        lease: EngineLease,
+        path: String,
+        content_type: String,
+        body: Vec<u8>,
+    ) -> BoxedFuture<EngineResult<Forwarded>>;
 
     /// [`Backend::trace`]: the engine's flight-recorder dump (P4.11).
     fn trace_op(self: Arc<Self>) -> BoxedFuture<EngineResult<TraceDump>>;
@@ -205,6 +214,16 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn wrap_up_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>> {
         Box::pin(async move { self.wrap_up(lease).await })
+    }
+
+    fn forward_op(
+        self: Arc<Self>,
+        lease: EngineLease,
+        path: String,
+        content_type: String,
+        body: Vec<u8>,
+    ) -> BoxedFuture<EngineResult<Forwarded>> {
+        Box::pin(async move { self.forward(lease, &path, &content_type, body).await })
     }
 
     fn trace_op(self: Arc<Self>) -> BoxedFuture<EngineResult<TraceDump>> {

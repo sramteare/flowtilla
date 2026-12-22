@@ -1,0 +1,194 @@
+use std::sync::Arc;
+
+use flowtilla_engine::fake::{FakeBackend, FakeForward};
+use flowtilla_router::api::ReplicaBackend;
+use flowtilla_server::testing::{fake_backend, TestServer};
+use serde_json::{json, Value};
+
+fn fake_with_forward(name: &str, answer: FakeForward) -> Arc<FakeBackend> {
+    Arc::new(FakeBackend::builder(name).forward(answer).build())
+}
+
+fn forwarded_json(bytes: &[u8]) -> Value {
+    let Ok(value) = serde_json::from_slice(bytes) else {
+        panic!("forwarded JSON");
+    };
+    value
+}
+
+async fn service_server(answer: FakeForward) -> (TestServer, Arc<FakeBackend>) {
+    let embed = fake_with_forward("embed", answer);
+    let backends: Vec<Arc<dyn ReplicaBackend>> = vec![fake_backend("chat"), embed.clone()];
+    let Ok(server) = TestServer::start_with(&["chat", "embed"], backends, |cfg| {
+        cfg.service_names = vec!["embed".to_string()];
+    })
+    .await
+    else {
+        panic!("server");
+    };
+    (server, embed)
+}
+
+#[tokio::test]
+async fn embeddings_pass_through_the_service() {
+    let reply = json!({"object": "list", "data": [{"embedding": [0.1, 0.2]}]});
+    let (server, fake) = service_server(FakeForward::Reply {
+        status: 200,
+        body: reply.to_string().into_bytes(),
+    })
+    .await;
+    let request = json!({"model": "embed", "input": "hi"});
+    let (status, body) = server.post("/v1/embeddings", request.clone()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, reply, "{body}");
+    let Some((path, content_type, forwarded)) = fake.last_forward() else {
+        panic!("forwarded request");
+    };
+    assert_eq!(path, "/v1/embeddings");
+    assert_eq!(content_type, "application/json");
+    assert_eq!(forwarded_json(&forwarded), request);
+}
+
+#[tokio::test]
+async fn a_service_error_status_passes_through() {
+    let reply = json!({"error": {"message": "bad input", "type": "invalid_request_error"}});
+    let (server, _fake) = service_server(FakeForward::Reply {
+        status: 400,
+        body: reply.to_string().into_bytes(),
+    })
+    .await;
+    let (status, body) = server
+        .post("/v1/embeddings", json!({"model": "embed", "input": "hi"}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body, reply, "{body}");
+}
+
+#[tokio::test]
+async fn embeddings_without_a_service_stay_501() {
+    let Ok(server) = TestServer::start(&["chat"], vec![fake_backend("chat")]).await else {
+        panic!("server");
+    };
+    let (status, body) = server
+        .post("/v1/embeddings", json!({"model": "chat", "input": "hi"}))
+        .await;
+    assert_eq!(status, 501, "{body}");
+    assert!(body.to_string().contains("/v1/embeddings"), "{body}");
+}
+
+#[tokio::test]
+async fn a_chat_model_on_embeddings_is_400() {
+    let (server, _fake) = service_server(FakeForward::Reply {
+        status: 200,
+        body: b"{}".to_vec(),
+    })
+    .await;
+    let (status, body) = server
+        .post("/v1/embeddings", json!({"model": "chat", "input": "hi"}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": {
+            "message": "chat is a chat model; POST /v1/embeddings needs a model with \"kind\": \"embeddings\"",
+            "type": "invalid_request_error",
+            "param": "model",
+            "code": "model_not_embeddings",
+        }}),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_model_on_embeddings_is_404() {
+    let (server, _fake) = service_server(FakeForward::Reply {
+        status: 200,
+        body: b"{}".to_vec(),
+    })
+    .await;
+    let (status, body) = server
+        .post("/v1/embeddings", json!({"model": "nope", "input": "hi"}))
+        .await;
+    assert_eq!(status, 404, "{body}");
+    assert!(body.to_string().contains("nope"), "{body}");
+}
+
+#[tokio::test]
+async fn no_model_uses_the_one_service() {
+    let reply = json!({"data": [{"embedding": [0.3]}]});
+    let (server, fake) = service_server(FakeForward::Reply {
+        status: 200,
+        body: reply.to_string().into_bytes(),
+    })
+    .await;
+    for request in [json!({"input": "hi"}), json!({"model": null, "input": "hi"})] {
+        let (status, body) = server.post("/v1/embeddings", request).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body, reply, "{body}");
+    }
+    let Some((path, content_type, forwarded)) = fake.last_forward() else {
+        panic!("forwarded request");
+    };
+    assert_eq!(
+        (path, content_type),
+        ("/v1/embeddings".to_string(), "application/json".to_string())
+    );
+    assert_eq!(forwarded_json(&forwarded), json!({"model": null, "input": "hi"}));
+}
+
+#[tokio::test]
+async fn a_chat_route_refuses_the_service_name() {
+    let (server, _fake) = service_server(FakeForward::Reply {
+        status: 200,
+        body: b"{}".to_vec(),
+    })
+    .await;
+    let (status, body) = server
+        .post("/v1/chat/completions", json!({"model": "embed", "messages": []}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": {
+            "message": "embed serves embeddings: POST /v1/embeddings",
+            "type": "invalid_request_error",
+            "param": "model",
+            "code": "model_is_a_service",
+        }}),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_service_death_mid_request_is_502_with_its_note() {
+    let (server, _fake) = service_server(FakeForward::Dies("killed by signal 9".to_string())).await;
+    let (status, body) = server
+        .post("/v1/embeddings", json!({"model": "embed", "input": "hi"}))
+        .await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["error"]["type"], "server_error", "{body}");
+    assert_eq!(
+        body["error"]["message"], "the embeddings engine died: killed by signal 9",
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn the_turn_ends_after_an_embeddings_request() {
+    let reply = json!({"data": [{"embedding": [0.4]}]});
+    let (server, _fake) = service_server(FakeForward::Reply {
+        status: 200,
+        body: reply.to_string().into_bytes(),
+    })
+    .await;
+    let first = server
+        .post("/v1/embeddings", json!({"model": "embed", "input": "one"}))
+        .await;
+    let second = server
+        .post("/v1/embeddings", json!({"model": "embed", "input": "two"}))
+        .await;
+    assert_eq!(first, (200, reply.clone()), "{first:?}");
+    assert_eq!(second, (200, reply), "{second:?}");
+    let (status, body) = server.post("/v1/unload", json!({"model": "embed"})).await;
+    assert_ne!(status, 409, "{body}");
+}

@@ -2457,6 +2457,17 @@ fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<E
     // on them - and a head that stands where it stands is moved by nothing (no
     // Kill, no encoder change), the composition `placements::place` makes for
     // the load command's path.
+    // P6.10 slice 2a (beyond parity): a service never evicts a busy model. With no
+    // free card, no budget fit and no all-idle card it waits like T13 step 5e:
+    // another model may load beside the residents meanwhile.
+    if choice::service_waits(core, head, &waiting_before(core, head)) {
+        let Some(beside) = load_beside(core) else {
+            return false;
+        };
+        crate::park::evict::end_held_parked(core, beside, now, effects);
+        start_swap(core, beside, now, effects);
+        return false;
+    }
     let standing = core.models.get(&head).and_then(|entry| entry.active);
     effects.extend(choice::place(core, head, &waiting_before(core, head)));
     let moved = core.models.get(&head).and_then(|entry| entry.active);
