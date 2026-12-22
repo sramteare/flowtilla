@@ -38,6 +38,8 @@
 mod boot_port;
 #[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
 mod fake;
+#[path = "support/proc_marker.rs"]
+mod proc_marker;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -220,7 +222,7 @@ fn write_config(dir: &Path, fake_port: Option<u16>, models: &serde_json::Value) 
             "argv": ["socat",
                      "TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork",
                      format!("TCP:127.0.0.1:{fake_port}")],
-            "env": [],
+            "env": [proc_marker::mark_pair(fake_port)],
             "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
             "stop": "signals",
             "caps": {"tools": false, "grammar": false, "logprobs": false,
@@ -284,29 +286,6 @@ fn is_socat(pid: u32) -> bool {
             .next()
             .is_some_and(|word| word.ends_with(b"socat"))
     })
-}
-
-/// Every live `socat` forwarding to `fake_port`: its argv carries the fake's
-/// port, which this test alone knows - so a match is always this test's own
-/// child or a child it failed to end.
-fn socats_forwarding(fake_port: u16) -> Vec<u32> {
-    let needle = format!("TCP:127.0.0.1:{fake_port}");
-    let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
-            let text = String::from_utf8_lossy(&raw);
-            if text.contains(&needle) && text.contains("socat") {
-                found.push(pid);
-            }
-        }
-    }
-    found
 }
 
 /// The started binary: the child we own, its port and its two log files. Its
@@ -621,8 +600,8 @@ async fn stop_and_wait(boot: &mut Boot) -> ExitStatus {
 
 /// The test's end: SIGTERM the flowtilla child and wait (bounded) for the
 /// clean exit, end the fake, then the two no-orphan checks - the fake's port is
-/// bindable again, and no `socat` forwarding to it is left alive anywhere
-/// (`socats_forwarding` only ever matches this run's own port).
+/// bindable again, and no `socat` carrying this test's marker is left alive
+/// (`proc_marker::our_socats` matches only this run's own processes).
 async fn finish(boot: &mut Boot, fake: Fake) {
     let fake_port = fake.port;
     let status = stop_and_wait(boot).await;
@@ -642,7 +621,7 @@ async fn finish(boot: &mut Boot, fake: Fake) {
     drop(probe);
     let deadline = tokio::time::Instant::now() + SOCAT_GRACE;
     let left = loop {
-        let left = socats_forwarding(fake_port);
+        let left = proc_marker::our_socats(fake_port);
         if left.is_empty() || tokio::time::Instant::now() >= deadline {
             break left;
         }
