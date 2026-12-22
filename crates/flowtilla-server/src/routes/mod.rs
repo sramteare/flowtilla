@@ -50,6 +50,7 @@ mod pyjson;
 mod responses;
 mod service;
 mod status;
+mod transcriptions;
 mod turn;
 pub mod ui_state;
 mod util;
@@ -428,6 +429,23 @@ fn mount_embeddings(router: Router<Shared>, shared: &Shared) -> Router<Shared> {
     )
 }
 
+fn mount_transcriptions(router: Router<Shared>, shared: &Shared) -> Router<Shared> {
+    if shared.cfg.asr_names.is_empty() {
+        return router;
+    }
+    let drain = (*shared.cfg.drain).clone();
+    let shared = Shared::clone(shared);
+    router.route(
+        "/v1/audio/transcriptions",
+        gated_post!(
+            post(transcriptions::transcriptions),
+            drain::DrainKind::Completions,
+            drain,
+            shared
+        ),
+    )
+}
+
 /// The app: every route task 6b-1 owns (`docs/plan.md` §6). A GET on a POST
 /// route is answered by [`fallback`], which gives the Python's `POST_ONLY_PATHS`
 /// 405 with `Allow: POST` - both the unmounted paths (through `.fallback`) and
@@ -506,6 +524,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     // `parse_request` fronts the page); CSP from `trusted_origins`.
     .merge(web::router_with(&shared.cfg.trusted_origins).with_state(()));
     let app = mount_embeddings(app, &shared);
+    let app = mount_transcriptions(app, &shared);
 
     let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone(), live_drain);
     let mut app = app.merge(ui_state::router(ui_state_routes).with_state(()));

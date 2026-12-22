@@ -120,6 +120,9 @@ routes = [
 # helpers in `body`, the shared service helper and the JSON body reader in `turn`.
 "routes::embeddings" = ["routes::body", "routes::service", "routes::turn"]
 
+# `transcriptions` forwards multipart bodies through the shared service helpers.
+"routes::transcriptions" = ["routes::body", "routes::service", "routes::turn"]
+
 # `service` shares the response and turn helpers with service handlers.
 "routes::service" = ["routes::body", "routes::turn"]
 

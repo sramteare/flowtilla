@@ -131,6 +131,10 @@ mod tests {
         ("/v1/responses/", "trailing-slash alias of /v1/responses"),
         ("/v1/responses/{*rest}", "nested responses alias"),
         ("/v1/embeddings", "starts an embeddings request on a booked service"),
+        (
+            "/v1/audio/transcriptions",
+            "starts a transcription request on a booked asr service",
+        ),
         ("/tokenize", "tokenizes text without generation"),
         ("/detokenize", "detokenizes tokens without generation"),
         ("/apply-template", "renders a template without generation"),
