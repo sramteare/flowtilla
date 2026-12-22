@@ -90,13 +90,11 @@ pub fn shape_model(
     })
 }
 
+/// `media()` passes `None`: Python's base `Dialect.image_ids` emits `[pad] * rows`,
+/// and the template's `emit_image()` writes the image start/end pair itself.
 #[must_use]
 pub fn media() -> MediaDialect {
-    MediaDialect::of(
-        &super::super::SPEC,
-        Glm5Next::video_text,
-        Some((dialect::IMAGE_START, "<|end_of_image|>")),
-    )
+    MediaDialect::of(&super::super::SPEC, Glm5Next::video_text, None)
 }
 
 pub struct Glm5Next;

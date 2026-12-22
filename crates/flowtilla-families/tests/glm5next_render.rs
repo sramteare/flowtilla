@@ -133,6 +133,56 @@ fn check_golden(name: &str, case: &Value, result: &Result<Rendered, EngineError>
 }
 
 #[test]
+fn media_matches_python_class() {
+    let parser: Value = serde_json::from_str(include_str!("data/glm5next/parser_corpus.json"))
+        .expect("the parser corpus is valid JSON");
+    let dialect = &parser["dialect"];
+    let media = glm5next::media();
+    assert!(media.image_wrap.is_none(), "the base image_ids has no wrap");
+    assert_eq!(media.image_pad, dialect["image_pad"].as_str().expect("image_pad"));
+    assert_eq!(media.image_start, dialect["image_start"].as_str().expect("image_start"));
+    assert_eq!(media.video_pad, dialect["video_pad"].as_str().expect("video_pad"));
+    assert_eq!(
+        media.video_marker,
+        dialect["video_marker"].as_str().expect("video_marker")
+    );
+
+    let table = flowtilla_models::bpe::bytes_to_unicode();
+    let mut vocab = serde_json::Map::new();
+    for (id, ch) in table.iter().enumerate() {
+        vocab.insert(ch.to_string(), serde_json::json!(id));
+    }
+    let image_end = "<|end_of_image|>";
+    let specials = [media.image_start, media.image_pad, image_end];
+    for (i, tag) in specials.iter().enumerate() {
+        vocab.insert((*tag).to_string(), serde_json::json!(256 + i));
+    }
+    let mut types = vec![0i64; 256];
+    types.extend(std::iter::repeat_n(3, specials.len()));
+    let tok: &'static Bpe = Box::leak(Box::new(
+        Bpe::from_parts(
+            &Value::Object(vocab).to_string(),
+            "a a",
+            &Value::Array(types.iter().map(|t| serde_json::json!(t)).collect::<Vec<_>>()).to_string(),
+            "qwen4",
+        )
+        .expect("the media stand-in vocabulary is well-formed"),
+    ));
+    let start = tok
+        .encode(media.image_start, true, &[], &[])
+        .expect("the image start encodes");
+    let pad = tok
+        .encode(media.image_pad, true, &[], &[])
+        .expect("the image pad encodes");
+    let end = tok.encode(image_end, true, &[], &[]).expect("the image end encodes");
+    assert_eq!((start.len(), pad.len(), end.len()), (1, 1, 1));
+    let ids = [start[0], pad[0], end[0]];
+    let out = flowtilla_engine::basalt::vision::prompt::expand_images(&ids, &[3], tok, &media)
+        .expect("one image, three rows");
+    assert_eq!(out, vec![start[0], pad[0], pad[0], pad[0], end[0]]);
+}
+
+#[test]
 fn render_matches_the_glm5next_render_corpus() {
     let corpus = corpus();
     let cases = corpus["cases"].as_array().expect("the corpus has cases");
@@ -141,7 +191,6 @@ fn render_matches_the_glm5next_render_corpus() {
         model.renderer.source(),
         corpus["template"].as_str().expect("the corpus carries the template")
     );
-    assert_eq!(model.renderer.media().video_pad, glm5next::media().video_pad);
     let template = corpus_template(&model);
     let mut checked = 0usize;
     let mut expected_differences = 0usize;
