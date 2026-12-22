@@ -310,6 +310,24 @@ A local script under `tools/ui-check/`, no CI, run before each P7 PR and on requ
 The harness runs against the fakes, never against :8000. Each page row (P7.3-P7.7) adds its page to the harness in the
 same PR.
 
+**Shipped (P7.8, 2026-12-21).** `tools/ui-check/run.sh` is the one command. It builds `flowtilla`, writes a fixture
+(`tools/ui-check/fixture.py`: a minimal pack, an engine-bin that runs `conformance/fake-engine/fake_batch.py`, two
+models, three swap notes), starts the router on a free port in 127.0.0.1:18700-18799, and drives headless Chrome over
+CDP with plain Node (`tools/ui-check/check.mjs`, no npm packages). It needs `google-chrome` (or `CHROME=<path>`) and
+`node`. Output goes to `logs/ui-check/<stamp>/` (git-ignored): `index.html`, a gallery for a person, `report.json`, and
+the router log. The exit code is 1 when any check fails. It covers:
+
+- every page loads, in both themes, at 1280 x 800 and 375 x 812;
+- no console errors or exceptions;
+- phone width: no horizontal scroll past 375 px, and the bottom nav fixed at the bottom;
+- live updates: after a chat completion the streamed state changes, and a new row shows in Requests without a reload;
+- keyboard: Tab reaches the Cards link, and Enter opens Cards without a reload;
+- a screenshot per page, theme and width.
+
+Each check was planted, and failed: a `console.error` in `shell.js` failed all 20 console checks, and a 520 px body
+failed the 10 phone checks, and a broken state-stream URL failed the live state check. Still open from the table above: totals against `llm-stats`, token contrast, the `g` keys
+and Escape, focus visibility, and the controls' key, 403 and `model_busy` paths.
+
 ## 7. Decided (the user, 2026-12-21)
 
 | question | decision |
