@@ -1,0 +1,124 @@
+{
+ "cases": [
+  {
+   "config": "conf/config.json",
+   "given": "",
+   "models": [
+    "A"
+   ],
+   "multi": false,
+   "name": "absent_one_model",
+   "paths": {
+    "A": "conf/config.totals.json"
+   }
+  },
+  {
+   "config": "conf/config.json",
+   "given": "",
+   "models": [
+    "Qwen 3.8 FN",
+    "nemochonk"
+   ],
+   "multi": true,
+   "name": "absent_several",
+   "paths": {
+    "Qwen 3.8 FN": "conf/config.totals.qwen3.8fn.json",
+    "nemochonk": "conf/config.totals.nemochonk.json"
+   }
+  },
+  {
+   "config": "conf/config.json",
+   "given": "none",
+   "models": [
+    "A",
+    "B"
+   ],
+   "multi": true,
+   "name": "none",
+   "paths": {
+    "A": null,
+    "B": null
+   }
+  },
+  {
+   "config": "conf/config.json",
+   "given": "OFF",
+   "models": [
+    "A"
+   ],
+   "multi": false,
+   "name": "off_any_case",
+   "paths": {
+    "A": null
+   }
+  },
+  {
+   "config": "conf/config.json",
+   "given": "keep/lifetime.json",
+   "models": [
+    "A"
+   ],
+   "multi": false,
+   "name": "path_one_model",
+   "paths": {
+    "A": "keep/lifetime.json"
+   }
+  },
+  {
+   "config": "conf/config.json",
+   "given": "keep/lifetime.json",
+   "models": [
+    "A",
+    "B"
+   ],
+   "multi": true,
+   "name": "path_several",
+   "paths": {
+    "A": "keep/lifetime.a.json",
+    "B": "keep/lifetime.b.json"
+   }
+  },
+  {
+   "config": "conf/config.json",
+   "given": "keep/lifetime",
+   "models": [
+    "A",
+    "B"
+   ],
+   "multi": true,
+   "name": "path_without_suffix_several",
+   "paths": {
+    "A": "keep/lifetime.a.json",
+    "B": "keep/lifetime.b.json"
+   }
+  },
+  {
+   "config": null,
+   "given": "",
+   "models": [
+    "A"
+   ],
+   "multi": false,
+   "name": "no_config_no_file",
+   "paths": {
+    "A": null
+   }
+  },
+  {
+   "config": null,
+   "given": "keep/lifetime.json",
+   "models": [
+    "A"
+   ],
+   "multi": false,
+   "name": "path_without_config",
+   "paths": {
+    "A": "keep/lifetime.json"
+   }
+  }
+ ],
+ "header": {
+  "command": "$BASALT_REF/.venv/bin/python -I tools/totals_path_fixtures.py",
+  "source": "Basalt v0.10.0 @ a4cfc94f7, serve/totals.py totals_path_of / totals_path_for_model, as serve/server.py calls them"
+ }
+}

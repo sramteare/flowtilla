@@ -1385,3 +1385,17 @@ rust = [
   "crates/flowtilla-server/src/telemetry/totals.rs",
   "crates/flowtilla-server/src/telemetry/live_input.rs",
 ]
+
+[goldens.totals_path_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-server/tests/data/totals_path/cases.json"]
+args = []
+family = "metrics"
+python = [
+  "serve/totals.py::totals_path_of",
+  "serve/totals.py::totals_path_for_model",
+]
+rust = [
+  "crates/flowtilla-server/src/telemetry/totals.rs",
+  "crates/flowtilla-server/src/telemetry/live_input.rs",
+]

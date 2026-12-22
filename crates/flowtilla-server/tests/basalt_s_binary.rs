@@ -2421,3 +2421,49 @@ fn the_request_count_and_row_ids_continue_across_a_restart() {
     );
     rig.ended();
 }
+
+/// (u) The server option `totals-file` names the file the totals go to (basalt v0.10.0's
+/// `--totals-file`, server scope, taken verbatim): a config whose `server` block names
+/// `<scratch>/keep/lifetime.json` writes THAT file after one completion, and not the default
+/// `config.totals.json` next to the config. The directory is made first: neither Python's
+/// `totals_write_file` nor Rust's creates it.
+#[test]
+fn the_totals_file_option_names_the_file_written() {
+    let dir = scratch("totals_file_option");
+    let keep = dir.join("keep");
+    fs::create_dir_all(&keep).expect("the keep dir creates");
+    let named = keep.join("lifetime.json");
+    let config = write_config(&dir);
+    let mut obj: Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("the config reads")).expect("the config is JSON");
+    obj["server"]["totals-file"] = json!(named.to_string_lossy());
+    fs::write(&config, serde_json::to_string_pretty(&obj).expect("the config is JSON")).expect("the config writes");
+    let mut boot = Boot::over(&dir, &config);
+    wait_health(&mut boot, BOOT_WAIT);
+    let mut rig = Rig {
+        dir: dir.clone(),
+        boot,
+        deadline: Instant::now() + TEST_BUDGET,
+    };
+    let reply = rig.completions(&json!({"model": ALIAS, "prompt": prompt_a()}));
+    assert_eq!(reply.status, 200, "the completion answers 200: {}", rig.boot.tails());
+    let body = metrics_at(&rig.boot, rig.deadline, 1);
+    assert_eq!(
+        body["totals"]["requests"].as_u64(),
+        Some(1),
+        "one request counted: {}",
+        body["totals"]
+    );
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&named).expect("the named totals file reads"))
+        .expect("the named totals file is JSON");
+    assert_eq!(
+        saved["requests"].as_u64(),
+        Some(1),
+        "the named file holds the request: {saved}"
+    );
+    assert!(
+        !dir.join("config.totals.json").exists(),
+        "the default totals file next to the config is not written when totals-file names one"
+    );
+    rig.ended();
+}
