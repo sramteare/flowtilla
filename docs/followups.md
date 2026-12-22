@@ -18,6 +18,11 @@ LOW review findings that did not block a commit. Newest first.
 - LOW: the crate-private SaveOutcome remains in flowtilla-engine's backend.rs beside SaveTotals; `SaveTotals::add`
   in openai_child/save.rs is the edge the module cycle check counts back to backend.rs.
 
+## Divergences from Python: totals reset that cannot move the file (2026-12-22)
+
+- Deliberate (`rust_differs`): when `--totals-reset` (or `"totals-reset": true` in the `server` block) cannot move a model's totals file to `.prev.json`, Python v0.10.0's start-up fails: `serve/server.py::main` calls `serve/totals.py::totals_reset_file` outside its `except ModelError`, so the `OSError` ends the process. Flowtilla refuses that one model's books instead (`TotalsRegistry::spawn`: `could not reset <path>: <error>`, logged at start-up as a refusal) and serves on, the model's file left where it was; the other models reset as usual. Pinned by `crates/flowtilla-server/tests/totals_reset_v010.rs::a_reset_that_cannot_move_the_file_refuses_only_that_models_books`.
+- Note for operators: like Python's, the switch resets on EVERY start it is given; leave it out of a config that restarts on its own.
+
 ## Services: speech-to-text (2026-12-22, P6.10 slice 2b)
 
 - Beyond parity: Python answers 501 for every /v1/audio path (`serve/handler.py::NOT_IMPLEMENTED_FAMILIES`).

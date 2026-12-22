@@ -397,7 +397,7 @@ async fn run(cli: &Cli, config_path: &Path, log_ring: Arc<LogRing>, ring_task: R
     // installs them at READY, after the sampler has its list), and a plain
     // model's replica is booked on its first `--gpu` card only.
     let watched = startup::watched_cards(&settings);
-    let (totals, seeds) = totals_start_up(&cfg, config_path, &first.args.totals_file);
+    let (totals, seeds) = totals_start_up(&cfg, config_path, &first.args.totals_file, first.args.totals_reset);
     // The restart seed (Python's `ServiceCore.load_totals` sets `requests_done`
     // from the saved `requests`, basalt v0.10.0 serve/service_core.py): each
     // model's core counter continues from its totals file, so the books'
@@ -905,20 +905,27 @@ fn telemetry_switch_off() -> bool {
 /// is the server option `totals-file` (`--totals-file`, or the config's
 /// `server` block, taken verbatim; empty when absent), the path Python's
 /// `totals_path_of(a.totals_file, a.config)` reads (basalt v0.10.0
-/// `serve/server.py`); there is no `--totals-reset` yet, so the start uses the
-/// default prices and no reset. A refusal - a model whose totals file
+/// `serve/server.py`); `totals_reset` is the server switch `totals-reset`
+/// (`--totals-reset`, or `"totals-reset": true` in the `server` block): each
+/// model's file moves to `.prev.json` before it is read, on every start the
+/// switch is given. The prices are the defaults. A refusal - a model whose totals file
 /// cannot be read or would share one - is said here and the model serves
 /// without books; refusing the model at start-up as Python's `refuse(i, why)`
 /// does is the plan item that lands those flags.
 /// It also hands back each model's restored `requests`, the router core's restart seed.
-fn totals_start_up(cfg: &ServerConfig, config_path: &Path, totals_file: &str) -> (TotalsRegistry, Vec<(String, u64)>) {
+fn totals_start_up(
+    cfg: &ServerConfig,
+    config_path: &Path,
+    totals_file: &str,
+    totals_reset: bool,
+) -> (TotalsRegistry, Vec<(String, u64)>) {
     let model_names: Vec<String> = cfg.models.iter().map(|(_, name)| name.clone()).collect();
     let totals_start = TotalsRegistry::spawn(&TotalsSetup {
         given: Some(totals_file).filter(|given| !given.is_empty()),
         config: config_path.to_str(),
         models: &model_names,
         multi: cfg.models.len() > 1,
-        reset: false,
+        reset: totals_reset,
         prices: CliPrices::default(),
         now: i64::try_from(cfg.created).unwrap_or(i64::MAX),
     });
