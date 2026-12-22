@@ -33455,7 +33455,7 @@
   }
  ],
  "header": {
-  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
   "command": "$BASALT_REF/.venv/bin/python -I tools/le4_fixtures.py --pack PACK [--check]",
   "generated_by": "tools/le4_fixtures.py",
   "pack": "Qwen4-35B-A3B-UD-Q8_K_XL-mtp.basalt",

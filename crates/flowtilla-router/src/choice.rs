@@ -553,6 +553,9 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
             if held(core, Some(*placement)) {
                 continue;
             }
+            if is_service(core, model) && !service_placement_ok(core, model, *placement, waiting_before) {
+                continue;
+            }
             let cards = placement_cards(core, *placement);
             let victims: Vec<ModelId> = core
                 .residents
@@ -589,7 +592,7 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
     // first. Unreachable once `schedule` asks [`nowhere`] before it places (rule
     // R1.10), which the worker does in the Python; until it is wired, a model whose
     // every card is kept still ends up here.
-    let first = groups.first()?;
+    let first = groups.first().filter(|_| !is_service(core, model))?;
     let group = groups
         .iter()
         .find(|group| group.placements.iter().any(|p| !held(core, Some(*p))))
@@ -607,6 +610,61 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
         })
         .collect();
     turned(core, model, group, &keys).map(|placement| (placement, Reason::LeastLoad))
+}
+
+/// Whether `model` is a service (P6.10 slice 2b): `Config::services` on and its kind is not chat.
+pub(crate) fn is_service(core: &Core, model: ModelId) -> bool {
+    core.config.services
+        && core
+            .models
+            .get(&model)
+            .is_some_and(|entry| entry.kind != flowtilla_config::schema::ModelKind::Chat)
+}
+
+fn idle_resident(core: &Core, model: ModelId) -> bool {
+    core.running_by.get(&model).copied().unwrap_or(0) == 0
+        && queued_turns(core, model) == 0
+        && crate::core::transitions::may_end_model(core, model)
+}
+
+fn service_placement_ok(core: &Core, model: ModelId, placement: PlacementId, waiting_before: &[ModelId]) -> bool {
+    clashing_residents(core, model, placement, waiting_before)
+        .is_some_and(|residents| residents.iter().all(|resident| idle_resident(core, *resident)))
+}
+
+/// P6.10 slice 2a (beyond parity): a service waits instead of evicting a busy model.
+#[must_use]
+pub fn service_waits(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> bool {
+    if !is_service(core, model) || loaded(core, model) || loading(core, model) {
+        return false;
+    }
+    let groups = groups_of(core, model);
+    if !groups.is_empty() {
+        return !groups.iter().any(|group| {
+            group
+                .placements
+                .iter()
+                .any(|placement| service_placement_ok(core, model, *placement, waiting_before))
+        });
+    }
+    let cards = cards_of(core, model, waiting_before);
+    if cards.is_none() {
+        return true;
+    }
+    core.residents
+        .iter()
+        .copied()
+        .filter(|resident| *resident != model)
+        .any(|resident| {
+            let other_cards = cards_of(core, resident, waiting_before);
+            clash(&cards, &other_cards)
+                && !shares_with(core, model, &cards, resident, &other_cards)
+                && !idle_resident(core, resident)
+        })
+        || waiting_before.iter().copied().any(|other| {
+            let other_cards = cards_of(core, other, waiting_before);
+            clash(&cards, &other_cards) && !shares_with(core, model, &cards, other, &other_cards)
+        })
 }
 
 /// The placement `svc` uses, and why (rule R1.7 `_placement_of`): the one the

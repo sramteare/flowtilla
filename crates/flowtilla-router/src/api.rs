@@ -316,6 +316,15 @@ impl Setup {
         }
     }
 
+    /// What `model` serves (P6.10 slice 2a). Call before [`Setup::spawn`].
+    pub fn model_kind(&mut self, model: ModelId, kind: flowtilla_config::schema::ModelKind) {
+        if let Some(staged) = self.core.staged.get_mut(&model) {
+            staged.entry.kind = kind;
+        } else if let Some(entry) = self.core.models.get_mut(&model) {
+            entry.kind = kind;
+        }
+    }
+
     /// Keep `model` out of grow-evict (P6.7 extension, no Python counterpart):
     /// it never grows by evicting idle residents and is never evicted for
     /// another's grow. Call before [`Setup::spawn`].

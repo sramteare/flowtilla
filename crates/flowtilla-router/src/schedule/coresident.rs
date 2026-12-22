@@ -64,8 +64,11 @@ pub(crate) fn may_grant(core: &Core, model: ModelId, waiting_before: &[ModelId])
     if core.swap.as_ref().is_some_and(|swap| swap.olds.contains(&model)) {
         return false;
     }
+    // P6.10 slice 2a: a waiting service never holds a resident's turns back (it
+    // waits for a free, shared or all-idle card instead of draining a busy one).
     !waiting_before
         .iter()
+        .filter(|earlier| !choice::is_service(core, **earlier))
         .any(|earlier| choice::conflicts(core, model, *earlier))
 }
 
@@ -130,6 +133,11 @@ pub(crate) fn load_beside(core: &Core) -> Option<ModelId> {
     for turn in core.queue.iter().filter_map(|id| core.turns.get(id)) {
         let model = turn.model;
         if core.residents.contains(&model) || choice::nowhere(core, model).is_some() {
+            continue;
+        }
+        // P6.10 slice 2a: a waiting service has no cards to claim and never evicts a
+        // busy model, so it neither loads here nor blocks the models queued behind it.
+        if choice::is_service(core, model) && choice::service_waits(core, model, &waiting_before(core, model)) {
             continue;
         }
         let free = !core

@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::placements::py_repr;
 use crate::schema;
-use crate::schema::ConfigError;
+use crate::schema::{ConfigError, ModelKind};
 
 /// The most slots (`serve.config.RUNNING_MAX`); each engine refuses a start
 /// above its own.
@@ -496,6 +496,19 @@ pub fn vram_budget_count(text: &str) -> Result<u64, String> {
     }
 }
 
+/// A `--kind` value: chat, an embeddings service or an asr service.
+///
+/// # Errors
+/// The refusal text for every other value.
+pub fn model_kind(text: &str) -> Result<ModelKind, String> {
+    match text {
+        "chat" => Ok(ModelKind::Chat),
+        "embeddings" => Ok(ModelKind::Embeddings),
+        "asr" => Ok(ModelKind::Asr),
+        _ => Err(format!("expected chat, embeddings or asr, not '{text}'")),
+    }
+}
+
 /// The merged source words against the option types the Python's re-parse of
 /// `parse_settings` puts on every word: a sampling value, the slot count,
 /// the thinking and the loop budgets, the answer room. Every occurrence
@@ -519,6 +532,8 @@ pub fn check_launch_values(words: &[String]) -> Result<(), ConfigError> {
             schema::answer_room(value).map_err(|e| refused(name, e))?;
         } else if name == "vram-budget-mib" {
             vram_budget_count(value).map_err(|e| refused(name, e))?;
+        } else if name == "kind" {
+            model_kind(value).map_err(|e| refused(name, e))?;
         }
     }
     Ok(())

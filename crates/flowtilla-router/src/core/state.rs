@@ -86,6 +86,9 @@ pub struct Config {
     /// a placed reserve names only how many cards it needs and the router
     /// chooses them. `false` by default.
     pub placed_holds: bool,
+    /// Whether model entries with `"kind": "embeddings"` are allowed (P6.10 slice 2a).
+    /// Off by default; a model's `kind` is read only when this is on.
+    pub services: bool,
 }
 
 /// Why a model's engine is being ended for a re-place (Phase 6 step 7).
@@ -124,6 +127,7 @@ impl Default for Config {
             swap_fewest_tokens: false,
             swap_fairness: 3,
             placed_holds: false,
+            services: false,
         }
     }
 }
@@ -240,6 +244,8 @@ pub struct Model {
     /// The most VRAM this model may hold on each of its cards, in MiB
     /// (docs/card-share-design.md); `None` never shares a card.
     pub vram_budget_mib: Option<u64>,
+    /// What this model serves (P6.10 slice 2a): read only when `Config::services` is on.
+    pub kind: flowtilla_config::schema::ModelKind,
     /// Whether this model takes part in a grow-evict (P6.7 extension, no
     /// Python counterpart): `false` keeps it from growing by evicting idle
     /// residents and from being evicted by another's grow. `true` by default;
@@ -292,6 +298,7 @@ impl Model {
             requests_done: 0,
             loads_done: 0,
             vram_budget_mib: None,
+            kind: flowtilla_config::schema::ModelKind::Chat,
             grow_evict: true,
         }
     }

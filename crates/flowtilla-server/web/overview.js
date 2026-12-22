@@ -188,6 +188,7 @@ const BTOverview = (() => {
   }
 
   function modelRates(entry, M) {
+    if (!entry.loaded) return { prefill: "-", gen: "-" };   // as llm-stats: a not-loaded model dashes its figures
     const busy = entry.slots.some(slot => slot.is_processing);
     let prefill = null;
     let gen = null;
@@ -217,6 +218,7 @@ const BTOverview = (() => {
   }
 
   function modelCache(entry) {
+    if (!entry.loaded) return "-";
     const totals = totalsFor(entry.id);
     if (!totals || !num(totals.prompt) || !(totals.prompt > 0)) return "-";
     const reused = num(totals.reused) ? totals.reused : 0;
@@ -236,13 +238,20 @@ const BTOverview = (() => {
     const busy = num(total.busy) ? total.busy : 0;
     const slots = num(total.slots) ? total.slots : 0;
     const queued = num(total.queued) ? total.queued : 0;
-    let markup = `<span>${label("ov.busy")} <b>${busy}/${slots}</b></span><span>${label("ov.queue")} <b>${queued}</b></span>`;
+    const decode = num(total.decode_tok_s) ? total.decode_tok_s : 0;
+    const prefill = num(total.prefill_tok_s) ? total.prefill_tok_s : 0;
+    // the grand totals over every loaded model on every card (design note 2.1), 0 when idle
+    const rate = value => (value <= 0 ? "0" : value >= 1000 ? kt(Math.round(value)) : value.toFixed(1));
+    let markup = `<div class="tot"><span class="k">${label("static.main.decode")}</span><b data-t="decode">${rate(decode)}</b><small>tok/s</small></div>`
+      + `<div class="tot"><span class="k">${label("static.main.prefill")}</span><b data-t="prefill">${rate(prefill)}</b><small>tok/s</small></div>`
+      + `<div class="facts"><span>${label("ov.busy")} <b data-t="busy">${busy}/${slots}</b></span><span>${label("ov.queue")} <b data-t="queue">${queued}</b></span>`;
     if (startup) {
       const checked = num(startup.checked) ? startup.checked : 0;
       const readyTotal = num(startup.total) ? startup.total : 0;
       const failed = Array.isArray(startup.failed) ? startup.failed.length : 0;
-      markup += `<span>${label("ov.ready")} <b>${checked}/${readyTotal}</b>${failed ? ` (${label("ov.failed", { n: failed })})` : ""}</span>`;
+      markup += `<span>${label("ov.ready")} <b data-t="ready">${checked}/${readyTotal}</b>${failed ? ` (${label("ov.failed", { n: failed })})` : ""}</span>`;
     }
+    markup += `</div>`;
     html(el, markup);
   }
 

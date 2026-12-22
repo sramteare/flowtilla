@@ -185,6 +185,56 @@ fn a_profile_with_a_cwd_parses() {
     assert_eq!(profile_of(&cfg).cwd, None, "a profile with no \"cwd\" carries none");
 }
 
+#[test]
+fn a_profile_with_a_service_path_parses() {
+    let mut obj = llama();
+    break_profile(&mut obj).insert("service_path".into(), json!("/inference"));
+    let cfg = loaded("service_path", &obj);
+    assert_eq!(profile_of(&cfg).service_path.as_deref(), Some("/inference"));
+
+    let cfg = loaded("service_path_none", &llama());
+    assert_eq!(
+        profile_of(&cfg).service_path,
+        None,
+        "a profile with no \"service_path\" carries none"
+    );
+}
+
+#[test]
+fn a_relative_service_path_is_refused() {
+    let mut obj = llama();
+    break_profile(&mut obj).insert("service_path".into(), json!("inference"));
+    let err = err_of("service_path_relative", &obj);
+    assert_eq!(
+        err,
+        r#"profiles[0].service_path: an absolute path such as "/inference""#
+    );
+}
+
+#[test]
+fn a_service_timeout_defaults_to_600_and_takes_a_value() {
+    let cfg = loaded("service_timeout_default", &llama());
+    assert_eq!(profile_of(&cfg).service_timeout_s, 600);
+
+    let mut obj = llama();
+    break_profile(&mut obj).insert("service_timeout_s".into(), json!(1800));
+    let cfg = loaded("service_timeout_given", &obj);
+    assert_eq!(profile_of(&cfg).service_timeout_s, 1800);
+}
+
+#[test]
+fn a_service_timeout_out_of_range_is_refused() {
+    let mut zero = llama();
+    break_profile(&mut zero).insert("service_timeout_s".into(), json!(0));
+    let err = err_of("service_timeout_zero", &zero);
+    assert_eq!(err, "profiles[0].service_timeout_s: whole seconds from 1 to 86400");
+
+    let mut high = llama();
+    break_profile(&mut high).insert("service_timeout_s".into(), json!(86401));
+    let err = err_of("service_timeout_high", &high);
+    assert_eq!(err, "profiles[0].service_timeout_s: whole seconds from 1 to 86400");
+}
+
 /// adapted: a cwd is a path and takes no placeholders — a `{...}` span in it is
 /// refused naming the key, where the same span in an `argv` word is the unknown
 /// placeholder refusal above.
@@ -210,7 +260,7 @@ fn a_profile_object_is_refused() {
     assert!(
         err.contains(
             "profiles[0].bogus: not a profile setting \
-                      (name, argv, env, cwd, health, slots, metrics, stop, sleep, caps, card_index)"
+                      (name, argv, env, cwd, health, slots, metrics, stop, sleep, caps, card_index, service_path, service_timeout_s)"
         ),
         "got: {err}"
     );
@@ -394,6 +444,97 @@ fn a_profile_that_names_none_is_refused() {
     let err = err_of("unknown_profile", &obj);
     assert!(
         err.contains("models[0]: \"profile\": 'nothing' names no profile in \"profiles\""),
+        "got: {err}"
+    );
+}
+
+/// flowtilla-only: the four built-in profiles parse in their declared order.
+#[test]
+fn the_four_builtins_parse() {
+    let builtins = profile::builtins();
+    let names: Vec<_> = builtins.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, vec!["llama_server", "vllm", "sglang", "maya"]);
+}
+
+/// flowtilla-only: an openai_child model can name a built-in without a profiles section.
+#[test]
+fn a_builtin_is_named_without_a_profiles_section() {
+    let mut vllm_cfg = None;
+    for name in ["llama_server", "vllm", "sglang", "maya"] {
+        let obj = json!({
+            "version": 2,
+            "models": [{"model": "m.basalt", "alias": "V", "backend": "openai_child", "profile": name}]
+        });
+        let cfg = loaded(&format!("builtin_{name}"), &obj);
+        assert!(cfg.profiles.is_empty());
+        assert_eq!(cfg.models[0].profile, profile::builtin(name));
+        let it = cfg.models[0].profile.as_ref().expect("the built-in profile");
+        assert_eq!(it.name, name, "wrong built-in profile name for {name}");
+        if name == "vllm" {
+            vllm_cfg = Some(cfg);
+        }
+    }
+    let cfg = vllm_cfg.expect("the vllm built-in case");
+    let it = cfg.models[0].profile.as_ref().expect("the built-in profile");
+    assert_eq!(it.argv[0], "vllm");
+    assert_eq!(cfg.models[0].card_index, CardIndexSpace::Nvml);
+}
+
+/// flowtilla-only: a file-defined profile overrides a built-in of the same name.
+#[test]
+fn the_files_own_profile_beats_a_builtin() {
+    let mut obj = llama();
+    obj["profiles"][0]["name"] = json!("vllm");
+    obj["models"][0]["profile"] = json!("vllm");
+    let cfg = loaded("own_profile_beats_builtin", &obj);
+    let it = cfg.models[0].profile.as_ref().expect("the file's profile");
+    assert_eq!(it.argv[0], "llama-server");
+    assert_ne!(cfg.models[0].profile, profile::builtin("vllm"));
+    assert_eq!(cfg.models[0].card_index, CardIndexSpace::Cuda);
+}
+
+/// flowtilla-only: a file with its own "profiles" section still reaches a built-in it does not define.
+#[test]
+fn a_builtin_is_reached_beside_the_files_own_profiles() {
+    let mut obj = llama();
+    obj["models"]
+        .as_array_mut()
+        .expect("the model list")
+        .push(json!({"model": "s.basalt", "alias": "S", "backend": "openai_child", "profile": "sglang"}));
+    let cfg = loaded("builtin_beside_own_profiles", &obj);
+    assert_eq!(cfg.profiles.len(), 1);
+    assert!(cfg.profiles.contains_key("llama"));
+    let it = cfg.models[0].profile.as_ref().expect("the file's profile");
+    assert_eq!(it.argv[0], "llama-server");
+    assert_eq!(cfg.models[1].profile, profile::builtin("sglang"));
+}
+
+/// flowtilla-only: an unknown name is refused when no profiles section exists.
+#[test]
+fn an_unknown_name_with_no_profiles_section_is_refused() {
+    let obj = json!({
+        "version": 2,
+        "models": [{"model": "m.basalt", "alias": "V", "backend": "openai_child", "profile": "nothing"}]
+    });
+    let err = err_of("unknown_without_profiles", &obj);
+    assert!(
+        err.contains("models[0]: \"profile\": 'nothing' names no profile in \"profiles\""),
+        "got: {err}"
+    );
+}
+
+/// flowtilla-only: a Basalt model cannot select a built-in profile.
+#[test]
+fn a_builtin_on_a_basalt_model_is_refused() {
+    let obj = json!({
+        "version": 2,
+        "models": [{"model": "m.basalt", "profile": "vllm"}]
+    });
+    let err = err_of("builtin_on_basalt", &obj);
+    assert!(
+        err.contains(
+            "models[0]: \"profile\": 'vllm' needs \"backend\": \"openai_child\"; a Basalt model has no profile"
+        ),
         "got: {err}"
     );
 }

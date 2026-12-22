@@ -59,11 +59,13 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
     reject_empty_api_key_word(&cli.words)?;
     reject_negative_outside_mib(settings)?;
     reject_card_share_without_co_resident(settings)?;
+    reject_services_without_co_resident(settings)?;
     reject_bad_replace_grace(settings)?;
     reject_bad_replace_drain_wait(settings)?;
     reject_bad_grow_evict(settings)?;
     reject_bad_swap_policy(settings)?;
     let max_payload = max_payload_bytes(settings)?;
+    let audio_max = audio_max_bytes(settings)?;
     let raw_key = key_from_cli(cli)?;
     let api_key = security::api_key_of(&raw_key).map_err(|e| format!("{e}: give a key, or leave --api-key out"))?;
     let cors_origins = cors_origins_of(settings)?;
@@ -82,6 +84,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
         allowed_hosts,
         host_names,
         max_payload,
+        audio_max,
         co_resident: settings.args.co_resident,
         card_share: settings.args.card_share,
         placed_holds: settings.args.placed_holds,
@@ -147,6 +150,7 @@ pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config 
         replace_grace: replace_grace_of(settings.args.replace_grace),
         replace_drain: settings.args.replace_drain,
         placed_holds: settings.args.placed_holds,
+        services: settings.args.services,
         replace_drain_wait: replace_drain_wait_of(settings.args.replace_drain_wait_s),
         grow_evict_idle: settings.args.grow_evict_idle,
         grow_evict_idle_for: grow_evict_idle_for_of(settings.args.grow_evict_idle_s),
@@ -469,6 +473,13 @@ fn reject_card_share_without_co_resident(settings: &ModelSettings) -> Result<(),
     Ok(())
 }
 
+fn reject_services_without_co_resident(settings: &ModelSettings) -> Result<(), String> {
+    if settings.args.services && !settings.args.co_resident {
+        return Err("--services needs --co-resident (P6.10 slice 2a)".to_owned());
+    }
+    Ok(())
+}
+
 /// A negative `--outside-mib` (command line or the config file's `"server"`
 /// section - both land in the merged settings' `outside_mib`) is a refused
 /// start, not a clamp: the Python reads a negative value as the outside-
@@ -562,6 +573,20 @@ fn reject_bad_swap_policy(settings: &ModelSettings) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The audio upload cap in bytes (`--audio-max-mib`), parsed as whole MiB, at least 1, shifted by 20.
+fn audio_max_bytes(settings: &ModelSettings) -> Result<usize, String> {
+    let word = settings.get("--audio-max-mib").unwrap_or("100");
+    let given = word.trim();
+    let n: i64 = given
+        .parse()
+        .map_err(|_| format!("--audio-max-mib: '{given}' is not a whole number"))?;
+    if n < 1 {
+        return Err(format!("--audio-max-mib {n} must be at least 1"));
+    }
+    let mib = usize::try_from(n).map_err(|_| format!("--audio-max-mib {n} must be at least 1"))?;
+    Ok(mib << 20)
 }
 
 /// The request body cap in bytes (`serve/server.py:643-645
@@ -1296,6 +1321,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn audio_max_default_minimum_and_given() {
+        assert_eq!(start(&[]).expect("no word parses").audio_max, 100 * 1_048_576);
+        let err = refused(&["--audio-max-mib", "0"]);
+        assert_eq!(err, "--audio-max-mib 0 must be at least 1");
+        assert_eq!(
+            start(&["--audio-max-mib", "2"]).expect("2 MiB parses").audio_max,
+            2 * 1_048_576
+        );
+    }
+
     // `--session-headers` split on commas, trimmed, lowercased, blanks out.
     #[test]
     fn session_headers_split_trim_lower() {
@@ -1366,6 +1402,15 @@ mod tests {
             "--card-share needs --co-resident (docs/card-share-design.md)"
         );
         start(&["--card-share", "--co-resident"]).expect("both flags together start");
+    }
+
+    #[test]
+    fn services_without_co_resident_is_refused() {
+        assert_eq!(
+            refused(&["--services"]),
+            "--services needs --co-resident (P6.10 slice 2a)"
+        );
+        start(&["--services", "--co-resident"]).expect("services with co-resident start");
     }
 
     // `--co-resident` passes through to `ServerConfig`.
@@ -2010,6 +2055,12 @@ mod tests {
         });
         let (_cli, settings) = file_settings(&[], &given, "placed-holds-server-section.json");
         assert!(router_config(&settings).placed_holds, "the file key reaches the router");
+    }
+
+    #[test]
+    fn services_reaches_router_config() {
+        assert!(router_from_words(&["--services"]).services);
+        assert!(!router_from_words(&[]).services);
     }
 
     #[test]

@@ -39,7 +39,7 @@ pub const PLACEHOLDERS: &[&str] = &[
 ];
 
 /// The keys a profile object may carry, in the order a refusal names them.
-const PROFILE_KEYS: [&str; 11] = [
+const PROFILE_KEYS: [&str; 13] = [
     "name",
     "argv",
     "env",
@@ -51,6 +51,8 @@ const PROFILE_KEYS: [&str; 11] = [
     "sleep",
     "caps",
     "card_index",
+    "service_path",
+    "service_timeout_s",
 ];
 
 /// The keys a `health` object may carry.
@@ -219,6 +221,11 @@ pub struct EngineProfile {
     pub caps: ProfileCaps,
     /// Which numbering the model's card numbers use.
     pub card_index: CardIndexSpace,
+    /// The path a service's route posts to on the child (P6.10 slice 2b), `None` for the kind's default.
+    pub service_path: Option<String>,
+    /// How long a service request may run on the child, in seconds (P6.10 slice 2b; default 600, whisper-server's
+    /// own read/write timeout).
+    pub service_timeout_s: u64,
 }
 
 /// The config words that name a [`BackendKind`], in the order a refusal lists them.
@@ -307,6 +314,28 @@ fn parse_profile(here: &str, value: &Value) -> Result<EngineProfile, String> {
         None => CardIndexSpace::default(),
         Some(value) => word_at(&format!("{here}.card_index"), Some(value), &CARD_INDEX_WORDS)?,
     };
+    let service_path = match given.get("service_path") {
+        None => None,
+        Some(value) => {
+            let at = format!("{here}.service_path");
+            let path = string_at(&at, Some(value))?;
+            if !path.starts_with('/') {
+                return Err(format!("{at}: an absolute path such as \"/inference\""));
+            }
+            check_no_placeholder(&at, &path)?;
+            Some(path)
+        }
+    };
+    let service_timeout_s = match given.get("service_timeout_s") {
+        None => 600,
+        Some(value) => {
+            let at = format!("{here}.service_timeout_s");
+            match value.as_u64() {
+                Some(seconds) if (1..=86400).contains(&seconds) => seconds,
+                _ => return Err(format!("{at}: whole seconds from 1 to 86400")),
+            }
+        }
+    };
     Ok(EngineProfile {
         name,
         argv,
@@ -319,6 +348,8 @@ fn parse_profile(here: &str, value: &Value) -> Result<EngineProfile, String> {
         sleep,
         caps,
         card_index,
+        service_path,
+        service_timeout_s,
     })
 }
 
@@ -581,4 +612,50 @@ fn check_placeholders(at: &str, word: &str) -> Result<(), String> {
         rest = &rest[open + close + 1..];
     }
     Ok(())
+}
+
+const LLAMA_SERVER: &str = include_str!("../profiles/llama_server.json");
+const VLLM: &str = include_str!("../profiles/vllm.json");
+const SGLANG: &str = include_str!("../profiles/sglang.json");
+const MAYA: &str = include_str!("../profiles/maya.json");
+
+/// The four built-in profiles (`crates/flowtilla-config/profiles/`): the JSON
+/// file's stem and its text, in [`builtins`] order. A model entry may name one
+/// without a `"profiles"` section; the file's own profile of the same name wins
+/// (`schema.rs`'s `resolve_model`). Flowtilla only: Basalt has no profiles.
+const BUILTINS: [(&str, &str); 4] = [
+    ("llama_server", LLAMA_SERVER),
+    ("vllm", VLLM),
+    ("sglang", SGLANG),
+    ("maya", MAYA),
+];
+
+/// One built-in file wrapped as the list [`parse_profiles`] takes, parsed to
+/// the profile it holds. A file that fails to parse is a bug the tests catch;
+/// at run time it is only `None`.
+fn parse_one(name: &str, text: &str) -> Option<EngineProfile> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    parse_profiles(&format!("builtins.{name}"), &Value::Array(vec![value]))
+        .ok()?
+        .remove(name)
+}
+
+/// The built-in profile a name gives, `None` when no built-in carries it or a
+/// built-in file does not parse (a bug: the tests prove all four parse).
+#[must_use]
+pub fn builtin(name: &str) -> Option<EngineProfile> {
+    BUILTINS
+        .iter()
+        .find(|(stem, _)| *stem == name)
+        .and_then(|(stem, text)| parse_one(stem, text))
+}
+
+/// All four built-in profiles, in `BUILTINS` order; one that fails to parse is
+/// skipped, never a panic.
+#[must_use]
+pub fn builtins() -> Vec<EngineProfile> {
+    BUILTINS
+        .iter()
+        .filter_map(|(stem, text)| parse_one(stem, text))
+        .collect()
 }

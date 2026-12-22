@@ -84,6 +84,13 @@ swap line, slots grouped per model, then the kept panel.
 | 11:54:22 engine basalt batch: slot 3 takes 71734 tokens | 10 req 635k ...           |  footer (kept)
 ```
 
+**As built (2026-12-21, after the gallery review).** The page opens with the totals block: DECODE and PREFILL tok/s
+summed over every model and card, busy, queue and ready, always shown (0 when idle). The model table, GPU line, swap
+line and slots follow it, then the kept hero (the shown model's Decode and Prefill charts, and the Experts map). The hero
+is not drawn while no model is loaded (no screen saver). Its Experts column shows only while a MoE model is loaded, and
+never at phone width. At phone width Share is in the "..." menu and the wordmark comes first, and the footer sits at the
+page's end, so it never covers the content above the bottom bar.
+
 **Model tags.** Every configured model gets one letter, assigned as llm-stats' `router_tags` does: in `/v1/models`
 order, the first letter of the name, else its next unused letter, else a digit. Each tag gets one of llm-stats' four
 Okabe-Ito colours (`TAG_COLORS`), in that order. The tag stands for the model on every page: the table, the GPU line, the
@@ -309,6 +316,48 @@ A local script under `tools/ui-check/`, no CI, run before each P7 PR and on requ
 
 The harness runs against the fakes, never against :8000. Each page row (P7.3-P7.7) adds its page to the harness in the
 same PR.
+
+**Shipped (P7.8, 2026-12-21).** `tools/ui-check/run.sh` is the one command. It builds `flowtilla`, writes a fixture
+(`tools/ui-check/fixture.py`: a minimal pack, an engine-bin that runs `conformance/fake-engine/fake_batch.py`, two
+models, three swap notes), starts the router on a free port in 127.0.0.1:18700-18799, and drives headless Chrome over
+CDP with plain Node (`tools/ui-check/check.mjs`, no npm packages). It needs `google-chrome` (or `CHROME=<path>`) and
+`node`. Output goes to `logs/ui-check/<stamp>/` (git-ignored): `index.html`, a gallery for a person, `report.json`, and
+the router log. The exit code is 1 when any check fails. It covers:
+
+- every page loads, in both themes, at 1280 x 800 and 375 x 812;
+- no console errors or exceptions;
+- phone width: no horizontal scroll past 375 px, and the bottom nav fixed at the bottom;
+- live updates: after a chat completion the streamed state changes, and a new row shows in Requests without a reload;
+- keyboard: Tab reaches the Cards link, and Enter opens Cards without a reload;
+- a screenshot per page, theme and width.
+
+Each check was planted, and failed: a `console.error` in `shell.js` failed all 20 console checks, and a 520 px body
+failed the 10 phone checks, and a broken state-stream URL failed the live state check.
+
+Added the same day (P7.8b):
+
+- WCAG AA contrast of every visible text element against its painted background, on each page, theme and width. CSS transitions are switched off first, so a colour is never read half-way;
+- a visible focus ring on the first 15 Tab stops;
+- the `g o`, `g c`, `g t`, `g e` and `g r` page keys (added to `shell.js` in the same change); they are ignored in a text field;
+- Escape closes the controls dialog and returns focus to the button that opened it;
+- a 403 from the no-key control gate shows in the dialog (the request is intercepted with the gate's exact body, standing in for a call from another machine);
+- an unload while 12 requests run is refused with `model_busy`, shown in the dialog;
+- the Overview's header and model table equal `llm-stats --once` on the same router once it is idle. llm-stats is not in this repo: set `LLM_STATS` or have it on `PATH`, else the check is reported as skipped. This check found that the Overview showed a not-loaded model's old rates; it now dashes them as llm-stats does.
+
+Each new check was planted and failed, and nothing else did.
+
+**Two scenes, fake GPUs (2026-12-21).** The router runs on two fake 96 GB GPUs (`tools/shadow/fakehw`: a fake NVML library
+and `nvidia-smi`), so the pages never show this machine's cards. The models carry placements and VRAM budgets. Every
+page is shot in two scenes:
+
+- idle: nothing loaded;
+- busy: ui-alpha split over cards 0 and 1, ui-beta on card 1, four requests kept running, and the swaps their loads logged.
+
+Checks added with them, per scene: the totals block is the page's first visible block and shows the four figures; no
+Experts column and no screen saver while no MoE model is loaded, or on a phone; at phone width the footer sits after the
+view, and the top bar shows the wordmark first with Share in the "..." menu; in the busy scene the decode total is above 0.
+The busy scene found that the GPU line's chips drew light letters on their tag colour in the dark theme (fixed). Not
+checked yet: the `?` key list (not built) and the `L` key.
 
 ## 7. Decided (the user, 2026-12-21)
 

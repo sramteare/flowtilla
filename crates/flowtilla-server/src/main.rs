@@ -36,7 +36,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use flowtilla_config::cli::{model_settings, parse_server_cli, Cli, ModelSettings};
 use flowtilla_config::placements::{GpuMode, Placement};
 use flowtilla_config::profile::BackendKind;
-use flowtilla_config::schema::{load_config_file_with_profiles, LoadedConfig, ModelSpec};
+use flowtilla_config::schema::{load_config_file_with_profiles, LoadedConfig, ModelKind, ModelSpec};
 use flowtilla_engine::backend::LaunchSpec;
 use flowtilla_engine::basalt::pack::{pack_info, Pack};
 use flowtilla_hw::hardware::{Hardware, MachineReader, Snapshot};
@@ -1806,6 +1806,32 @@ pub(crate) fn book_settings(
         }
         if model_settings.is_some_and(|s| !s.grow_evict()) {
             setup.grow_evict_off(model);
+        }
+        let kind = model_settings.map_or(ModelKind::Chat, ModelSettings::kind);
+        if kind != ModelKind::Chat {
+            if !model_settings.is_some_and(|s| s.args.services) {
+                return Err(format!(
+                    "model {}: \"kind\": \"{}\" needs --services",
+                    spec.name,
+                    kind.config_word()
+                ));
+            }
+            if spec.backend != BackendKind::OpenAiChild {
+                return Err(format!(
+                    "model {}: \"kind\": \"{}\" needs \"backend\": \"openai_child\"",
+                    spec.name,
+                    kind.config_word()
+                ));
+            }
+            setup.model_kind(model, kind);
+            match kind {
+                ModelKind::Embeddings => cfg.service_names.push(spec.name.clone()),
+                ModelKind::Asr => cfg.asr_names.push(spec.name.clone()),
+                ModelKind::Chat => {}
+            }
+            if let Some(path) = spec.profile.as_ref().and_then(|p| p.service_path.clone()) {
+                cfg.service_paths.insert(spec.name.clone(), path);
+            }
         }
         // The model-wide spec carries the vision the launch ends with: the
         // merged words' mode, an explicit `"off"` where the lazy drop took it
@@ -6277,6 +6303,129 @@ mod tests {
         let spec = await_spec(&mut rx).await?;
         handle.stop().await.map_err(|err| format!("{err:?}"))?;
         Ok(spec)
+    }
+
+    #[test]
+    fn booking_embeddings_without_services_is_refused() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/e.basalt", "backend": "basalt", "kind": "embeddings"}]}"#;
+        let (loaded, settings) = merged_with(text, "kind_embeddings_without_services.json", 1, &[])?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let name = loaded.models[0].name.clone();
+        let err = match book_settings(&mut setup, &mut cfg, &loaded, &settings) {
+            Ok(_) => Err("embeddings without --services are refused".to_string()),
+            Err(err) => Ok(err),
+        }?;
+        assert_eq!(err, format!("model {name}: \"kind\": \"embeddings\" needs --services"));
+        Ok(())
+    }
+
+    #[test]
+    fn booking_embeddings_with_services_books() -> Result<(), String> {
+        let text = r#"{
+            "version": 2,
+            "engine": {"engine-bin": "/opt/unused/basalt"},
+            "profiles": [{
+                "name": "child", "argv": ["fake-child"], "env": [],
+                "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+                "stop": "signals",
+                "caps": {"tools": false, "grammar": false, "logprobs": false,
+                         "vision": false, "prompt_cache": false, "multi_card": "one"}
+            }],
+            "models": [{"model": "e.gguf", "backend": "openai_child", "profile": "child", "kind": "embeddings"}]
+        }"#;
+        let (loaded, settings) = merged_with(text, "kind_embeddings_with_services.json", 1, &["--services"])?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        assert_eq!(booked.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn booking_asr_with_services_books_its_name_and_path() -> Result<(), String> {
+        let text = r#"{
+            "version": 2,
+            "engine": {"engine-bin": "/opt/unused/basalt"},
+            "profiles": [{
+                "name": "child", "argv": ["fake-child"], "env": [],
+                "service_path": "/inference",
+                "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+                "stop": "signals",
+                "caps": {"tools": false, "grammar": false, "logprobs": false,
+                         "vision": false, "prompt_cache": false, "multi_card": "one"}
+            }],
+            "models": [{"model": "e.gguf", "backend": "openai_child", "profile": "child", "kind": "asr"}]
+        }"#;
+        let (loaded, settings) = merged_with(text, "kind_asr_with_services.json", 1, &["--services"])?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let name = loaded.models[0].name.clone();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        assert_eq!(booked.len(), 1);
+        assert_eq!(cfg.asr_names, vec![name.clone()]);
+        assert_eq!(cfg.service_names, Vec::<String>::new());
+        assert_eq!(cfg.service_paths.get(&name), Some(&"/inference".to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn booking_an_embeddings_basalt_model_is_refused() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/e.basalt", "backend": "basalt", "kind": "embeddings"}]}"#;
+        let (loaded, settings) = merged_with(text, "kind_embeddings_basalt_with_services.json", 1, &["--services"])?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let name = loaded.models[0].name.clone();
+        let err = match book_settings(&mut setup, &mut cfg, &loaded, &settings) {
+            Ok(_) => Err("embeddings with a basalt backend are refused".to_string()),
+            Err(err) => Ok(err),
+        }?;
+        assert_eq!(
+            err,
+            format!("model {name}: \"kind\": \"embeddings\" needs \"backend\": \"openai_child\"")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_documented_embeddings_example_books() -> Result<(), String> {
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/embeddings-service.json"),
+        )
+        .map_err(|err| err.to_string())?;
+        let (loaded, settings) = merged_with(&text, "docs_embeddings_example.json", 2, &[])?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        assert_eq!(booked.len(), 2);
+        assert_eq!(cfg.service_names, vec!["embed".to_string()]);
+        for model in &settings {
+            assert!(model.args.services);
+            assert!(model.args.co_resident);
+            assert!(model.args.card_share);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_documented_asr_example_books() -> Result<(), String> {
+        let text =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/asr-service.json"))
+                .map_err(|err| err.to_string())?;
+        let (loaded, settings) = merged_with(&text, "docs_asr_example.json", 2, &[])?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        assert_eq!(booked.len(), 2);
+        assert_eq!(cfg.asr_names, vec!["asr".to_string()]);
+        assert_eq!(cfg.service_names, Vec::<String>::new());
+        assert_eq!(cfg.service_paths.get("asr"), Some(&"/inference".to_string()));
+        for model in &settings {
+            assert!(model.args.services);
+            assert!(model.args.co_resident);
+            assert!(model.args.card_share);
+        }
+        Ok(())
     }
 
     /// A `"kv-pool": 1000000` entry books a launch spec whose engine words

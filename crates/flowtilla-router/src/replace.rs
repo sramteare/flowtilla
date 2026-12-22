@@ -34,10 +34,24 @@
 //! residents one at a time; once the placement is free, the existing grow runs.
 //! The switch is off by default.
 //!
-//! THE CACHE RULE: a re-place ends the engine, so every conversation cache the
-//! engine held for the model (its slots' KV and its prefix cache) is dropped;
-//! nothing is carried to the new placement, and the first request after the
-//! reload prefills from scratch.
+//! THE CACHE RULE: a re-place ends the engine, so the KV it held in VRAM and
+//! RAM (its slots and its conversation cache) goes with it. What survives
+//! depends on the engine's disk tier (`conversation-cache-dir` with
+//! `conversation-cache-disk-mib`), whose identity names the model file and its
+//! settings but no cards. The engine is ended with QUIT first, which writes
+//! the conversations it holds to that tier:
+//! - single-card and peer runs keep every layer on the main card, so their
+//!   saved conversations can be read back by the reloaded engine on its new
+//!   placement, as long as the model file and settings match (Basalt v0.10.0
+//!   `ConversationStore`; read from the source, not yet checked on a GPU);
+//! - split runs keep one image per stage, which the disk tier refuses
+//!   (`ConversationStore::put`), and a whole-session image does not fit a
+//!   stage's layer range (`conversation_snapshot_validate`). A re-place into,
+//!   out of or between split placements therefore loses what the split engine
+//!   held; conversations saved by a single-card or peer run wait on disk until
+//!   the model is back on such a placement;
+//! - without the disk tier nothing is carried, and the first request after
+//!   the reload prefills from scratch.
 
 use std::time::{Duration, Instant};
 

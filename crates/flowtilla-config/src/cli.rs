@@ -11,7 +11,7 @@ use clap::{CommandFactory, Parser};
 
 use crate::placements;
 use crate::sampling::{self, SamplingValue};
-use crate::schema::{self, error, ConfigError, ConfigFile};
+use crate::schema::{self, error, ConfigError, ConfigFile, ModelKind};
 
 /// The server's own command-line options; a `--config` file names the same
 /// options without the dashes.
@@ -59,6 +59,9 @@ pub struct ServerArgs {
     /// let POST /v1/cards place work on a free or idle card the router chooses (off by default)
     #[arg(long)]
     pub placed_holds: bool,
+    /// allow model entries with "kind": "embeddings" (router-started services, P6.10 slice 2a; off by default)
+    #[arg(long)]
+    pub services: bool,
     /// re-place a resident model on a more preferred placement once it has had no requests this many seconds; 0 = off
     #[arg(long, allow_hyphen_values = true)]
     pub replace_grace: Option<f64>,
@@ -663,6 +666,14 @@ impl ModelSettings {
     #[must_use]
     pub fn vram_budget_mib(&self) -> Option<u64> {
         sampling::given(&self.argv, "--vram-budget-mib").and_then(|text| sampling::vram_budget_count(text).ok())
+    }
+
+    /// What this model serves: the last `--kind` occurrence wins, defaulting to chat.
+    #[must_use]
+    pub fn kind(&self) -> ModelKind {
+        sampling::given(&self.argv, "--kind")
+            .and_then(|text| sampling::model_kind(text).ok())
+            .unwrap_or(ModelKind::Chat)
     }
 
     /// Whether grow-eviction is enabled for this model: the last of

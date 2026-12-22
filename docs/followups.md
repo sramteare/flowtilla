@@ -2,6 +2,44 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Services: speech-to-text (2026-12-22, P6.10 slice 2b)
+
+- Beyond parity: Python answers 501 for every /v1/audio path (`serve/handler.py::NOT_IMPLEMENTED_FAMILIES`).
+  With an asr service booked, `POST /v1/audio/transcriptions` forwards the multipart body to whisper-server; the
+  other /v1/audio paths keep the 501.
+- LOW: whisper-server's `/health` statuses and per-format Content-Types are unverified on a real binary (none
+  built here); they live in the profile or pass through.
+- LOW: the upload is buffered up to `--audio-max-mib` before it is forwarded (the router needs the `model`
+  field to choose a service); a streamed pass-through with the model from the query or the single service is a
+  later option.
+- LOW: a chat, messages or responses request with no `model` on a server whose only shown model is a
+  service falls back to that model (the no-model arm skips the service refusal `await_generation_name` applies);
+  this predates slice 2b (embeddings had it) and asr models now reach it too.
+- LOW: the upload is held in memory for the whole turn, queue wait included (up to `--audio-max-mib` per
+  waiting request).
+- LOW: `/v1/audio/translations` is not routed; whisper-server translates with `translate=true` on the same
+  route, so a later slice could set that field.
+- LOW: `--audio-max-mib` and `--max-payload-mib` shift a whole MiB count left by 20 without an overflow
+  check; a value near usize::MAX >> 20 would wrap (debug builds panic).
+
+## Services: embeddings (2026-12-21, P6.10 slice 2a)
+
+- Beyond parity: Python answers 501 for `/v1/embeddings` (`serve/handler.py::NOT_IMPLEMENTED_FAMILIES`). With
+  `--services` and a model entry `"kind": "embeddings"` (an `openai_child` model, e.g. the `llama_server` profile
+  with `--embedding` in its engine words), the router places it only on a free card, beside a budgeted LLM when the
+  card-share fit allows, or on cards whose residents are all idle; it never evicts or drains a busy LLM, and a
+  request that finds none waits to its queue deadline. `POST /v1/embeddings` is forwarded to the child unchanged.
+  Without a booked service the 501 is unchanged.
+- LOW: the route writes no mid-request death line of its own (the chat routes do); the engine's exit watcher still
+  logs the death.
+- LOW: the child's path is now the profile's `service_path` (slice 2b); the reply is read up to 64 MiB.
+- LOW: the forwarded JSON body is re-serialized from the parsed object, so key order may change (the content is
+  the same).
+- LOW: a client that disconnects after the grant ends its turn at once while the child may still compute, so the
+  router may count the card idle a little early.
+- LOW: with the route mounted, GET /v1/embeddings answers 405 instead of 501, and /v1/embeddings/ (trailing slash)
+  still answers 501.
+
 ## Control POST peer gate (2026-12-21, P7.6)
 
 - With no API key, a control POST from a non-loopback socket peer now answers 403 before the route; a loopback peer is served as today, and setting an API key leaves the existing key gate unchanged. This goes beyond Basalt v0.10.0's `serve/handler.py::make_handler` `Handler._authorized`, which lets every peer through with no key. Behind a reverse proxy on the same host every peer is loopback, so set an API key in that setup. Live binds remain `127.0.0.1`, so no live bind changes.

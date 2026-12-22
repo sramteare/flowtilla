@@ -76,6 +76,25 @@ struct Config {
     /// The scripted answer of `Backend::clear_cache`; `None` keeps the trait
     /// default (`Unsupported("clear_cache")`).
     cache_answer: Option<FakeCache>,
+    /// The scripted answer of `Backend::forward`; `None` keeps the trait
+    /// default (`Unsupported("forward")`).
+    forward: Option<FakeForward>,
+}
+
+/// What the fake answers when the router forwards an operation to it
+/// (P6.10 slice 2a, beyond parity).
+#[derive(Clone, Debug)]
+pub enum FakeForward {
+    /// Answer with this status and body, unchanged.
+    Reply { status: u16, body: Vec<u8> },
+    /// Answer with this status, `Content-Type` and body, unchanged (P6.10 slice 2b).
+    ReplyTyped {
+        status: u16,
+        content_type: String,
+        body: Vec<u8>,
+    },
+    /// Fail the forwarded operation as a dead engine, with this note.
+    Dies(String),
 }
 
 /// What the fake's `Backend::slots` answers (TG1b-1 round 2, hook 2): the
@@ -169,6 +188,9 @@ struct State {
     /// back to check the request's fields reach the engine whole (P0a round 3:
     /// `Sampling` carries every sampling word the Python service forwards).
     last_request: Option<GenRequest>,
+    /// The last forwarded operation: its path, content type and body
+    /// (P6.10 slice 2a, beyond parity).
+    last_forward: Option<(String, String, Vec<u8>)>,
 }
 
 /// The operation counters and live-request count, visible to tests.
@@ -257,6 +279,7 @@ impl FakeBackend {
                 queue_depth: None,
                 trace_answer: None,
                 cache_answer: None,
+                forward: None,
             },
             log: None,
             faults: None,
@@ -364,6 +387,13 @@ impl FakeBackend {
     #[must_use]
     pub fn last_request(&self) -> Option<GenRequest> {
         self.lock_state().last_request.clone()
+    }
+
+    /// The last forwarded operation's path, content type and body, as it
+    /// reached the engine; `None` before the first forwarded operation.
+    #[must_use]
+    pub fn last_forward(&self) -> Option<(String, String, Vec<u8>)> {
+        self.lock_state().last_forward.clone()
     }
 
     /// A request reaches the engine: counts up and records `("gen", model)`
@@ -897,6 +927,37 @@ impl Backend for FakeBackend {
     fn detokenize(&self, tokens: &[u32]) -> impl Future<Output = EngineResult<String>> + Send {
         let bytes: Vec<u8> = tokens.iter().map(|id| u8::try_from(*id).unwrap_or(0)).collect();
         std::future::ready(Ok(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// Forward an operation to the scripted answer (P6.10 slice 2a, beyond
+    /// parity), recording the request exactly as it arrived.
+    fn forward(
+        &self,
+        _lease: crate::generate::Lease,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> impl Future<Output = EngineResult<crate::backend::Forwarded>> + Send {
+        self.lock_state().last_forward = Some((path.to_string(), content_type.to_string(), body));
+        let answer = self.cfg.forward.clone();
+        std::future::ready(match answer {
+            Some(FakeForward::Reply { status, body }) => Ok(crate::backend::Forwarded {
+                status,
+                content_type: None,
+                body,
+            }),
+            Some(FakeForward::ReplyTyped {
+                status,
+                content_type,
+                body,
+            }) => Ok(crate::backend::Forwarded {
+                status,
+                content_type: Some(content_type),
+                body,
+            }),
+            Some(FakeForward::Dies(note)) => Err(EngineError::Died { note }),
+            None => Err(EngineError::Unsupported("forward")),
+        })
     }
 
     /// The scripted slot table (TG1b-1 round 2, hook 2): [`FakeSlots`] says
@@ -1554,6 +1615,16 @@ impl FakeBackendBuilder {
                 death: Notify::new(),
             }),
         }
+    }
+}
+
+impl FakeBackendBuilder {
+    /// Script the answer of `Backend::forward` (P6.10 slice 2a, beyond
+    /// parity).
+    #[must_use]
+    pub fn forward(mut self, answer: FakeForward) -> Self {
+        self.cfg.forward = Some(answer);
+        self
     }
 }
 

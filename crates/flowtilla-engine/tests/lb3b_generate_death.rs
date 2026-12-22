@@ -76,7 +76,7 @@ fn scratch(name: &str) -> PathBuf {
 fn proxied_argv(argv: &[&str]) -> Vec<String> {
     if argv.len() >= 3 && argv[0] == "sh" && argv[1] == "-c" && argv[2].contains("sleep") {
         let script = format!(
-            "socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{{free_vram_mib}} & {}",
+            "setpriv --pdeathsig KILL socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{{free_vram_mib}} & {}",
             argv[2]
         );
         let mut out = vec![argv[0].to_string(), argv[1].to_string(), script];

@@ -21,6 +21,30 @@ use crate::profile::{self, BackendKind, CardIndexSpace, EngineProfile};
 /// The config file's "version"; a file without one is this format's first.
 pub const CONFIG_VERSION: i64 = 2;
 
+/// What a model serves (P6.10 slice 2a, beyond parity): chat (the default) or a service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelKind {
+    /// A chat model: today's behaviour.
+    #[default]
+    Chat,
+    /// An embeddings service (`POST /v1/embeddings`), allowed only with `--services`.
+    Embeddings,
+    /// A speech-to-text service (`POST /v1/audio/transcriptions`),
+    /// allowed only with `--services`.
+    Asr,
+}
+
+impl ModelKind {
+    #[must_use]
+    pub const fn config_word(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Embeddings => "embeddings",
+            Self::Asr => "asr",
+        }
+    }
+}
+
 /// A model entry's own options, and what it may also inherit from "engine".
 pub const MODEL_OPTIONS: &[&str] = &[
     "engine-bin",
@@ -35,6 +59,7 @@ pub const MODEL_OPTIONS: &[&str] = &[
     "min-free-vram-mib",
     "vram-budget-mib",
     "grow-evict",
+    "kind",
     "fit-max-tokens",
     "wire-tap",
     "allow-unverified-engine",
@@ -102,6 +127,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "placed-holds"
         | "replace-drain"
         | "request-lines"
+        | "services"
         | "totals-reset" => OptKind::Switch,
         "grammar" | "grow-evict" | "monitor" | "no-grammar" | "no-grow-evict" | "no-kv-pool" => OptKind::BoolOpt,
         "allowed-host" | "cors-origin" | "image-dir" | "image-url-host" | "script" => OptKind::Append,
@@ -109,6 +135,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "answer-room"
         | "api-key"
         | "api-key-file"
+        | "audio-max-mib"
         | "cost-cache-hit"
         | "cost-cache-write"
         | "cost-in"
@@ -127,6 +154,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "host"
         | "idle-sleep"
         | "idle-unload"
+        | "kind"
         | "kv-pool"
         | "max-payload-mib"
         | "max-running"
@@ -457,6 +485,32 @@ fn vram_budget_words(where_: &str, key: &str, value: &Value, flag: &str) -> Resu
     Ok(vec![flag.to_string(), mib.to_string()])
 }
 
+fn budget_or_kind_words(
+    where_: &str,
+    key: &str,
+    value: &Value,
+    flag: &str,
+    name: &str,
+) -> Result<Vec<String>, ConfigError> {
+    match name {
+        "kind" => kind_words(where_, key, value, flag),
+        _ => vram_budget_words(where_, key, value, flag),
+    }
+}
+
+/// The `--kind` words of one config-file value.
+fn kind_words(where_: &str, key: &str, value: &Value, flag: &str) -> Result<Vec<String>, ConfigError> {
+    match value.as_str() {
+        Some(text) if text == "chat" || text == "embeddings" || text == "asr" => {
+            Ok(vec![flag.to_string(), text.to_string()])
+        }
+        _ => Err(error(format!(
+            "{where_}.{key}: \"chat\", \"embeddings\" or \"asr\", not {}",
+            placements::py_repr(value)
+        ))),
+    }
+}
+
 /// The command-line words of the `monitor` server key: on by default and
 /// the only off form is `--no-monitor`, so `true` needs no word and
 /// `false` becomes the one switch.
@@ -517,8 +571,8 @@ fn option_words(
     if name == "monitor" {
         return monitor_words(where_, key, value);
     }
-    if name == "vram-budget-mib" {
-        return vram_budget_words(where_, key, value, &flag);
+    if name == "vram-budget-mib" || name == "kind" {
+        return budget_or_kind_words(where_, key, value, &flag, &name);
     }
     if (name == "gpu" || name == "gpu-share") && value.is_array() {
         let items = match value {
@@ -834,12 +888,13 @@ fn load_config(path: &Path, card_count: u32) -> Result<LoadedConfig, ConfigError
 }
 
 /// One model entry resolved: its "backend" word checked, its "profile" looked up
-/// in the `"profiles"` section, and the rest of its [`ModelSpec`] filled in.
+/// in the `"profiles"` section, then among the built-ins (the file's own wins),
+/// and the rest of its [`ModelSpec`] filled in.
 ///
 /// # Errors
 /// The refusal text for a "backend" that is not one of [`profile::BACKEND_KINDS`],
 /// for an `openai_child` with no "profile", for a "profile" on a Basalt model,
-/// and for a "profile" that names none in the section.
+/// and for a "profile" that names none in the section and no built-in.
 fn resolve_model(
     where_: &str,
     raw: RawEntry,
@@ -875,12 +930,13 @@ fn resolve_model(
         (BackendKind::OpenAiChild, Some(name)) => Some(
             profiles
                 .get(name)
+                .cloned()
+                .or_else(|| profile::builtin(name))
                 .ok_or_else(|| {
                     error(format!(
                         "{where_}: \"profile\": '{name}' names no profile in \"profiles\""
                     ))
-                })?
-                .clone(),
+                })?,
         ),
     };
     let card_index = match &profile {
