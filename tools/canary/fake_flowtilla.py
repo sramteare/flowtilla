@@ -5,6 +5,8 @@ Behaviour comes from the model's "engine-bin" path, a small JSON knob file:
 {"decode_tok_s": 200, "ttft_ms": 200, "decode_scale": 1.0,
  "drop_tool_call": false, "vision": true, "finish": "length",
  "never_ready": false, "usage_chunk": true, "no_wire_tap": false}
+ "tool_thinks": 0 reasoning tokens before a tool call; a tool request whose max_tokens is
+below it ends at finish_reason "length" with reasoning only and no call.
 Timings are real sleeps, sized so scheduler jitter is far below 10%.
 """
 import argparse, base64, json, signal, subprocess, sys, threading, time
@@ -17,7 +19,7 @@ KNOBS_DEFAULT = {"decode_tok_s": 200, "ttft_ms": 200, "decode_scale": 1.0,
                  "props_missing": False, "no_modalities": False,
                  "no_finish": False,                  "perf_no_usage": False,
                  "perf_fail_first": False, "spawn_stubborn_child": False,
-                 "hang_health": False, "no_wire_tap": False}
+                 "hang_health": False, "no_wire_tap": False, "tool_thinks": 0}
 
 def load_knobs(config):
     knobs = dict(KNOBS_DEFAULT)
@@ -148,7 +150,8 @@ def main():
                 body = json.loads(self.rfile.read(length) or b"{}")
             except Exception:
                 body = {}
-            if int(body.get("max_tokens") or 0) >= 256:
+            perf = int(body.get("max_tokens") or 0) >= 256 and not body.get("tools")
+            if perf:
                 with lock:
                     perf_seen["n"] += 1
                     first_perf = perf_seen["n"] == 1
@@ -175,22 +178,29 @@ def main():
                 tname = (tools[0].get("function") or {}).get("name", "get_weather")
             else:
                 tname = None
+            # A thinking model spends `tool_thinks` reasoning tokens before its call: a budget below
+            # that ends at `length` with reasoning only (no call).
+            thinks_out = bool(tname) and int(body.get("max_tokens") or 0) < int(knobs.get("tool_thinks") or 0)
+            if thinks_out:
+                tname = None
             if body.get("stream"):
-                self.handle_stream(body, pt, ct, cached, tname)
+                self.handle_stream(body, pt, ct, cached, tname, thinks_out)
             else:
-                msg: dict = {"role": "assistant", "content": "" if tname else "Hello there."}
+                msg: dict = {"role": "assistant", "content": "" if tname or thinks_out else "Hello there."}
+                if thinks_out:
+                    msg["reasoning_content"] = "Let me think about which tool to call."
                 if tname:
                     msg["tool_calls"] = [{"id": "call_1", "type": "function",
                                           "function": {"name": tname,
                                                        "arguments": json.dumps({"city": "Paris"})}}]
                 self.send_json(200, {"id": "chatcmpl-fake", "object": "chat.completion",
                                      "model": alias, "choices": [{"index": 0, "message": msg,
-                                        "finish_reason": "tool_calls" if tname else ("length" if knobs.get("finish") == "length" else "stop")}],
+                                        "finish_reason": "tool_calls" if tname else ("length" if thinks_out or knobs.get("finish") == "length" else "stop")}],
                                      "usage": usage(pt, ct, cached)})
         def sse(self, obj):
             self.wfile.write(("data: " + json.dumps(obj) + "\n\n").encode())
             self.wfile.flush()
-        def handle_stream(self, body, pt, ct, cached, tname):
+        def handle_stream(self, body, pt, ct, cached, tname, thinks_out=False):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -203,9 +213,14 @@ def main():
             # Full ttft only matters for perf runs (max_tokens >= 256); short
             # prompts cap at 10 ms so their ttft is not compared anyway.
             ttft_s = knobs.get("ttft_ms", 200) / 1000.0
-            if int(body.get("max_tokens") or 0) < 256:
+            perf = int(body.get("max_tokens") or 0) >= 256 and not body.get("tools")
+            if not perf:
                 ttft_s = min(ttft_s, 0.01)
-            if tname:
+            if thinks_out:
+                time.sleep(ttft_s)
+                self.sse(chunk({"reasoning_content": "Let me think about which tool to call."}))
+                self.sse(chunk({}, finish="length"))
+            elif tname:
                 time.sleep(ttft_s)
                 args_json = json.dumps({"city": "Paris"})
                 # Real-server fragmentation: name delta with "" arguments,
@@ -228,7 +243,7 @@ def main():
                     self.sse(chunk({"content": words[i % len(words)] + " "}))
                 self.sse(chunk({}, finish=None if knobs.get("no_finish") else ("length" if knobs.get("finish") == "length" else "stop")))
             if body.get("stream_options", {}).get("include_usage") and knobs.get("usage_chunk", True) \
-                    and not (knobs.get("perf_no_usage") and int(body.get("max_tokens") or 0) >= 256):
+                    and not (knobs.get("perf_no_usage") and perf):
                 u = dict(base)
                 u["choices"] = []
                 u["usage"] = usage(pt, ct, cached)
