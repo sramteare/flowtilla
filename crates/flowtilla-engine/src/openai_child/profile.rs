@@ -2,7 +2,7 @@
 //! `argv`/`env` templates (`docs/design.md` §5.6, `docs/plan.md` §6 LB1).
 //!
 //! Data, not logic: the four profiles are the JSON files in
-//! `crates/flowtilla-engine/profiles/`, embedded with `include_str!` and parsed
+//! `crates/flowtilla-config/profiles/`, embedded with `include_str!` and parsed
 //! with [`flowtilla_config::profile::parse_profiles`] — the one parser, no
 //! second one here. Rendering replaces every placeholder occurrence in the
 //! words with its [`LaunchSpec`] value; it never branches on the engine.
@@ -203,53 +203,10 @@
 //!   word after all (`maya.py:8317-8322`), so the profile carries
 //!   `--gpus {cards}`.
 
-use flowtilla_config::profile::{parse_profiles, EngineProfile, PLACEHOLDERS};
-use serde_json::Value;
+pub use flowtilla_config::profile::{builtin, builtins};
+use flowtilla_config::profile::{EngineProfile, PLACEHOLDERS};
 
 use crate::backend::LaunchSpec;
-
-const LLAMA_SERVER: &str = include_str!("../../profiles/llama_server.json");
-const VLLM: &str = include_str!("../../profiles/vllm.json");
-const SGLANG: &str = include_str!("../../profiles/sglang.json");
-const MAYA: &str = include_str!("../../profiles/maya.json");
-
-/// The four built-ins: the JSON file's stem and its text, in `builtins()` order.
-const BUILTINS: [(&str, &str); 4] = [
-    ("llama_server", LLAMA_SERVER),
-    ("vllm", VLLM),
-    ("sglang", SGLANG),
-    ("maya", MAYA),
-];
-
-/// One built-in file wrapped as the list [`parse_profiles`] takes, parsed to
-/// the profile it holds. A file that fails to parse is a bug the tests catch;
-/// at run time it is only `None`.
-fn parse_one(name: &str, text: &str) -> Option<EngineProfile> {
-    let value: Value = serde_json::from_str(text).ok()?;
-    parse_profiles(&format!("builtins.{name}"), &Value::Array(vec![value]))
-        .ok()?
-        .remove(name)
-}
-
-/// The built-in profile a name gives, `None` when no built-in carries it or a
-/// built-in file does not parse (a bug: the tests prove all four parse).
-#[must_use]
-pub fn builtin(name: &str) -> Option<EngineProfile> {
-    BUILTINS
-        .iter()
-        .find(|(stem, _)| *stem == name)
-        .and_then(|(stem, text)| parse_one(stem, text))
-}
-
-/// All four built-in profiles, in `BUILTINS` order; one that fails to parse is
-/// skipped, never a panic.
-#[must_use]
-pub fn builtins() -> Vec<EngineProfile> {
-    BUILTINS
-        .iter()
-        .filter_map(|(stem, text)| parse_one(stem, text))
-        .collect()
-}
 
 /// The profile's `argv` template filled from the spec, then [`LaunchSpec::engine_words`]
 /// appended: what to exec.

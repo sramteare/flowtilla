@@ -398,6 +398,72 @@ fn a_profile_that_names_none_is_refused() {
     );
 }
 
+/// flowtilla-only: the four built-in profiles parse in their declared order.
+#[test]
+fn the_four_builtins_parse() {
+    let builtins = profile::builtins();
+    let names: Vec<_> = builtins.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, vec!["llama_server", "vllm", "sglang", "maya"]);
+}
+
+/// flowtilla-only: an openai_child model can name a built-in without a profiles section.
+#[test]
+fn a_builtin_is_named_without_a_profiles_section() {
+    let obj = json!({
+        "version": 2,
+        "models": [{"model": "m.basalt", "alias": "V", "backend": "openai_child", "profile": "vllm"}]
+    });
+    let cfg = loaded("builtin_without_profiles", &obj);
+    assert!(cfg.profiles.is_empty());
+    assert_eq!(cfg.models[0].profile, profile::builtin("vllm"));
+    let it = cfg.models[0].profile.as_ref().expect("the built-in profile");
+    assert_eq!(it.argv[0], "vllm");
+    assert_eq!(cfg.models[0].card_index, CardIndexSpace::Nvml);
+}
+
+/// flowtilla-only: a file-defined profile overrides a built-in of the same name.
+#[test]
+fn the_files_own_profile_beats_a_builtin() {
+    let mut obj = llama();
+    obj["profiles"][0]["name"] = json!("vllm");
+    obj["models"][0]["profile"] = json!("vllm");
+    let cfg = loaded("own_profile_beats_builtin", &obj);
+    let it = cfg.models[0].profile.as_ref().expect("the file's profile");
+    assert_eq!(it.argv[0], "llama-server");
+    assert_ne!(cfg.models[0].profile, profile::builtin("vllm"));
+    assert_eq!(cfg.models[0].card_index, CardIndexSpace::Cuda);
+}
+
+/// flowtilla-only: an unknown name is refused when no profiles section exists.
+#[test]
+fn an_unknown_name_with_no_profiles_section_is_refused() {
+    let obj = json!({
+        "version": 2,
+        "models": [{"model": "m.basalt", "alias": "V", "backend": "openai_child", "profile": "nothing"}]
+    });
+    let err = err_of("unknown_without_profiles", &obj);
+    assert!(
+        err.contains("models[0]: \"profile\": 'nothing' names no profile in \"profiles\""),
+        "got: {err}"
+    );
+}
+
+/// flowtilla-only: a Basalt model cannot select a built-in profile.
+#[test]
+fn a_builtin_on_a_basalt_model_is_refused() {
+    let obj = json!({
+        "version": 2,
+        "models": [{"model": "m.basalt", "profile": "vllm"}]
+    });
+    let err = err_of("builtin_on_basalt", &obj);
+    assert!(
+        err.contains(
+            "models[0]: \"profile\": 'vllm' needs \"backend\": \"openai_child\"; a Basalt model has no profile"
+        ),
+        "got: {err}"
+    );
+}
+
 /// adapted: a Basalt v2 file — no `"profiles"` section, no "backend", no
 /// "profile" — loads exactly as it did before profiles existed, and every model
 /// resolves to the code adapter with no profile.
