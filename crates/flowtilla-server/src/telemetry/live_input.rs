@@ -1118,6 +1118,9 @@ pub struct TotalsStart {
     pub refusals: Vec<(usize, String)>,
     /// The start-up lines to log (`reset <model>, previous saved to <path>`).
     pub notes: Vec<String>,
+    /// Each held model's restored `requests`, in config order: the router
+    /// core's restart seed (`Setup::seed_requests`).
+    pub seeds: Vec<(String, u64)>,
 }
 
 /// The bound of a totals reset's answer: the reset is one small file write on
@@ -1470,6 +1473,7 @@ impl TotalsRegistry {
         let mut models: HashMap<String, ModelEntry> = HashMap::new();
         let mut refusals: Vec<(usize, String)> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
+        let mut seeds: Vec<(String, u64)> = Vec::new();
         // `totals_owner` of serve/server.py 787: the first model that took a
         // path, by the path's text.
         let mut owner: HashMap<String, String> = HashMap::new();
@@ -1520,7 +1524,9 @@ impl TotalsRegistry {
                     }
                 }
             }
-            let handle = TotalsOwner::spawn(TotalsState::load(file.clone(), setup.now, &setup.prices));
+            let state = TotalsState::load(file.clone(), setup.now, &setup.prices);
+            seeds.push((name.clone(), state.requests_seed()));
+            let handle = TotalsOwner::spawn(state);
             let (forwarder, rx) = mpsc::unbounded_channel();
             tokio::spawn(forward(handle.clone(), rx, tickets.clone(), router_watch.clone()));
             models.insert(
@@ -1544,6 +1550,7 @@ impl TotalsRegistry {
             registry,
             refusals,
             notes,
+            seeds,
         }
     }
 

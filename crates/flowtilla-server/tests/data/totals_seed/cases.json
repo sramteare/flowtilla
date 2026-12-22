@@ -1,0 +1,189 @@
+{
+ "cases": [
+  {
+   "adds": [
+    {
+     "decode_ms": 2.0,
+     "prompt": 100,
+     "prompt_ms": 1.0,
+     "reused": 0,
+     "written": 5
+    },
+    {
+     "decode_ms": 4.25,
+     "prompt": 300,
+     "prompt_ms": 0.5,
+     "reused": 40,
+     "written": 7
+    }
+   ],
+   "file_after": {
+    "cost_cache_hit_per_million": null,
+    "cost_cache_write_per_million": null,
+    "cost_input_per_million": 0,
+    "cost_output_per_million": 0,
+    "cost_usd": 0.0,
+    "decode_ms": 6.25,
+    "prompt": 400,
+    "prompt_ms": 1.5,
+    "requests": 2,
+    "reused": 40,
+    "since": 1797900000,
+    "written": 12
+   },
+   "ids": [
+    "r_0001",
+    "r_0002"
+   ],
+   "loaded_requests_done": 0,
+   "name": "no_file",
+   "saved": null
+  },
+  {
+   "adds": [
+    {
+     "decode_ms": 2.0,
+     "prompt": 100,
+     "prompt_ms": 1.0,
+     "reused": 0,
+     "written": 5
+    },
+    {
+     "decode_ms": 4.25,
+     "prompt": 300,
+     "prompt_ms": 0.5,
+     "reused": 40,
+     "written": 7
+    }
+   ],
+   "file_after": {
+    "cost_cache_hit_per_million": null,
+    "cost_cache_write_per_million": null,
+    "cost_input_per_million": 0,
+    "cost_output_per_million": 0,
+    "cost_usd": 0.0,
+    "decode_ms": 8.75,
+    "prompt": 1400,
+    "prompt_ms": 3.0,
+    "requests": 9,
+    "reused": 50,
+    "since": 1765411200,
+    "written": 62
+   },
+   "ids": [
+    "r_0008",
+    "r_0009"
+   ],
+   "loaded_requests_done": 7,
+   "name": "seven",
+   "saved": {
+    "decode_ms": 2.5,
+    "prompt": 1000,
+    "prompt_ms": 1.5,
+    "requests": 7,
+    "reused": 10,
+    "since": 1765411200,
+    "written": 50
+   }
+  },
+  {
+   "adds": [
+    {
+     "decode_ms": 2.0,
+     "prompt": 100,
+     "prompt_ms": 1.0,
+     "reused": 0,
+     "written": 5
+    },
+    {
+     "decode_ms": 4.25,
+     "prompt": 300,
+     "prompt_ms": 0.5,
+     "reused": 40,
+     "written": 7
+    }
+   ],
+   "file_after": {
+    "cost_cache_hit_per_million": null,
+    "cost_cache_write_per_million": null,
+    "cost_input_per_million": 0,
+    "cost_output_per_million": 0,
+    "cost_usd": 0.0,
+    "decode_ms": 7676326.25,
+    "prompt": 222201823,
+    "prompt_ms": 11.5,
+    "requests": 2141,
+    "reused": 49,
+    "since": 1766331600,
+    "written": 1819644
+   },
+   "ids": [
+    "r_2140",
+    "r_2141"
+   ],
+   "loaded_requests_done": 2139,
+   "name": "after_a_checkpoint",
+   "saved": {
+    "decode_ms": 7676320.0,
+    "prompt": 222201423,
+    "prompt_ms": 10.0,
+    "requests": 2139,
+    "reused": 9,
+    "since": 1766331600,
+    "written": 1819632
+   }
+  },
+  {
+   "adds": [
+    {
+     "decode_ms": 2.0,
+     "prompt": 100,
+     "prompt_ms": 1.0,
+     "reused": 0,
+     "written": 5
+    },
+    {
+     "decode_ms": 4.25,
+     "prompt": 300,
+     "prompt_ms": 0.5,
+     "reused": 40,
+     "written": 7
+    }
+   ],
+   "file_after": {
+    "cost_cache_hit_per_million": null,
+    "cost_cache_write_per_million": null,
+    "cost_input_per_million": 0,
+    "cost_output_per_million": 0,
+    "cost_usd": 0.0,
+    "decode_ms": 6.25,
+    "prompt": 400,
+    "prompt_ms": 1.5,
+    "requests": 2,
+    "reused": 40,
+    "since": 1765411200,
+    "written": 12
+   },
+   "ids": [
+    "r_0001",
+    "r_0002"
+   ],
+   "loaded_requests_done": 0,
+   "name": "zero",
+   "saved": {
+    "decode_ms": 0.0,
+    "prompt": 0,
+    "prompt_ms": 0.0,
+    "requests": 0,
+    "reused": 0,
+    "since": 1765411200,
+    "written": 0
+   }
+  }
+ ],
+ "header": {
+  "command": "$BASALT_REF/.venv/bin/python -I tools/totals_seed_fixtures.py",
+  "now": 1797900000,
+  "source": "Basalt v0.10.0 @ a4cfc94f7, serve/service_core.py ServiceCore.load_totals / _save_totals, serve/service_finish.py"
+ }
+}

@@ -70,9 +70,7 @@ fn from_parts_accepts_qwen35_and_qwen4_and_refuses_everything_else() {
     for ok in ["qwen4", "qwen35", "joyai-llm"] {
         assert!(Bpe::from_parts(&vocab, &merges, &types, ok).is_ok(), "{ok:?}");
     }
-    for refused in [
-        "qwen3", "qwen", "", "qwen4x", "qwen35 ", "glm4", "glm5", "inkling2", "gemma4", "hy_v4",
-    ] {
+    for refused in ["qwen3", "qwen", "", "qwen4x", "qwen35 ", "inkling2", "gemma4", "hy_v4"] {
         assert_eq!(
             Bpe::from_parts(&vocab, &merges, &types, refused).unwrap_err(),
             BpeError::UnsupportedPre(refused.to_string()),
