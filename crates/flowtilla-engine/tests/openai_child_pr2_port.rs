@@ -504,7 +504,7 @@ async fn a_launch_that_names_its_port_still_renders_that_very_port() {
     // $0 is the RENDERED fixed port, $1 the file it is recorded into; the
     // child's socat owns the fixed port and forwards it to the fake.
     let body = format!(
-        "printf %s \"$0\" > \"$1\"; setpriv --pdeathsig KILL socat TCP-LISTEN:$0,bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{} & sleep 600",
+        "printf %s \"$0\" > \"$1\"; setpriv --pdeathsig KILL socat TCP-LISTEN:$0,bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{} & setpriv --pdeathsig KILL sleep 600",
         fake.port
     );
     let port_file_text = port_file.display().to_string();
@@ -546,7 +546,11 @@ async fn a_reserved_port_is_still_refused_before_anything_is_spawned() {
     for reserved in RESERVED_PORTS {
         let dir = scratch(&format!("reserved_{reserved}"));
         let backend = OpenAiChildBackend::new(
-            profile("pr2", &["sh", "-c", "sleep 600"], &[("PR2_MARK", "kept")]),
+            profile(
+                "pr2",
+                &["sh", "-c", "setpriv --pdeathsig KILL sleep 600"],
+                &[("PR2_MARK", "kept")],
+            ),
             dir,
             "replica",
         )
