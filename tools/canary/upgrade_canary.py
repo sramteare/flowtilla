@@ -12,6 +12,9 @@ TOOLS = [{"type": "function", "function": {"name": "get_weather",
             "description": "Get the weather for a city.",
             "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
                            "required": ["city"]}}}]
+# The tool probe's own budget: a thinking model reasons before it calls the tool (DeepSeek: about 57
+# tokens for get_weather), so the short compare budget would end it at `length` with no call.
+TOOL_MAX_TOKENS = 512
 # Fixed generated text: >6000 chars (~1500 tokens at 4 chars/token) so the
 # first conversation turn is long enough for the prefix cache to apply.
 CONV_LONG_TEXT = ("The canary checks that repeated conversation prefixes are "
@@ -214,6 +217,14 @@ def check_tool_answer(payload, stream_events):
             return True, "", args
         return False, "tool arguments have no string city", None
     return False, "no get_weather tool call", None
+
+def tool_fail_reason(why, finish):
+    """A tool-probe failure with the reply's finish reason: a `length` stop says the reply used the
+    whole budget (a thinking model that reasoned past it), not that the engine cannot call tools."""
+    if finish == "length":
+        return f"{why} (finish_reason length: the reply used all {TOOL_MAX_TOKENS} max_tokens before any tool call)"
+    return f"{why} (finish_reason {finish})"
+
 
 class Canary:
     def __init__(self, args):
@@ -620,7 +631,7 @@ class Canary:
         ok, why = True, ""
         detail = {}
         for stream in (False, True):
-            body = base_body(self.a.alias, "What is the weather in Paris?", 32, stream=stream,
+            body = base_body(self.a.alias, "What is the weather in Paris?", TOOL_MAX_TOKENS, stream=stream,
                              tools=TOOLS, tool_choice="required")
             if stream:
                 code, events = http_stream(chat_url(self.a.port), body, timeout=self.a.request_timeout)
@@ -630,7 +641,10 @@ class Canary:
                     good, why_s, found = False, "stream returned no events", None
                 else:
                     good, why_s, found = check_tool_answer(None, events)
-                detail["streaming"] = {"status": code, "ok": good, "found": found}
+                finish = stream_summary(events)[2] if events is not None else None
+                if not good and code == 200:
+                    why_s = tool_fail_reason(why_s, finish)
+                detail["streaming"] = {"status": code, "ok": good, "found": found, "finish_reason": finish}
             else:
                 code, data = http_req("POST", chat_url(self.a.port), body, timeout=self.a.request_timeout)
                 if code != 200:
@@ -639,7 +653,13 @@ class Canary:
                     good, why_s, found = False, "non-JSON response", None
                 else:
                     good, why_s, found = check_tool_answer(data, None)
-                detail["non_streaming"] = {"status": code, "ok": good, "found": found}
+                finish = None
+                if isinstance(data, dict):
+                    choices = data.get("choices") or [{}]
+                    finish = choices[0].get("finish_reason") if isinstance(choices[0], dict) else None
+                if not good and code == 200:
+                    why_s = tool_fail_reason(why_s, finish)
+                detail["non_streaming"] = {"status": code, "ok": good, "found": found, "finish_reason": finish}
             if not good:
                 ok, why = False, why_s
         result["probes"]["tool"] = {"status": "PASS" if ok else "FAIL", "detail": detail}
