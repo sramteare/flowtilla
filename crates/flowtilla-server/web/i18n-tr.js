@@ -220,6 +220,8 @@ window.BASALT_LOCALES.tr = {
   "chat.buddyTipReads": "Dokümanları ve yapılandırmını kontrol ederim, bu yüzden önerilerim var olan anahtarları kullanır.",
   "chat.empty": "Yüklenen modeli denemek için bir mesaj gönder.",
   "chat.placeholder": "Modele mesaj yaz",
+  "chat.placeholderTo": "Message {model}",
+  "chat.emptyTo": "Send a message to {model}.",
   "chat.message": "Mesaj",
   "chat.send": "Gönder",
   "chat.stop": "Durdur",

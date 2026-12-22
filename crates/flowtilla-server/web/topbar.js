@@ -109,7 +109,17 @@ const BTBar = (function () {
     if (took || pending.ok) pending = null;
   }
 
-  const ICON = {
+    // the nav's icons: drawn only at phone width, where the nav is the bottom bar (decided Q6)
+  const NAVI = {
+    console: '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>',
+    cards: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h4v4H7z"/>',
+    engines: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+    requests: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+    timeline: '<path d="M3 12h18M7 8v8M12 6v12M17 9v6"/>',
+    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  };
+  const ni = k => `<svg class="ni" viewBox="0 0 24 24" aria-hidden="true">${NAVI[k]}</svg>`;
+const ICON = {
     zzz: '<svg viewBox="0 0 16 14" aria-hidden="true"><path d="M1 6.5h4.5L1 12h4.5M7.5 3.5H11L7.5 7.5H11M12.6 1h2.4l-2.4 2.8H15"/></svg>',
     ready: "",
   };
@@ -250,8 +260,8 @@ const BTBar = (function () {
     const cur = p => p === page ? ' aria-current="page"' : "";
     return `<a class="brand" href="./" data-view="console" data-k="brand"><span class="wordmark">Flowtilla</span></a><span class="sep"></span>`
       + `<div class="dd"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="grow"></span>`
-      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="cards" data-view="cards"${cur("cards")}>${esc(t("topbar.cards"))}</a><a href="engines" data-view="engines"${cur("engines")}>${esc(t("topbar.engines"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a><a href="timeline" data-view="timeline"${cur("timeline")}>${esc(t("topbar.timeline"))}</a>`
-      + `<button type="button" class="chatnav" data-act="chat" aria-expanded="${typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen()}" aria-controls="chat">${esc(t("topbar.chat"))}</button></nav>`
+      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${ni("console")}<span>${esc(t("topbar.console"))}</span></a><a href="cards" data-view="cards"${cur("cards")}>${ni("cards")}<span>${esc(t("topbar.cards"))}</span></a><a href="engines" data-view="engines"${cur("engines")}>${ni("engines")}<span>${esc(t("topbar.engines"))}</span></a><a href="api-monitor" data-view="requests"${cur("requests")}>${ni("requests")}<span>${esc(t("topbar.requests"))}</span>${n}</a><a href="timeline" data-view="timeline"${cur("timeline")}>${ni("timeline")}<span>${esc(t("topbar.timeline"))}</span></a>`
+      + `<button type="button" class="chatnav" data-act="chat" aria-expanded="${typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen()}" aria-controls="chat">${ni("chat")}<span>${esc(t("topbar.chat"))}</span></button></nav>`
       + `<span class="sep"></span><div class="dd"${open === "share" ? " data-open" : ""}><button type="button" class="btn" data-k="share" data-dd="share" aria-haspopup="menu" aria-expanded="${open === "share"}">${esc(t("topbar.share"))}</button>${open === "share" ? sharePop(v) : ""}</div>`
       + `<div class="dd"${open === "more" ? " data-open" : ""}><button type="button" class="t dots btn q" data-k="more" data-dd="more" aria-haspopup="menu" aria-expanded="${open === "more"}" aria-label="${esc(t("topbar.menu"))}">${ICO.dots}</button>${open === "more" ? morePop(v) : ""}</div>`;
   }

@@ -220,6 +220,8 @@ window.BASALT_LOCALES.ko = {
   "chat.buddyTipReads": "문서와 설정을 확인하므로, 제안할 때는 실제로 존재하는 설정 키만 사용합니다.",
   "chat.empty": "모델과 대화하려면 메시지를 보내세요.",
   "chat.placeholder": "모델에게 메시지 보내기",
+  "chat.placeholderTo": "Message {model}",
+  "chat.emptyTo": "Send a message to {model}.",
   "chat.message": "메시지",
   "chat.send": "보내기",
   "chat.stop": "중지",

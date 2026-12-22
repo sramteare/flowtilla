@@ -220,6 +220,8 @@ window.BASALT_LOCALES.en = {
   "chat.buddyTipReads": "I check the docs and your config, so my suggestions use keys that exist.",
   "chat.empty": "Send a message to try the loaded model.",
   "chat.placeholder": "Message the model",
+  "chat.placeholderTo": "Message {model}",
+  "chat.emptyTo": "Send a message to {model}.",
   "chat.message": "Message",
   "chat.send": "Send",
   "chat.stop": "Stop",

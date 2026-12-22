@@ -220,6 +220,8 @@ window.BASALT_LOCALES.es = {
   "chat.buddyTipReads": "Reviso la documentación y tu config, así que solo te sugiero claves que sí existen.",
   "chat.empty": "Envía un mensaje para probar el modelo cargado.",
   "chat.placeholder": "Escribe al modelo",
+  "chat.placeholderTo": "Message {model}",
+  "chat.emptyTo": "Send a message to {model}.",
   "chat.message": "Mensaje",
   "chat.send": "Enviar",
   "chat.stop": "Detener",

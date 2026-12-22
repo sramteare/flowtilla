@@ -245,7 +245,7 @@ reachable by Tab with a visible focus ring.
 follows `prefers-color-scheme`; the switch overrides it and is kept in `localStorage`. Charts read the same tokens, so
 no colour is written in JS. Both themes pass WCAG AA contrast for text and for the state colours (ok, busy, warn, error).
 
-**Phone width (under 640 px).** The nav becomes a bottom bar of five icons with labels (decided Q6). Overview reorders to: status strip,
+**Phone width (under 640 px).** The nav becomes a bottom bar of icons with labels (decided Q6): the five pages (Overview, Cards, Engines, Requests, Timeline) and Chat, which opens its drawer full height above the bar (shipped in P7.7). Overview reorders to: status strip,
 card strip, then one compact line each for decode and prefill (no charts), then the panel; Experts is hidden. Cards stack
 one per row. The Timeline drops the lanes and keeps the list. Engines becomes one block per model. The phone glance is
 the first screen of Overview with no scrolling.

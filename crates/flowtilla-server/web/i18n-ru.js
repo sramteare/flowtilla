@@ -220,6 +220,8 @@ window.BASALT_LOCALES.ru = {
   "chat.buddyTipReads": "Я сверяюсь с доками и твоим конфигом, так что предлагаю только реально существующие ключи.",
   "chat.empty": "Отправь сообщение, чтобы попробовать загруженную модель.",
   "chat.placeholder": "Сообщение модели",
+  "chat.placeholderTo": "Message {model}",
+  "chat.emptyTo": "Send a message to {model}.",
   "chat.message": "Сообщение",
   "chat.send": "Отправить",
   "chat.stop": "Стоп",
