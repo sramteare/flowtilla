@@ -1179,6 +1179,7 @@ html[dir="rtl"] #chat .st { unicode-bidi: plaintext; text-align: right; }
 @media (max-width: 640px) {
   .top { -webkit-backdrop-filter: none; backdrop-filter: none; }   /* a backdrop filter makes the bar the fixed nav's containing block */
   body { padding-bottom: calc(58px + env(safe-area-inset-bottom)); }
+  body.locked { padding-bottom: 0; }   /* the locked screen draws no nav */
   .tail { bottom: calc(58px + env(safe-area-inset-bottom)); }   /* a sticky footer rests above the bar */
   #chat { top: 0; bottom: calc(58px + env(safe-area-inset-bottom)); z-index: 30; }   /* above the top bar and the footer, below the bottom bar */
   .top .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; order: 0; flex: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; min-width: 0; height: calc(58px + env(safe-area-inset-bottom)); padding: 4px 4px env(safe-area-inset-bottom); overflow: visible; background: var(--bg); border-top: 1px solid var(--line); }

@@ -31,9 +31,9 @@ use tower::ServiceExt;
 /// The final sha256 of the branded `index.html` (the one shell page, served
 /// at both `/` and `/api-monitor`), pinned here so the pin survives a
 /// re-copy of the file.
-const PAGE_SHA: &str = "0fa72aedbd9a1a5d65167bada54fd21f39dc1aca44a27e64393b460a5c009d0a";
+const PAGE_SHA: &str = "b5a0d228a1c8dbb9cf38c3ea700482826a8368e84e6da053059b54c29bf00d33";
 const MONITOR_JS_SHA: &str = "f8201663eb221cad97dcd70405a2df5a0d48f5bb4394d265fcd69f0556784708";
-const APP_CSS_SHA: &str = "782dfa48f686ab4f821f3558b02d1437e211c57dc1767bb7b531a4e8f9be23ae";
+const APP_CSS_SHA: &str = "5d83aa4016aaad6d650b3c6dc67259c1d8c4b886d0c9dbc1860b9fe91bea162b";
 const GEIST_SHA: &str = "19f9c92546aa300c312235e3125af1b81394d8db9a4bc4a425cd5b641d2d54e1";
 const GEIST_MONO_SHA: &str = "684ad5b531f81d43c1e8c7038262d5db7cdc1f68006e04d6c7769efa8d33c8cc";
 

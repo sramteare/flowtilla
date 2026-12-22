@@ -575,6 +575,8 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     if (pk._h !== h) { pk.innerHTML = h; pk._h = h; }     // a frame that changes nothing keeps the menu's focus
     const box = root && root.querySelector("textarea");
     if (box) box.placeholder = model ? t("chat.placeholderTo", { model }) : t("chat.placeholder");
+    const nil = !S.msgs.length && root && root.querySelector(".clog .nil");   // the empty chat names the model the header names
+    if (nil) nil.textContent = model ? t("chat.emptyTo", { model }) : t("chat.empty");
   }
   // a state frame: a picked model that is no longer loaded gives way to the default, and the header follows
   function sync() {
