@@ -249,6 +249,118 @@ fn a_cwd_with_a_placeholder_is_refused() {
     );
 }
 
+#[test]
+fn a_profile_with_a_save_block_parses() {
+    let mut obj = llama();
+    break_profile(&mut obj).insert(
+        "save".into(),
+        json!({
+            "save_path": "/slots/{slot}?action=save",
+            "restore_path": "/slots/{slot}?action=restore"
+        }),
+    );
+    let cfg = loaded("save_default", &obj);
+    let save = profile_of(&cfg).save.as_ref().expect("the profile has a save block");
+    assert_eq!(save.save_path, "/slots/{slot}?action=save");
+    assert_eq!(save.restore_path, "/slots/{slot}?action=restore");
+    assert_eq!(save.bound_s, 60);
+    assert_eq!(save.min_tokens, 1024);
+
+    let mut obj = llama();
+    break_profile(&mut obj).insert(
+        "save".into(),
+        json!({
+            "save_path": "/slots/{slot}?action=save",
+            "restore_path": "/slots/{slot}?action=restore",
+            "bound_s": 30,
+            "min_tokens": 0
+        }),
+    );
+    let cfg = loaded("save_values", &obj);
+    let save = profile_of(&cfg).save.as_ref().expect("the profile has a save block");
+    assert_eq!(save.bound_s, 30);
+    assert_eq!(save.min_tokens, 0);
+
+    let cfg = loaded("save_none", &llama());
+    assert_eq!(profile_of(&cfg).save, None);
+}
+
+#[test]
+fn a_save_block_is_refused_when_malformed() {
+    let save_path = "/slots/{slot}?action=save";
+    let restore_path = "/slots/{slot}?action=restore";
+    let block = |save_path: &str, restore_path: &str| {
+        json!({
+            "save_path": save_path,
+            "restore_path": restore_path
+        })
+    };
+
+    let mut obj = llama();
+    break_profile(&mut obj).insert("save".into(), block("/slots?action=save", restore_path));
+    let err = err_of("save_missing_slot", &obj);
+    assert_eq!(
+        err,
+        r#"profiles[0].save.save_path: a path such as "/slots/{slot}?action=save" (it names the slot with {slot})"#
+    );
+
+    let mut obj = llama();
+    break_profile(&mut obj).insert("save".into(), block(save_path, "slots/{slot}?action=restore"));
+    let err = err_of("save_restore_relative", &obj);
+    assert_eq!(
+        err,
+        r#"profiles[0].save.restore_path: a path such as "/slots/{slot}?action=restore" (it names the slot with {slot})"#
+    );
+
+    let mut obj = llama();
+    break_profile(&mut obj).insert("save".into(), block("/slots/{id}?action=save", restore_path));
+    let err = err_of("save_unknown_placeholder", &obj);
+    assert_eq!(
+        err,
+        r"profiles[0].save.save_path: unknown placeholder '{id}' (only {slot})"
+    );
+
+    let mut obj = llama();
+    let mut save = block(save_path, restore_path);
+    save["bound_s"] = json!(0);
+    break_profile(&mut obj).insert("save".into(), save);
+    let err = err_of("save_bound_zero", &obj);
+    assert_eq!(err, "profiles[0].save.bound_s: whole seconds from 1 to 3600");
+
+    let mut obj = llama();
+    let mut save = block(save_path, restore_path);
+    save["bound_s"] = json!(3601);
+    break_profile(&mut obj).insert("save".into(), save);
+    let err = err_of("save_bound_high", &obj);
+    assert_eq!(err, "profiles[0].save.bound_s: whole seconds from 1 to 3600");
+
+    let mut obj = llama();
+    let mut save = block(save_path, restore_path);
+    save["min_tokens"] = json!(-1);
+    break_profile(&mut obj).insert("save".into(), save);
+    let err = err_of("save_min_tokens_negative", &obj);
+    assert_eq!(err, "profiles[0].save.min_tokens: a whole number of tokens (0 or more)");
+
+    let mut obj = llama();
+    let mut save = block(save_path, restore_path);
+    save["x"] = json!(true);
+    break_profile(&mut obj).insert("save".into(), save);
+    let err = err_of("save_unknown_key", &obj);
+    assert_eq!(
+        err,
+        "profiles[0].save.x: not a save call setting (save_path, restore_path, bound_s, min_tokens)"
+    );
+
+    let mut obj = llama();
+    break_profile(&mut obj).insert("save".into(), block(save_path, restore_path));
+    let _ = break_profile(&mut obj).remove("slots");
+    let err = err_of("save_without_slots", &obj);
+    assert_eq!(
+        err,
+        r#"profiles[0].save: needs "slots" (the slot ids to save come from the slot table)"#
+    );
+}
+
 /// adapted: the three refusals of a profile object — a key that is not a profile
 /// setting, a placeholder that is not one of [`profile::PLACEHOLDERS`], and an
 /// `argv` with no command in it.
@@ -260,7 +372,7 @@ fn a_profile_object_is_refused() {
     assert!(
         err.contains(
             "profiles[0].bogus: not a profile setting \
-                      (name, argv, env, cwd, health, slots, metrics, stop, sleep, caps, card_index, service_path, service_timeout_s)"
+                      (name, argv, env, cwd, health, slots, metrics, stop, sleep, caps, card_index, service_path, service_timeout_s, save)"
         ),
         "got: {err}"
     );
@@ -271,7 +383,7 @@ fn a_profile_object_is_refused() {
     assert!(
         err.contains(
             "profiles[0].argv[1]: unknown placeholder '{foo}' \
-                      (expected {model_path}, {port}, {alias}, {cards}, {free_vram_mib}, {n_cards}, {shares})"
+                      (expected {model_path}, {port}, {alias}, {cards}, {free_vram_mib}, {n_cards}, {shares}, {save_dir})"
         ),
         "got: {err}"
     );
