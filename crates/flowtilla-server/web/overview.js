@@ -188,6 +188,7 @@ const BTOverview = (() => {
   }
 
   function modelRates(entry, M) {
+    if (!entry.loaded) return { prefill: "-", gen: "-" };   // as llm-stats: a not-loaded model dashes its figures
     const busy = entry.slots.some(slot => slot.is_processing);
     let prefill = null;
     let gen = null;
@@ -217,6 +218,7 @@ const BTOverview = (() => {
   }
 
   function modelCache(entry) {
+    if (!entry.loaded) return "-";
     const totals = totalsFor(entry.id);
     if (!totals || !num(totals.prompt) || !(totals.prompt > 0)) return "-";
     const reused = num(totals.reused) ? totals.reused : 0;

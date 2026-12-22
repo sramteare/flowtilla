@@ -39,6 +39,30 @@ const BTShell = (function () {
     show(name, true);
   }
 
+  // the page keys (design note section 3): g then o, c, t, e or r switches page in place; a key typed in a field, a dialog or the chat is left alone
+  const GO = { o: "console", c: "cards", t: "timeline", e: "engines", r: "requests" };
+  let gAt = 0;
+  function onPageKey(e) {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.target && e.target.closest && e.target.closest("input, textarea, select, [contenteditable], #chat, dialog, [role=\"dialog\"], .scrim")) { gAt = 0; return; }
+    if (document.body.classList.contains("locked") || document.querySelector(".dlg-back:not([hidden]), .scrim, #chat.open, .top .pp")) { gAt = 0; return; }   // an open dialog, card, drawer or menu owns the keys
+    const now = Date.now();
+    if (gAt && now - gAt < 1500) {
+      gAt = 0;
+      const name = GO[e.key];
+      if (!name) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      go(name, new URL(VIEWS[name].path, document.baseURI).href);
+      return;
+    }
+    if (e.key === "g" && !e.shiftKey) {
+      gAt = now;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }
+
   // a language switch: the page title is the shell's; each view and the bar redraw themselves from their own subscriptions
   BTI18N.onChange(() => { if (current) document.title = VIEWS[current].title(); });
 
@@ -51,6 +75,7 @@ const BTShell = (function () {
       if (typeof BTChat !== "undefined" && BTChat) BTChat.sync();     // the drawer names the model it sends to
     });
     document.addEventListener("click", onClick);
+    window.addEventListener("keydown", onPageKey, true);   // capture: before a view's own keys (the Requests list takes c)
     window.addEventListener("popstate", () => show(viewOf(location.pathname), true));
     show(viewOf(location.pathname), false);
   }

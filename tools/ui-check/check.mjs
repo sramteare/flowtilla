@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFile, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 const args = process.argv.slice(2);
 const argValue = (name) => {
@@ -47,10 +47,16 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function record(name, ok, detail = "") {
-  const item = { name, ok: Boolean(ok), detail: String(detail) };
+async function pressKey(key, code, keyCode, text) {
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, ...(text ? { text } : {}) }, pageSession);
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode }, pageSession);
+}
+const letter = (ch) => pressKey(ch, "Key" + ch.toUpperCase(), ch.toUpperCase().charCodeAt(0), ch);
+
+function record(name, ok, detail = "", skipped = false) {
+  const item = { name, ok: Boolean(ok), detail: String(detail), skipped: Boolean(skipped) };
   checks.push(item);
-  console.log(`${item.ok ? "PASS" : "FAIL"} ${name} - ${item.detail}`);
+  console.log(`${item.skipped ? "SKIP" : item.ok ? "PASS" : "FAIL"} ${name} - ${item.detail}`);
 }
 
 function escapeHtml(value) {
@@ -195,6 +201,7 @@ async function navigate(path, viewport, theme, resetStream = false) {
   const deadline = Date.now() + 15000;
   while (loadEventCount === before && Date.now() < deadline) await sleep(50);
   if (loadEventCount === before) throw new Error(`Page.loadEventFired timeout for ${path}`);
+  await evaluate(`(() => { const s = document.createElement("style"); s.id = "uicheck-still"; s.textContent = "*, *::before, *::after { transition: none !important; animation: none !important; }"; document.head.append(s); })()`);
   await sleep(1500);
   if (theme) {
     await evaluate(`BTTheme.set("${theme}")`);
@@ -223,15 +230,35 @@ async function postChat() {
   }
 }
 
+async function dialogAnswer(timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let last = "";
+  while (Date.now() <= deadline) {
+    const text = await evaluate(`(() => { const p = document.querySelector(".dlg-back pre.dlg-r"); return p && !p.hidden && p.textContent.trim() ? p.textContent.trim() : ""; })()`);
+    if (text.includes("HTTP ")) return text;
+    last = text;
+    await sleep(200);
+  }
+  return last;
+}
+
+async function closeDialog() {
+  await evaluate(`(() => { const b = document.querySelector('.dlg-back [data-x="cancel"]'); if (b && !document.querySelector(".dlg-back").hidden) b.click(); return true; })()`);
+  await sleep(300);
+}
+
 function writeOutputs() {
-  const passed = checks.filter((check) => check.ok).length;
-  const failed = checks.length - passed;
+  const passed = checks.filter((check) => check.ok && !check.skipped).length;
+  const failed = checks.filter((check) => !check.ok && !check.skipped).length;
+  const skippedCount = checks.filter((check) => check.skipped).length;
   writeFileSync(join(out, "report.json"), JSON.stringify({ base, at, checks, shots }, null, 2) + "\n");
   const orderedChecks = [...checks].sort((a, b) => Number(a.ok) - Number(b.ok));
   const rows = orderedChecks.map((check) => {
-    const mark = check.ok
-      ? '<span style="color:green">PASS</span>'
-      : '<span style="color:red">FAIL</span>';
+    const mark = check.skipped
+      ? '<span style="color:#b58900">SKIP</span>'
+      : check.ok
+        ? '<span style="color:green">PASS</span>'
+        : '<span style="color:red">FAIL</span>';
     return `<tr><td>${escapeHtml(check.name)}</td><td>${mark}</td><td>${escapeHtml(check.detail)}</td></tr>`;
   }).join("\n");
   const gallery = pages.map((page) => {
@@ -253,7 +280,7 @@ function writeOutputs() {
 <h1>Flowtilla UI check</h1>
 <p>Base: ${escapeHtml(base)}</p>
 <p>Time: ${escapeHtml(at)}</p>
-<p>${escapeHtml(`${passed} passed, ${failed} failed`)}</p>
+<p>${escapeHtml(`${passed} passed, ${failed} failed, ${skippedCount} skipped`)}</p>
 <table>
 <thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead>
 <tbody>
@@ -266,6 +293,29 @@ ${gallery}
 `;
   writeFileSync(join(out, "index.html"), html);
 }
+
+const CONTRAST_SCAN = `(() => {
+  const parse = (s) => { const m = s.match(/[\\d.]+/g); if (!m) return null; const v = m.map(Number); return { r: v[0], g: v[1], b: v[2], a: v.length > 3 ? v[3] : 1 }; };
+  const lum = (c) => { const f = (x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+  const blend = (top, under) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1 });
+  const bgOf = (el) => { const layers = []; for (let e = el; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); if (c && c.a > 0) { layers.push(c); if (c.a >= 1) break; } } let base = { r: 255, g: 255, b: 255, a: 1 }; if (!layers.length || layers[layers.length - 1].a < 1) base = parse(getComputedStyle(document.documentElement).backgroundColor) || base; for (let i = layers.length - 1; i >= 0; i--) base = blend(layers[i], base); return base; };
+  const bad = []; let n = 0; const seen = new Set();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const t = walker.currentNode; if (!t.textContent.trim()) continue;
+    const el = t.parentElement; if (!el || seen.has(el)) continue; seen.add(el);
+    const r = el.getBoundingClientRect(); if (r.width === 0 || r.height === 0 || r.bottom < 0 || r.top > innerHeight) continue;
+    const cs = getComputedStyle(el); if (cs.visibility === "hidden" || el.closest("[hidden], [inert], [aria-hidden=true]")) continue;
+    if (el.closest("button[disabled], input[disabled], select[disabled]")) continue;
+    let op = 1; for (let e = el; e; e = e.parentElement) op *= Number(getComputedStyle(e).opacity); if (op === 0) continue;
+    const bg = bgOf(el); const fg = blend(parse(cs.color), bg); const seenFg = blend({ ...fg, a: op }, bg);
+    const hi = Math.max(lum(seenFg), lum(bg)), lo = Math.min(lum(seenFg), lum(bg)); const ratio = (hi + 0.05) / (lo + 0.05);
+    const size = parseFloat(cs.fontSize), weight = Number(cs.fontWeight) || 400; const need = size >= 24 || (size >= 18.66 && weight >= 700) ? 3 : 4.5;
+    n++;
+    if (ratio < need) bad.push(ratio.toFixed(2) + "<" + need + " \\"" + t.textContent.trim().slice(0, 30) + "\\" " + el.tagName.toLowerCase() + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\\s+/).join(".") : ""));
+  }
+  return { n, bad };
+})()`;
 
 let failure = null;
 try {
@@ -366,6 +416,8 @@ try {
     for (const theme of themes) {
       for (const page of pages) {
         await navigate(page.path, viewport, theme);
+        const scan = await evaluate(CONTRAST_SCAN);
+        record(`contrast ${page.name} ${theme} ${viewport.name}`, scan.bad.length === 0, scan.bad.length ? scan.bad.slice(0, 3).join(" | ") : `${scan.n} text elements at AA`);
         const viewVisible = await evaluate(viewExpression(page.name));
         const appliedTheme = await evaluate("document.documentElement.dataset.theme");
         const loadFailures = [];
@@ -502,6 +554,206 @@ try {
       keyboardFailures.length === 0,
       keyboardFailures.length ? keyboardFailures.join("; ") : "cards opened without reload",
     );
+  }
+
+  await navigate("/", viewports[0], "dark");
+  const focusFailures = [];
+  let focusChecked = 0;
+  for (let index = 0; index < 15; index += 1) {
+    await pressKey("Tab", "Tab", 9);
+    const focus = await evaluate(`(() => { const a = document.activeElement; if (!a || a === document.body || a === document.documentElement) return null; const cs = getComputedStyle(a); const ring = (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0 && !/rgba\\(.*,\\s*0\\)$/.test(cs.outlineColor) && cs.outlineColor !== "transparent") || cs.boxShadow !== "none"; return { ring, what: a.tagName.toLowerCase() + (typeof a.className === "string" && a.className ? "." + a.className.trim().split(/\\s+/)[0] : "") + " " + ((a.getAttribute("aria-label") || a.textContent || "").trim().slice(0, 20)) }; })()`);
+    if (!focus) continue;
+    focusChecked += 1;
+    if (!focus.ring) focusFailures.push(focus);
+  }
+  record("focus ring", focusChecked > 0 && focusFailures.length === 0, focusFailures.length ? focusFailures.map((f) => f.what).join(" | ").slice(0, 400) : `${focusChecked} focus stops show a ring`);
+
+  await navigate("/", viewports[0], "dark");
+  await evaluate("window.__uicheck = 3");
+  for (const [key, pathEnd, view] of [["c", "/cards", "cards"], ["e", "/engines", "engines"], ["t", "/timeline", "timeline"], ["r", "/api-monitor", "requests"], ["o", "/", "console"]]) {
+    if (key === "o") {   // start from another page, or g o would pass by staying on "/"
+      await evaluate(`document.querySelector('.top .nav a[href$="cards"]').click()`);
+      await sleep(500);
+    }
+    await letter("g");
+    await letter(key);
+    await sleep(500);
+    const p = await evaluate("location.pathname") || "";
+    const gViewVisible = await evaluate(viewExpression(view));
+    const gMarker = await evaluate("window.__uicheck === 3");
+    const ok = (pathEnd === "/" ? p === "/" : p.endsWith(pathEnd)) && gViewVisible && gMarker;
+    record(`g ${key} opens ${view}`, ok, `path=${p}`);
+  }
+  await letter("g");
+  await letter("r");
+  await sleep(500);
+  await evaluate(`document.getElementById("search").value = ""; document.getElementById("search").focus(); true`);
+  await letter("g");
+  await letter("c");
+  await sleep(500);
+  const fieldPath = await evaluate("location.pathname") || "";
+  const fieldValue = await evaluate(`document.getElementById("search").value`);
+  record("g keys ignored in a field", fieldPath.endsWith("/api-monitor") && fieldValue === "gc", `path=${fieldPath}; field=${fieldValue}`);
+  await evaluate(`document.getElementById("search").value = ""; document.activeElement.blur(); true`);
+
+  await navigate("/cards", viewports[0], "dark");
+  const dialogOpener = await evaluate(`(() => { const b = document.querySelector('.ctl[data-ctl="load"]'); if (!b) return false; b.dataset.uic = "opener"; b.focus(); b.click(); return true; })()`);
+  if (!dialogOpener) {
+    record("escape closes dialog", false, "no Load button on Cards");
+  } else {
+    await sleep(400);
+    const opened = await evaluate(`!document.querySelector(".dlg-back").hidden`);
+    await pressKey("Escape", "Escape", 27);
+    await sleep(400);
+    const closed = await evaluate(`document.querySelector(".dlg-back").hidden`);
+    const back = await evaluate(`document.activeElement && document.activeElement.dataset.uic === "opener"`);
+    record("escape closes dialog", opened && closed && back, `opened=${opened}; closed=${closed}; focus back=${back}`);
+  }
+
+  try {
+    await navigate("/cards", viewports[0], "dark");
+    const GATE_BODY = '{"error": {"message": "the model can be loaded or unloaded only from this machine when no API key is set; set an API key to use controls from another machine"}}';
+    cdp.on("Fetch.requestPaused", (event, sessionId) => {
+      if (sessionId !== pageSession) return;
+      cdp.send("Fetch.fulfillRequest", {
+        requestId: event.requestId,
+        responseCode: 403,
+        responseHeaders: [{ name: "content-type", value: "application/json" }],
+        body: Buffer.from(GATE_BODY).toString("base64"),
+      }, pageSession).catch((error) => console.error(`Fetch.fulfillRequest: ${error.message}`));
+    });
+    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*/v1/load", requestStage: "Request" }] }, pageSession);
+    const clicked = await evaluate(`(() => { const b = document.querySelector('.ctl[data-ctl="load"]'); if (!b) return false; b.click(); return true; })()`);
+    if (!clicked) {
+      record("controls 403 shown", false, "no Load button");
+    } else {
+      await sleep(300);
+      await evaluate(`document.querySelector('.dlg-back [data-x="ok"]').click()`);
+      const text = await dialogAnswer(6000);
+      record("controls 403 shown", text.includes("HTTP 403") && text.includes("only from this machine"), text.slice(0, 300) || "no answer shown");
+    }
+  } catch (error) {
+    record("controls 403 shown", false, (error?.message || String(error)).slice(0, 400));
+  } finally {
+    try {
+      await cdp.send("Fetch.disable", {}, pageSession);
+    } catch {}
+    try {
+      await closeDialog();
+    } catch {}
+  }
+
+  let busyPosts = [];
+  try {
+    busyPosts = Array.from({ length: 12 }, () => fetch(base + "/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "ui-alpha", messages: [{ role: "user", content: "LONGREPLY" }], max_tokens: 64 }) }).then((r) => r.arrayBuffer()).catch(() => null));
+    const unloadDeadline = Date.now() + 8000;
+    let unloadClicked = false;
+    while (Date.now() < unloadDeadline) {
+      unloadClicked = await evaluate(`!!document.querySelector('.ctl[data-ctl="unload"][data-model="ui-alpha"]')`);
+      if (unloadClicked) break;
+      await sleep(200);
+    }
+    let busyNow = false;
+    const busyDeadline = Date.now() + 8000;
+    while (unloadClicked && Date.now() < busyDeadline) {
+      busyNow = await evaluate(`(() => { const s = typeof BTBar !== "undefined" && BTBar.snapshot ? BTBar.snapshot() : null; const t = s && s.total; return !!t && ((t.busy || 0) + (t.queued || 0)) > 0; })()`);
+      if (busyNow) break;
+      await sleep(100);
+    }
+    if (!unloadClicked || !busyNow) {
+      record("unload refused while busy (model_busy)", false, unloadClicked ? "the model never showed busy" : "no Unload button");
+    } else {
+      await evaluate(`document.querySelector('.ctl[data-ctl="unload"][data-model="ui-alpha"]').click()`);
+      await sleep(300);
+      await evaluate(`document.querySelector('.dlg-back [data-x="ok"]').click()`);
+      const text = await dialogAnswer(6000);
+      record("unload refused while busy (model_busy)", text.includes("HTTP 409") && text.includes("model_busy"), text.slice(0, 300) || "no answer shown");
+    }
+  } catch (error) {
+    record("unload refused while busy (model_busy)", false, (error?.message || String(error)).slice(0, 400));
+  } finally {
+    let capTimer;
+    await Promise.race([Promise.allSettled(busyPosts), new Promise((resolve) => { capTimer = setTimeout(resolve, 60000); })]);
+    clearTimeout(capTimer);
+    try {
+      await closeDialog();
+    } catch {}
+  }
+
+  const bin = process.env.LLM_STATS || (process.env.PATH || "").split(delimiter)
+    .map((dir) => join(dir, "llm-stats"))
+    .find((candidate) => existsSync(candidate));
+  if (!bin) {
+    record("totals vs llm-stats", true, "skipped: llm-stats not found (set LLM_STATS)", true);
+  } else {
+    try {
+      await navigate("/", viewports[0], "dark");
+      let wasIdle = false;
+      const readyDeadline = Date.now() + 30000;
+      while (Date.now() < readyDeadline) {
+        const idle = await evaluate(`(() => { const b = document.querySelector("#ov-head b"); return !!b && b.textContent.trim().startsWith("0/"); })()`);
+        wasIdle = idle;
+        if (idle) break;
+        await sleep(250);
+      }
+      if (!wasIdle) throw new Error("the Overview never showed busy 0 within 30 s; not comparing live figures");
+      await sleep(3000);
+      const stdout = await new Promise((resolve, reject) => execFile(bin, ["--once", "--port", new URL(base).port, "--host", "127.0.0.1", "--color", "never"], { timeout: 20000 }, (error, out) => error ? reject(error) : resolve(String(out))));
+      writeFileSync(join(out, "llm-stats.txt"), stdout);
+      const page = await evaluate(`({ head: [...document.querySelectorAll("#ov-head b")].map((b) => b.textContent.trim()), rows: [...document.querySelectorAll("#ov-table table.ovt tr.ovr")].map((tr) => [...tr.cells].map((c) => c.textContent.trim())) })`);
+      const header = stdout.split("\n").find((l) => l.startsWith("Router :"));
+      const tokens = header ? header.trim().split(/\s+/) : [];
+      const tokenAfter = (name) => {
+        const index = tokens.indexOf(name);
+        return index === -1 ? "" : tokens[index + 1] || "";
+      };
+      const statsHead = ["busy", "queue", "ready"].map(tokenAfter);
+      const rows = stdout.split("\n").filter((l) => /^\[.\] /.test(l)).map((line) => {
+        const rest = line.slice(24);
+        const figures = rest.slice(21).trim().split(/\s+/);
+        return {
+          name: line.slice(4, 23).trim(),
+          state: rest.slice(2, 10).trim(),
+          "mode-gpu": rest.slice(11, 21).trim(),
+          busy: figures[0] || "",
+          prefill: figures[1] || "",
+          gen: figures[2] || "",
+          cache: figures[3] || "",
+          reqs: figures[4] || "",
+        };
+      });
+      const diffs = [];
+      const headerFields = ["busy", "queue", "ready"];
+      for (let i = 0; i < headerFields.length; i++) {
+        const pageValue = page.head[i] ?? "";
+        const statsValue = statsHead[i] ?? "";
+        if (pageValue !== statsValue) diffs.push(`header ${headerFields[i]}: page=${pageValue} llm-stats=${statsValue}`);
+      }
+      const pageRows = page.rows;
+      const cut19 = (name) => (name.length <= 19 ? name : name.slice(0, 18) + "~");
+      const pageByName = new Map(pageRows.map((cells) => [cut19(cells[1]), cells]));
+      const statsByName = new Map(rows.map((row) => [row.name, row]));
+      for (const row of rows) {
+        if (!pageByName.has(row.name)) diffs.push(`missing ${row.name} in page`);
+      }
+      for (const cells of pageRows) {
+        if (!statsByName.has(cut19(cells[1]))) diffs.push(`missing ${cut19(cells[1])} in llm-stats`);
+      }
+      const modelFields = ["state", "mode-gpu", "busy", "prefill", "gen", "cache", "reqs"];
+      for (const row of rows) {
+        const cells = pageByName.get(row.name);
+        if (!cells) continue;
+        for (let i = 0; i < modelFields.length; i++) {
+          const field = modelFields[i];
+          const pageValue = cells[i + 2] ?? "";
+          const statsValue = row[field] ?? "";
+          if (pageValue !== statsValue) diffs.push(`${row.name} ${field}: page=${pageValue} llm-stats=${statsValue}`);
+        }
+      }
+      record("totals vs llm-stats", diffs.length === 0, diffs.length ? diffs.join(" | ").slice(0, 400) : `header and ${rows.length} model rows match`);
+    } catch (error) {
+      record("totals vs llm-stats", false, (error?.message || String(error)).slice(0, 400));
+    }
   }
 } catch (error) {
   failure = error;
