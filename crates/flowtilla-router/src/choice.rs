@@ -20,7 +20,7 @@ use flowtilla_hw::hardware::{GpuProcess, Snapshot};
 
 use crate::bounds::{BEST_STEP, NVML_PROCESSES_PER_CARD, VRAM_STEP_MIB};
 use crate::core::state::{Core, FreeReading, Model, OutsideReading};
-use crate::core::transitions::{hold_is_terminal, replica_pid};
+use crate::core::transitions::{hold_is_terminal, model_pids, replica_pid};
 use crate::core::types::{Card, Cards, Effect, Hold, ModelId, PlacementId, ReplicaId, ReplicaState};
 use crate::swap_policy::{self, Candidate, ResidentFacts, SwapPolicy};
 
@@ -151,25 +151,6 @@ fn over_budget_effects(core: &mut Core, snapshot: &Snapshot) -> Vec<Effect> {
         }
     }
     effects
-}
-
-/// The pids of one model's engines, as [`own_pids`] reads them but for one
-/// model: the process trees in `Core::pids` for its replicas, plus the pid
-/// each replica's state carries now.
-fn model_pids(core: &Core, model: ModelId) -> BTreeSet<u32> {
-    let mut pids = BTreeSet::new();
-    let Some(entry) = core.models.get(&model) else {
-        return pids;
-    };
-    for replica in &entry.replicas {
-        if let Some(tree) = core.pids.get(replica) {
-            pids.extend(tree.iter().copied());
-        }
-        if let Some(replica) = core.replicas.get(replica) {
-            pids.extend(replica_pid(&replica.state));
-        }
-    }
-    pids
 }
 
 /// The outside-process half of the reading (rule R1.2 `_outside_of`): the processes

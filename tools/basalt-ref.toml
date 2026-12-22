@@ -31,6 +31,28 @@
 "v0.7.1-70" = "0db0a4faae74abd09a8315aa6b7727118fe24b50"
 "v0.10.0" = "a4cfc94f798402d9895a55a68fdd3fafcc6ec429"
 
+[goldens.basalt_wire_goldens_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-engine/tests/data/basalt/sampling_keys.json",
+  "crates/flowtilla-engine/tests/data/basalt/pyfmt.json",
+  "crates/flowtilla-engine/tests/data/basalt/done_lines.json",
+  "crates/flowtilla-engine/tests/data/basalt/bdone_lines.json",
+]
+args = []
+family = "wire"
+python = [
+  "serve/engine/process.py::ProcessEngine",
+  "serve/engine/process.py::ProcessEngine._bdone_last",
+  "serve/engine/process.py::ProcessEngine._note_bdone",
+  "serve/engine/process.py::ProcessEngine._parse_done",
+  "serve/engine/process.py::ProcessEngine.sampling_keys",
+]
+rust = [
+  "crates/flowtilla-engine/src/basalt/sampling.rs",
+  "crates/flowtilla-models/src/pyfmt.rs",
+]
+
 [goldens.c1a_reply_fixtures]
 ref = "v0.7.1-70"
 outputs = ["crates/flowtilla-engine/tests/data/le1b_r2/reply_golden.json"]
@@ -268,6 +290,27 @@ rust = [
   "crates/flowtilla-models/src/bpe.rs",
   "crates/flowtilla-families/src/gemma4/dialect.rs",
   "crates/flowtilla-models/src/parse.rs",
+]
+
+[goldens.grammar_open_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-api/tests/data/grammar_open/cases.json"]
+args = []
+family = "api"
+python = [
+  "serve/api/grammar.py::_as_function",
+  "serve/api/grammar.py::_strict",
+  "serve/api/grammar.py::grammar_spec",
+  "serve/api/responses.py::allowed_tool_choice",
+  "serve/api/responses.py::request_tools",
+  "serve/frontend.py::anthropic_to_messages",
+  "serve/frontend.py::openai_to_messages",
+  "serve/tool_calls.py::forced_call",
+]
+rust = [
+  "crates/flowtilla-api/src/openai/request.rs",
+  "crates/flowtilla-api/tests/grammar_open_golden.rs",
+  "crates/flowtilla-api/tests/openai_gdesc_grammar_tools.rs",
 ]
 
 [goldens.ld1_fixtures]
@@ -953,6 +996,14 @@ rust = [
   "crates/flowtilla-models/src/pyfmt.rs",
   "prototype/basalt-pyfmt/src/lib.rs",
 ]
+
+[goldens.pyfmt_g9_fixtures]
+ref = "none"
+outputs = ["crates/flowtilla-models/tests/data/pyfmt_g9/cases.json"]
+args = []
+family = "engine"
+python = []
+rust = ["crates/flowtilla-models/src/pyfmt.rs"]
 
 [goldens.qwen_render_fixtures]
 ref = "v0.7.1-70"

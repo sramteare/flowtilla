@@ -41,7 +41,7 @@ use crate::core::state::Core;
 use crate::core::transitions::{carried_placement, replica_generation, replica_pid};
 use crate::core::types::{
     Card, Effect, Event, Generation, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState,
-    Reply, TurnId,
+    Reply, SwapNote, TurnId,
 };
 use crate::registry::{Await, Registry, StartupView};
 
@@ -1043,6 +1043,7 @@ impl Actor {
             Effect::PidProbe { identity, deadline } => self.spawn_pid_probe(identity, deadline, now),
             Effect::ApplyVramReserve { replica, reserve_mib } => self.apply_vram_reserve(replica, reserve_mib),
             Effect::Log { line } => tracing::warn!("router: {line}"),
+            Effect::SwapNote(note) => log_swap_note(&note),
             Effect::RequestAccounted {
                 model,
                 number,
@@ -2119,5 +2120,105 @@ impl ReplyRouter {
         self.current = None;
         self.current_turn = None;
         self.by_turn.clear();
+    }
+}
+
+/// Print a swap note (W3) as an `event = "note"` line on the swap target, the
+/// line the events file keeps and the Timeline draws as one row.
+fn log_swap_note(note: &SwapNote) {
+    tracing::info!(
+        target: "flowtilla::swap",
+        event = "note",
+        kind = note.kind,
+        model = %note.model,
+        cards = %note.cards,
+        for_model = %note.for_model,
+        "{}",
+        note.message,
+    );
+}
+
+#[cfg(test)]
+mod swap_note_line {
+    use serde_json::Value;
+
+    #[derive(Clone)]
+    struct Capture(std::sync::mpsc::SyncSender<Vec<u8>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .try_send(buf.to_vec())
+                .map_err(|_| std::io::Error::other("the capture channel is full or closed"))?;
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for Capture {
+        type Writer = Capture;
+
+        fn make_writer(&self) -> Capture {
+            self.clone()
+        }
+    }
+
+    fn capture() -> (tracing::subscriber::DefaultGuard, std::sync::mpsc::Receiver<Vec<u8>>) {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4096);
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_ansi(false)
+            .with_writer(Capture(tx))
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        (guard, rx)
+    }
+
+    fn captured_text(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> String {
+        let mut text = String::new();
+        while let Ok(buf) = rx.try_recv() {
+            text.push_str(&String::from_utf8_lossy(&buf));
+        }
+        text
+    }
+
+    fn swap_events(text: &str) -> Vec<Value> {
+        text.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event.get("target").and_then(|target| target.as_str()) == Some("flowtilla::swap"))
+            .collect()
+    }
+
+    #[test]
+    fn a_swap_note_prints_one_note_event_on_the_swap_target() {
+        let (_guard, rx) = capture();
+        super::log_swap_note(&crate::core::types::SwapNote {
+            kind: "grow_evict",
+            model: "Q".into(),
+            cards: "0".into(),
+            for_model: "D".into(),
+            message: "D: grow-evict: unloading idle Q".into(),
+        });
+
+        let events = swap_events(&captured_text(&rx));
+        assert_eq!(events.len(), 1, "captured swap events: {events:?}");
+        let [event] = events.as_slice() else {
+            panic!("expected exactly one swap event");
+        };
+        let Some(fields) = event.get("fields") else {
+            panic!("the note event has no fields");
+        };
+        assert_eq!(fields.get("event").and_then(Value::as_str), Some("note"));
+        assert_eq!(fields.get("kind").and_then(Value::as_str), Some("grow_evict"));
+        assert_eq!(fields.get("model").and_then(Value::as_str), Some("Q"));
+        assert_eq!(fields.get("cards").and_then(Value::as_str), Some("0"));
+        assert_eq!(fields.get("for_model").and_then(Value::as_str), Some("D"));
+        assert_eq!(
+            fields.get("message").and_then(Value::as_str),
+            Some("D: grow-evict: unloading idle Q")
+        );
     }
 }

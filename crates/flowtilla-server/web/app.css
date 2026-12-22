@@ -113,6 +113,7 @@ td, th, .v, .num { font-family: var(--font-mono); font-variant-numeric: tabular-
 .top .nav a { font: 500 14px/1 var(--font-sans); color: var(--fg-3); padding: 8px 0; }
 .top .nav a:hover { color: var(--fg); }
 .top .nav a[aria-current="page"] { color: var(--fg); font-weight: 650; }
+.top .nav .ni { display: none; }
 .top .cnt { margin-left: 6px; font: 400 12px/1 var(--font-mono); font-weight: 400; color: var(--fg-3); }
 .top .nav a[aria-current="page"] .cnt { color: var(--fg-2); }
 .top .dd { position: relative; flex: none; min-width: 0; }
@@ -616,7 +617,8 @@ a.tot { color: inherit; text-decoration: none; }
   .top .grow { order: 2; }
   .top > .btn, .top .dd:last-of-type { order: 3; }
   .top .dd:first-of-type { order: 4; flex: 1 0 100%; }
-  .top .nav { order: 5; flex: 1 0 100%; }
+  .top .nav { order: 5; flex: 1 0 100%; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .top .nav a, .top .nav .chatnav { flex: none; }
   .top .sep { display: none; }
   .top .dd { position: static; }
   .top { position: relative; }
@@ -1115,3 +1117,74 @@ html[dir="rtl"] #chat .st { unicode-bidi: plaintext; text-align: right; }
 .ovt .pin { cursor: pointer; border-radius: 4px; }
 .ovt .pin:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .ovr.pinned td:nth-child(2) { text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; }
+
+/* ---------- the Cards view (cards.js): a box per card, split models as a band across their cards, then not-loaded models and waiting placements ---------- */
+#view-cards { overflow-y: auto; }
+.cdw { display: flex; flex-direction: column; gap: 16px; padding: 20px 0 24px; }
+.cdg { display: grid; gap: 12px; align-items: start; }
+.cdb { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); min-width: 0; }
+.cdh { display: flex; align-items: baseline; gap: 10px; font: 400 var(--fs-meta)/1.3 var(--font-mono); color: var(--fg-3); }
+.cdh b { font-weight: 600; color: var(--fg); }
+.cdh .cdn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.vbar { height: 8px; border-radius: 4px; background: var(--ink-800); overflow: hidden; }
+.vbar i { display: block; height: 100%; background: var(--fg-2); }
+.vtx, .cdm { font: 400 var(--fs-meta)/1.4 var(--font-mono); color: var(--fg-3); }
+.cdm .warn, .cdx .warn { color: var(--warn); }
+.cdr, .cds { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 400 var(--fs-ui)/1.4 var(--font-sans); color: var(--fg); }
+.cdr .md, .cdr .slt, .cdr .us, .cds .md, .cds .slt, .cds .us { font: 400 var(--fs-meta)/1.4 var(--font-mono); color: var(--fg-3); }
+.cdr > *, .cds > * { white-space: nowrap; }
+.cds { padding: 8px 14px; border: 1px dashed var(--line); border-radius: 8px; background: var(--surface); }
+.cdr .ob, .cds .ob { font: 600 var(--fs-meta)/1 var(--font-mono); color: var(--warn); }
+.cdx { display: flex; flex-direction: column; gap: 6px; font: 400 var(--fs-ui)/1.5 var(--font-sans); color: var(--fg-2); }
+.cdx h3 { margin: 6px 0 0; font: 600 var(--fs-meta)/1 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--fg-3); }
+@media (max-width: 760px) {
+  .cdg { grid-template-columns: minmax(0, 1fr) !important; }
+  .cdg > * { grid-column: auto !important; grid-row: auto !important; }
+}
+
+/* ---------- the Engines view (engines.js): one row per model with its engine, wire profile, binary, reply errors and rollback signals ---------- */
+#view-engines { overflow-y: auto; }
+.enw { display: flex; flex-direction: column; gap: 16px; padding: 20px 0 24px; }
+.enw .scroll { overflow-x: auto; }
+.ent { width: 100%; border-collapse: collapse; font: 400 var(--fs-ui)/1.4 var(--font-sans); color: var(--fg); }
+.ent th { text-align: left; padding: 6px 10px; font: 400 var(--fs-meta)/1 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--fg-3); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.ent td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.ent td.mono { font: 400 var(--fs-meta)/1.4 var(--font-mono); color: var(--fg-2); }
+.ent .warn, .enb .warn { color: var(--warn); }
+.ent .dim { color: var(--fg-3); }
+.enb { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border: 1px solid var(--warn); border-radius: 8px; font: 400 var(--fs-ui)/1.5 var(--font-sans); color: var(--fg); }
+.enb:empty { display: none; }
+@media (max-width: 760px) {
+  .ent th:nth-child(7), .ent td:nth-child(7), .ent th:nth-child(10), .ent td:nth-child(10) { display: none; }
+}
+
+
+/* ---------- the controls (controls.js, P7.6): small buttons on Cards and the one confirm dialog that shows the server's own answer ---------- */
+.ctl { height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--fg-2); font: 500 var(--fs-meta)/1 var(--font-sans); cursor: pointer; }
+.ctl:hover:not(:disabled) { color: var(--fg); border-color: var(--fg-3); }
+.ctl:disabled { opacity: .5; cursor: not-allowed; }
+.ctl:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.cdc { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font: 400 var(--fs-ui)/1.4 var(--font-sans); color: var(--fg-2); }
+.cdc input { width: 110px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--fg); font: 400 var(--fs-meta)/1 var(--font-mono); }
+.dlg-back { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, .45); }
+.dlg-back[hidden] { display: none; }
+.dlg { width: min(460px, 100%); display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--fg); box-shadow: 0 12px 40px rgba(0, 0, 0, .35); }
+.dlg h2 { margin: 0; font: 600 16px/1.3 var(--font-sans); }
+.dlg .dlg-e { margin: 0; font: 400 var(--fs-body)/1.5 var(--font-sans); color: var(--fg-2); }
+.dlg .dlg-r { margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--ink-800); font: 400 var(--fs-meta)/1.5 var(--font-mono); color: var(--fg); white-space: pre-wrap; word-break: break-word; }
+.dlg .dlg-b { display: flex; justify-content: flex-end; gap: 8px; }
+
+
+/* ---------- the phone bottom bar (decided Q6): under 640 px the nav sits fixed at the bottom, an icon above each label ---------- */
+@media (max-width: 640px) {
+  .top { -webkit-backdrop-filter: none; backdrop-filter: none; }   /* a backdrop filter makes the bar the fixed nav's containing block */
+  body { padding-bottom: calc(58px + env(safe-area-inset-bottom)); }
+  body.locked { padding-bottom: 0; }   /* the locked screen draws no nav */
+  .tail { bottom: calc(58px + env(safe-area-inset-bottom)); }   /* a sticky footer rests above the bar */
+  #chat { top: 0; bottom: calc(58px + env(safe-area-inset-bottom)); z-index: 30; }   /* above the top bar and the footer, below the bottom bar */
+  .top .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; order: 0; flex: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; min-width: 0; height: calc(58px + env(safe-area-inset-bottom)); padding: 4px 4px env(safe-area-inset-bottom); overflow: visible; background: var(--bg); border-top: 1px solid var(--line); }
+  .top .nav a, .top .nav .chatnav { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; padding: 4px 0; font: 500 11px/1 var(--font-sans); }
+  .top .nav a > span, .top .nav .chatnav > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .top .nav .ni { display: block; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .top .nav a .cnt { display: none; }
+}

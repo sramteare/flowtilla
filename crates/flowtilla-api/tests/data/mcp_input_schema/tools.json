@@ -1,0 +1,416 @@
+{
+ "source": "basalt v0.10.0 serve/frontend.py::_tool_list (openai_to_messages, anthropic_to_messages) and serve/api/responses.py::request_tools",
+ "cases": [
+  {
+   "route": "chat",
+   "name": "flat_input_schema",
+   "tools": [
+    {
+     "name": "read",
+     "description": "Read",
+     "inputSchema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "functions": [
+    {
+     "name": "read",
+     "description": "Read",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "route": "chat",
+   "name": "wrapped_input_schema",
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read",
+      "inputSchema": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   ],
+   "functions": [
+    {
+     "name": "read",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "route": "chat",
+   "name": "parameters_win_over_input_schema",
+   "tools": [
+    {
+     "name": "read",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      }
+     },
+     "inputSchema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "functions": [
+    {
+     "name": "read",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      }
+     },
+     "inputSchema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "route": "chat",
+   "name": "mixed_native_and_mcp",
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "a",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    },
+    {
+     "name": "b",
+     "inputSchema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "functions": [
+    {
+     "name": "a",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    {
+     "name": "b",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "route": "chat",
+   "name": "input_schema_null",
+   "tools": [
+    {
+     "name": "read",
+     "inputSchema": null
+    }
+   ],
+   "functions": [
+    {
+     "name": "read",
+     "parameters": null
+    }
+   ]
+  },
+  {
+   "route": "chat",
+   "name": "input_schema_string_refused",
+   "tools": [
+    {
+     "name": "read",
+     "inputSchema": "bad"
+    }
+   ],
+   "error": "tools[0] (read): \"parameters\" must be an object (the JSON schema of its parameters), not str"
+  },
+  {
+   "route": "chat",
+   "name": "input_schema_list_refused",
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read",
+      "inputSchema": [
+       1
+      ]
+     }
+    }
+   ],
+   "error": "tools[0] (read): \"parameters\" must be an object (the JSON schema of its parameters), not list"
+  },
+  {
+   "route": "chat",
+   "name": "input_schema_properties_list_refused",
+   "tools": [
+    {
+     "name": "read",
+     "inputSchema": {
+      "type": "object",
+      "properties": []
+     }
+    }
+   ],
+   "error": "tools[0] (read): \"parameters.properties\" must be an object, not list"
+  },
+  {
+   "route": "chat",
+   "name": "parameters_properties_string_refused",
+   "tools": [
+    {
+     "name": "read",
+     "parameters": {
+      "properties": "x"
+     }
+    }
+   ],
+   "error": "tools[0] (read): \"parameters.properties\" must be an object, not str"
+  },
+  {
+   "route": "chat",
+   "name": "parameters_properties_null_ok",
+   "tools": [
+    {
+     "name": "read",
+     "parameters": {
+      "type": "object",
+      "properties": null
+     }
+    }
+   ],
+   "functions": [
+    {
+     "name": "read",
+     "parameters": {
+      "type": "object",
+      "properties": null
+     }
+    }
+   ]
+  },
+  {
+   "route": "anthropic",
+   "name": "flat_input_schema",
+   "tools": [
+    {
+     "name": "read",
+     "description": "Read",
+     "inputSchema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "functions": [
+    {
+     "name": "read",
+     "description": "Read",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "route": "anthropic",
+   "name": "input_schema_wins_over_mcp",
+   "tools": [
+    {
+     "name": "read",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      }
+     },
+     "inputSchema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "functions": [
+    {
+     "name": "read",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "route": "anthropic",
+   "name": "input_schema_null",
+   "tools": [
+    {
+     "name": "read",
+     "inputSchema": null
+    }
+   ],
+   "functions": [
+    {
+     "name": "read",
+     "description": "",
+     "parameters": {}
+    }
+   ]
+  },
+  {
+   "route": "anthropic",
+   "name": "mcp_string_refused",
+   "tools": [
+    {
+     "name": "read",
+     "inputSchema": "bad"
+    }
+   ],
+   "error": "tools[0] (read): \"input_schema\" must be an object (the JSON schema of its parameters), not str"
+  },
+  {
+   "route": "anthropic",
+   "name": "mcp_properties_int_refused",
+   "tools": [
+    {
+     "name": "read",
+     "inputSchema": {
+      "properties": 3
+     }
+    }
+   ],
+   "error": "tools[0] (read): \"input_schema.properties\" must be an object, not int"
+  },
+  {
+   "route": "anthropic",
+   "name": "input_schema_properties_list_refused",
+   "tools": [
+    {
+     "name": "read",
+     "input_schema": {
+      "properties": []
+     }
+    }
+   ],
+   "error": "tools[0] (read): \"input_schema.properties\" must be an object, not list"
+  },
+  {
+   "route": "responses",
+   "name": "function_input_schema_ignored",
+   "tools": [
+    {
+     "type": "function",
+     "name": "read",
+     "inputSchema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   ],
+   "functions": [
+    {
+     "name": "read",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   ]
+  }
+ ]
+}

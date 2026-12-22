@@ -21,11 +21,11 @@ use std::time::Instant;
 use flowtilla_config::placements::GpuMode;
 
 use crate::core::state::Core;
-use crate::core::transitions::replica_generation;
+use crate::core::transitions::{model_pids, replica_generation};
 use crate::core::types::{
-    Card, CardRow, Cards, Effect, LiveTurn, LoadKind, ModelId, ModelStatus, ModelValue, ModelView, PlaceView,
-    QueuedTurn, ReplicaId, ReplicaState, ReplicaView, Reply, RequestRecord, SlotTarget, SwapView, TelemetryView,
-    TurnState, Views,
+    Card, CardRow, CardUsage, Cards, Effect, LiveTurn, LoadKind, ModelId, ModelStatus, ModelValue, ModelView,
+    PlaceView, QueuedTurn, ReplicaId, ReplicaState, ReplicaView, Reply, RequestRecord, SlotTarget, SwapView,
+    TelemetryView, TurnState, Views,
 };
 
 /// A read-only view (rules R2.9, R5): the rows the core can answer with, in one
@@ -408,6 +408,7 @@ fn card_rows(core: &Core) -> Vec<CardRow> {
     // The cards each non-hold resident stands on, and the holder each live
     // hold reserves for, as `card_state` builds them (R2.9).
     let mut residents_by: BTreeMap<Card, Vec<String>> = BTreeMap::new();
+    let mut usage_by: BTreeMap<Card, Vec<CardUsage>> = BTreeMap::new();
     for resident in &core.residents {
         // A hold is a card's holder, not its resident: it lists no name here
         // (`shown()` never returns a hold, R2.9).
@@ -416,6 +417,13 @@ fn card_rows(core: &Core) -> Vec<CardRow> {
         };
         for card in resident_cards(core, *resident).unwrap_or_default() {
             residents_by.entry(card).or_default().push(entry.name.clone());
+            if core.config.card_share {
+                usage_by.entry(card).or_default().push(CardUsage {
+                    model: entry.name.clone(),
+                    budget_mib: entry.vram_budget_mib,
+                    used_mib: used_on(core, *resident, card),
+                });
+            }
         }
     }
     let mut held_by: BTreeMap<Card, String> = BTreeMap::new();
@@ -446,6 +454,7 @@ fn card_rows(core: &Core) -> Vec<CardRow> {
             reserved_by: held_by.get(&card).cloned(),
             residents: residents_by.get(&card).cloned().unwrap_or_default(),
             last_error: core.card_errors.get(&card).cloned(),
+            usage: usage_by.get(&card).cloned().unwrap_or_default(),
             over_budget: if core.config.card_share {
                 core.over_budget
                     .get(&card)
@@ -463,6 +472,21 @@ fn card_rows(core: &Core) -> Vec<CardRow> {
             },
         })
         .collect()
+}
+
+/// What `model`'s engine processes hold on `card`, in MiB, from the last
+/// machine reading (W2): `None` with no reading, an unknown process list or
+/// an unpriced matching row, as the over-budget check reads it.
+fn used_on(core: &Core, model: ModelId, card: Card) -> Option<u64> {
+    let (snapshot, _) = core.snapshot.as_ref()?;
+    let reading = snapshot.cards.iter().find(|reading| reading.nvml_index == card)?;
+    let rows = reading.processes.as_ref()?;
+    let pids = model_pids(core, model);
+    let mut used: u64 = 0;
+    for row in rows.iter().filter(|row| pids.contains(&row.pid)) {
+        used = used.saturating_add(row.used_mib?);
+    }
+    Some(used)
 }
 
 /// The cards the model of `model` stands on (rule S6 `_cards`): a placed

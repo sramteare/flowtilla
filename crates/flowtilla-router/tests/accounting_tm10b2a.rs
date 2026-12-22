@@ -170,7 +170,8 @@ fn accounted_sequence(effects: &[Effect]) -> Vec<Accounted> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -189,7 +190,8 @@ fn resets_of(effects: &[Effect]) -> Vec<(String, u64)> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -208,7 +210,8 @@ fn generations_of(effects: &[Effect]) -> Vec<Option<Generation>> {
             | Effect::ReadRam
             | Effect::PidProbe { .. }
             | Effect::ApplyVramReserve { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }

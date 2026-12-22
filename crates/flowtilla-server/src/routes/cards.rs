@@ -99,10 +99,24 @@ async fn cards_state(shared: &Shared) -> Response {
                 .map(|row| {
                     let over_budget = if shared.cfg.card_share {
                         format!(
-                            ", \"over_budget\": [{}]",
+                            ", \"over_budget\": [{}], \"usage\": [{}]",
                             row.over_budget
                                 .iter()
                                 .map(|m| super::body::q(m))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            row.usage
+                                .iter()
+                                .map(|u| {
+                                    format!(
+                                        "{{\"model\": {}, \"budget_mib\": {}, \"used_mib\": {}}}",
+                                        super::body::q(&u.model),
+                                        u.budget_mib
+                                            .map_or("null".to_string(), |m| m.to_string()),
+                                        u.used_mib
+                                            .map_or("null".to_string(), |m| m.to_string())
+                                    )
+                                })
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         )

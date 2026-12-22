@@ -114,7 +114,7 @@ reason = "after_ready takes the post-READY set-up's eight distinct inputs; start
 [[allow]]
 path = "crates/flowtilla-engine/src/basalt/backend/life.rs"
 lints = ["clippy::disallowed_types"]
-reason = "Python's cache_lock is backend-wide state shared by concurrent CACHE CLEAR calls and deliberately survives session restarts; the tokio mutex is held only for one cache command wait, not used as router state"
+reason = "Python's cache_lock and trace_lock are backend-wide state shared by concurrent CACHE CLEAR and TRACE calls and deliberately survive session restarts; each tokio mutex is held only for one command wait, not used as router state"
 
 [[allow]]
 path = "crates/flowtilla-engine/src/basalt/backend/wire_tap.rs"
@@ -308,6 +308,11 @@ reason = "the route's unit test lives in this file's `#[cfg(test)] mod tests`: t
 path = "crates/flowtilla-server/src/routes/gates.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
 reason = "the gates' HTTP tests live in the file's `#[cfg(test)] mod tests` (in-crate: they need TestServer and raw sockets; crates/flowtilla-server/tests/** has no LC3 owner)"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/control_peer.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "the in-crate test module: a test request or response that fails to build is a test bug, so it unwraps"
 
 [[allow]]
 path = "crates/flowtilla-server/src/security.rs"

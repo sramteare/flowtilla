@@ -584,9 +584,12 @@ async fn serve(router: axum::Router) -> u16 {
         .unwrap_or_else(|err| panic!("the port it bound: {err}"))
         .port();
     tokio::spawn(async move {
-        axum::serve(listener, router)
-            .await
-            .unwrap_or_else(|err| panic!("the server serves: {err}"));
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<flowtilla_server::conn::ConnInfo>(),
+        )
+        .await
+        .unwrap_or_else(|err| panic!("the server serves: {err}"));
     });
     port
 }

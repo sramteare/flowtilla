@@ -96,6 +96,7 @@ routes = [
   "recorder",
   "routes::live",
   "routes::drain",
+  "routes::control_peer",
 ]
 
 # `body` is the shared response builder (JSON/text/error bodies, the status and
@@ -145,6 +146,7 @@ routes = [
   "routes::turn",
 ]
 "routes::control" = ["routes::body", "routes::gates"]
+"routes::cache" = ["routes::body", "routes::gates", "routes::ops"]
 "routes::ops" = [
   "routes::body",
   "routes::gates",
@@ -193,6 +195,8 @@ routes = [
 # runtime dependency and closes no cycle because `testing` reaches `routes`, not
 # `gates`). It reaches the `routes` root up-navigationally, never a handler.
 "routes::gates" = ["routes::body", "security", "testing"]
+
+"routes::control_peer" = ["conn", "media::peer", "routes::body"]
 
 # `turn` is the shared turn machinery a generation route drives (task LC2): the
 # join, the grant, the engine call under the lease, the collect and the SSE
@@ -334,7 +338,7 @@ startup = ["routes", "security", "startup::hooks", "startup::telemetry"]
 # Reaching `routes` (the root, not a specific handler) keeps it a single edge and
 # the graph acyclic. `testing`'s ancestor is the crate root, so this is NOT an
 # ancestor edge and must be listed.
-testing = ["conn", "routes"]
+testing = ["conn", "routes", "routes::control_peer"]
 # RC1b: the in-server HTTP recorder. `routes` mounts its middleware and holds
 # the `ServerConfig.recorder` handle; the recorder root owns the writer and the
 # record shape, and its submodules only reach the leave helpers below.

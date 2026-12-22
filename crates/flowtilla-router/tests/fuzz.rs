@@ -1136,7 +1136,8 @@ impl Run {
                 | Effect::PersistRamNeeds
                 | Effect::PidProbe { .. }
                 | Effect::RequestAccounted { .. }
-                | Effect::TotalsReset { .. } => {}
+                | Effect::TotalsReset { .. }
+                | Effect::SwapNote(_) => {}
             }
         }
     }
@@ -1328,7 +1329,8 @@ impl Run {
                 | Effect::ApplyVramReserve { .. }
                 | Effect::RequestAccounted { .. }
                 | Effect::TotalsReset { .. }
-                | Effect::Log { .. } => None,
+                | Effect::Log { .. }
+                | Effect::SwapNote(_) => None,
             })
             .expect("the read answers its rows");
         // The read is an oracle's read, not a reply the harness is answering:

@@ -5,9 +5,10 @@
 <meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Flowtilla</title>
-<script>/* a trailing slash on a view's path (/api-monitor/, /timeline/) would make every relative URL below resolve under it: drop it first */ (function () { var p = location.pathname, q = p.replace(/\/+$/, ""); if (q && q !== p && /^\/(api-monitor|timeline)$/.test(q)) history.replaceState(null, "", q + location.search + location.hash); })();</script>
+<script>/* a trailing slash on a view's path (/api-monitor/, /timeline/) would make every relative URL below resolve under it: drop it first */ (function () { var p = location.pathname, q = p.replace(/\/+$/, ""); if (q && q !== p && /^\/(api-monitor|timeline|cards|engines)$/.test(q)) history.replaceState(null, "", q + location.search + location.hash); })();</script>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23090B0D'/%3E%3Cpath d='M11 8h11v4h-6.5v3.5H21v4h-5.5V25H11z' fill='%23FF7A3D'/%3E%3C/svg%3E">
 <script>(function () { var K = "flowtilla.theme", d = document.documentElement, m = matchMedia("(prefers-color-scheme: light)"); function pref() { var p = null; try { p = localStorage.getItem(K); } catch (_) {} return p === "light" || p === "dark" ? p : "system"; } function apply() { var p = pref(); d.dataset.theme = p === "system" ? (m.matches ? "light" : "dark") : p; } apply(); if (m.addEventListener) m.addEventListener("change", apply); else if (m.addListener) m.addListener(apply); window.BTTheme = { pref: pref, set: function (p) { try { if (p === "system") localStorage.removeItem(K); else localStorage.setItem(K, p); } catch (_) {} apply(); } }; })();</script>
+<script>/* the storage keys moved from "basalt.*" to "flowtilla.*": copy any old one forward once, then drop it */ (function () { ["localStorage", "sessionStorage"].forEach(function (name) { try { var s = window[name], old = []; for (var i = 0; i < s.length; i++) { var k = s.key(i); if (k && k.indexOf("basalt.") === 0) old.push(k); } old.forEach(function (k) { var n = "flowtilla." + k.slice(7); if (s.getItem(n) === null) s.setItem(n, s.getItem(k)); s.removeItem(k); }); } catch (_) {} }); })();</script>
 <link rel="preload" href="fonts/geist-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/geist-mono-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="web/app.css">
@@ -34,6 +35,9 @@
 <script defer src="web/app.js"></script>
 <script defer src="web/monitor.js"></script>
 <script defer src="web/timeline.js"></script>
+<script defer src="web/controls.js"></script>
+<script defer src="web/cards.js"></script>
+<script defer src="web/engines.js"></script>
 <script defer src="web/shell.js"></script>
 </head>
 <body>
@@ -134,6 +138,21 @@
   </section>
 </main>
 
+<main id="view-cards" tabindex="-1" aria-label="Cards" data-i18n-aria-label="cards.title" hidden>
+  <section class="cdw">
+    <div class="cdg" id="cd-grid"></div>
+    <div class="cdx" id="cd-rest"></div>
+    <div class="cdc" id="cd-ctl"></div>
+  </section>
+</main>
+
+<main id="view-engines" tabindex="-1" aria-label="Engines" data-i18n-aria-label="eng.title" hidden>
+  <section class="enw">
+    <div class="enb" id="en-banner"></div>
+    <div class="scroll"><div id="en-table"></div></div>
+  </section>
+</main>
+
 <!-- always on screen: the newest log line (opens Logs) and the session totals -->
 <footer class="tail" id="foot-console">
   <button type="button" class="ticker" id="ticker" title="Open the logs (L)" data-i18n-title="static.main.openLogsTitle"><span id="ticker-t"></span></button>
@@ -147,6 +166,14 @@
 
 <footer class="tail" id="foot-timeline" hidden>
   <span class="grow" data-i18n="tl.footer">Swap events from the router's events files</span>
+</footer>
+
+<footer class="tail" id="foot-cards" hidden>
+  <span class="grow" data-i18n="cards.footer">Cards from /v1/cards and the state stream</span>
+</footer>
+
+<footer class="tail" id="foot-engines" hidden>
+  <span class="grow" data-i18n="eng.footer">Engines from /metrics per model and /v1/rollback_signals</span>
 </footer>
 
 </body>

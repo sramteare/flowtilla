@@ -136,7 +136,8 @@ fn ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -169,7 +170,8 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 
@@ -196,7 +198,8 @@ fn fails(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -216,7 +219,8 @@ fn grants(effects: &[Effect]) -> Vec<(TurnId, ReplicaId)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -235,7 +239,8 @@ fn kills(effects: &[Effect]) -> Vec<u32> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -255,7 +260,8 @@ fn logged(effects: &[Effect], needle: &str) -> Vec<String> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -273,7 +279,8 @@ fn unload_result(effects: &[Effect]) -> Option<OpResult> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 
@@ -321,7 +328,8 @@ fn opening_of(effects: &[Effect]) -> Option<(OpId, OpKind)> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 

@@ -198,7 +198,8 @@ pub(crate) fn place_step(core: &mut Core, now: Instant) -> Vec<Effect> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         });
         let answered_ok = booking_effects.iter().any(|effect| {
             matches!(

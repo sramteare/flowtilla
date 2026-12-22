@@ -293,7 +293,7 @@ if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatS
 
 const BTChat = typeof document === "undefined" ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p);
-  const KEY = "basalt.chat";
+  const KEY = "flowtilla.chat";
   const get = k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } };
   const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (_) { /* private mode */ } };
   let S = { msgs: [], think: true, ctx: false, open: false, draft: "" };
@@ -503,12 +503,12 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     frame = requestAnimationFrame(() => {
       const near = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
       const loc = S.msgs.length ? localeSig() : "";
-      patch(S.msgs.length ? turns().map(g => msgHtml(g, loc)) : [`<p class="nil">${chatEsc(t("chat.empty"))}</p>`]);
+      patch(S.msgs.length ? turns().map(g => msgHtml(g, loc)) : [`<p class="nil">${chatEsc((target() ? t("chat.emptyTo", { model: target() }) : t("chat.empty")))}</p>`]);
       if (follow && near) log.scrollTop = log.scrollHeight;
       usage(); buddy();
     });
   }
-  const key = () => (typeof BTLock !== "undefined" && BTLock ? BTLock.key() : get("basalt.key")) || "";
+  const key = () => (typeof BTLock !== "undefined" && BTLock ? BTLock.key() : get("flowtilla.key")) || "";
   const auth = () => key() ? { Authorization: `Bearer ${key()}` } : {};
   const on = () => S.ctx;
   // run one tool call: live_state here; a failure is the result the model reads
@@ -544,7 +544,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     el.textContent = max ? `~${kfmt(used)} / ${kfmt(max)}` : used ? `~${kfmt(used)}` : "";
   }
   const clock = () => { const d = new Date(), p = x => String(x).padStart(2, "0"); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
-  const snapshot = () => chatSnapshot(chatSnapshotInput(BTBar.snapshot(), get("basalt.bench"), clock(), sending || target()));
+  const snapshot = () => chatSnapshot(chatSnapshotInput(BTBar.snapshot(), get("flowtilla.bench"), clock(), sending || target()));
   function chrome() {
     buddy();                                          // the Assistant switched on or off: the buddy comes and goes with it
     const th = root.querySelector("[data-think]"), tl = t(S.think ? "chat.thinkOn" : "chat.thinkOff");
@@ -573,6 +573,10 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       + (picking ? `<div class="pp sm" role="menu" aria-label="${label}">${opts.map(m => `<button type="button" class="mi" role="menuitemradio" aria-checked="${m.id === model}" data-pm="${chatEsc(m.id)}"${m.asleep ? ` aria-label="${chatEsc(`${m.id}, ${t("ui.asleep")}`)}"` : ""}>`
         + `<span class="tx"><span>${chatEsc(m.id)}</span></span>${m.asleep ? ZZZ : ""}${m.id === model ? CHECK : ""}</button>`).join("")}</div>` : "");
     if (pk._h !== h) { pk.innerHTML = h; pk._h = h; }     // a frame that changes nothing keeps the menu's focus
+    const box = root && root.querySelector("textarea");
+    if (box) box.placeholder = model ? t("chat.placeholderTo", { model }) : t("chat.placeholder");
+    const nil = !S.msgs.length && root && root.querySelector(".clog .nil");   // the empty chat names the model the header names
+    if (nil) nil.textContent = model ? t("chat.emptyTo", { model }) : t("chat.empty");
   }
   // a state frame: a picked model that is no longer loaded gives way to the default, and the header follows
   function sync() {
@@ -674,6 +678,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       + `<div class="cin"><div class="cbox"><textarea rows="1" data-i18n-aria-label="chat.message" data-i18n-placeholder="chat.placeholder"></textarea></div><button type="button" class="btn sm" data-send></button></div><div class="copt"><button type="button" class="tg" data-think aria-pressed="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .5 6.6A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.5 6.6A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span data-i18n="chat.thinking"></span></button><button type="button" class="tg" data-ctx aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.48 9.21L22.11 10.72L22.11 13.76L19.48 15.27L16.85 13.76L16.85 10.72Z M15.74 15.69L18.37 17.20L18.37 20.24L15.74 21.75L13.12 20.24L13.12 17.20Z M8.26 15.69L10.88 17.20L10.88 20.24L8.26 21.75L5.63 20.24L5.63 17.20Z M4.52 9.21L7.15 10.72L7.15 13.76L4.52 15.27L1.89 13.76L1.89 10.72Z M8.26 2.73L10.88 4.24L10.88 7.28L8.26 8.79L5.63 7.28L5.63 4.24Z M15.74 2.73L18.37 4.24L18.37 7.28L15.74 8.79L13.12 7.28L13.12 4.24Z" stroke-linejoin="round"/><path d="M12.00 9.21L14.62 10.72L14.62 13.76L12.00 15.27L9.38 13.76L9.38 10.72Z" fill="currentColor" stroke-linejoin="round"/></svg><span data-i18n="chat.assistant"></span></button><span class="grow"></span><span class="cu" data-i18n-title="chat.ctxUse"></span></div>`;
     document.body.append(root);
     BTI18N.apply(root);
+    header();
     log = root.querySelector(".clog"); ta = root.querySelector("textarea");
     ta.value = S.draft || "";
     ta.addEventListener("input", () => { S.draft = ta.value; save(); resize(); usage(); });

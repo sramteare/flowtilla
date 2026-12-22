@@ -113,7 +113,8 @@ fn load_op(effects: &[Effect]) -> Option<(OpId, ReplicaId)> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 

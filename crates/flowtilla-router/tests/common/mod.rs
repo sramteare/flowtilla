@@ -234,7 +234,8 @@ pub fn cards_view(driver: &mut Driver) -> Vec<CardRow> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .expect("the GET answers its rows")
 }
@@ -254,7 +255,8 @@ pub fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -292,7 +294,8 @@ fn started_op(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     }
 }
 
@@ -318,7 +321,8 @@ fn log_line(effect: &Effect) -> Option<&str> {
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
-        | Effect::TotalsReset { .. } => None,
+        | Effect::TotalsReset { .. }
+        | Effect::SwapNote(_) => None,
     }
 }
 
@@ -401,7 +405,8 @@ pub fn started_op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 
@@ -418,7 +423,8 @@ pub fn unload_result(effects: &[Effect]) -> Option<OpResult> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     })
 }
 
@@ -439,7 +445,8 @@ fn turns(effects: &[Effect]) -> Vec<(TurnId, Option<Outcome>)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => {}
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => {}
         }
     }
     found
@@ -492,7 +499,8 @@ pub fn killed(effects: &[Effect]) -> Vec<u32> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }

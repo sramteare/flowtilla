@@ -128,7 +128,8 @@ fn op_of(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     }
 }
 
@@ -150,7 +151,8 @@ fn grant_of(effect: &Effect) -> Option<(TurnId, ReplicaId)> {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     }
 }
 
@@ -169,7 +171,8 @@ fn fails(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::ApplyVramReserve { .. }
             | Effect::RequestAccounted { .. }
             | Effect::TotalsReset { .. }
-            | Effect::Log { .. } => None,
+            | Effect::Log { .. }
+            | Effect::SwapNote(_) => None,
         })
         .collect()
 }
@@ -191,7 +194,8 @@ fn log_of(effect: &Effect) -> Option<String> {
         | Effect::PidProbe { .. }
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
-        | Effect::TotalsReset { .. } => None,
+        | Effect::TotalsReset { .. }
+        | Effect::SwapNote(_) => None,
     }
 }
 
@@ -771,7 +775,8 @@ fn a_swap_opening_on_a_parked_replica_carries_its_wake_credit() {
         | Effect::ApplyVramReserve { .. }
         | Effect::RequestAccounted { .. }
         | Effect::TotalsReset { .. }
-        | Effect::Log { .. } => None,
+        | Effect::Log { .. }
+        | Effect::SwapNote(_) => None,
     });
     assert_eq!(credit, Some(2048), "the load carries the wake credit");
     assert!(

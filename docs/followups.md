@@ -2,6 +2,10 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Control POST peer gate (2026-12-21, P7.6)
+
+- With no API key, a control POST from a non-loopback socket peer now answers 403 before the route; a loopback peer is served as today, and setting an API key leaves the existing key gate unchanged. This goes beyond Basalt v0.10.0's `serve/handler.py::make_handler` `Handler._authorized`, which lets every peer through with no key. Behind a reverse proxy on the same host every peer is loopback, so set an API key in that setup. Live binds remain `127.0.0.1`, so no live bind changes.
+
 ## Placed holds (2026-12-21)
 
 - Beyond parity (P6.10 slice 1): Python has no placed reserve. A placed hold takes only free or idle cards, never
@@ -665,3 +669,9 @@ Test dependencies
   are parsed but nothing reads them since T3.2 deleted the engine `Capabilities` fields they fed (production never read
   those). Config-schema lane: delete the keys (with a deprecation warning for files that set them), or give them a reader.
   — open
+
+## answer_now by /api/monitor id: beyond parity (2026-12-21, P7.6)
+
+- The web Cards page's Answer now names a request by the `id` it reads from `/api/monitor`. Basalt v0.10.0 (0db0a4faa) never does this: its console sends no answer_now, its monitor ids are `uuid4().hex[:12]`, and `LiveRequests._find` (`serve/live.py`) matches only the response id, then the newest client id.
+- Flowtilla's live registry also keeps the monitor row id (`LiveRegistry::set_monitor_id`, `routes/live.rs`). A lookup that matches a monitor id and more than one live request by any key answers 409 `ambiguous_request`. Lookups no monitor id matches keep Python's rule exactly.
+- Open: if Basalt adds a console answer_now, check which id it sends and align.

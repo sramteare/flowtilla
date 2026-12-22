@@ -56,7 +56,7 @@
 //! the POST routes that neither join a turn nor start an engine -
 //! `/v1/messages/count_tokens` (tokenizer only), the unload routes (they
 //! end an engine), `/sleep` and `/wake`, `/v1/cards`, `/v1/vram`,
-//! `/v1/trace`, `/v1/answer_now`, and `/tokenize`, `/detokenize`,
+//! `/v1/trace`, `/v1/cache/clear`, `/v1/answer_now`, and `/tokenize`, `/detokenize`,
 //! `/apply-template`. `routes/status.rs`'s test rig joins a turn directly
 //! against a handle; it is not a route and needs no gate.
 //!

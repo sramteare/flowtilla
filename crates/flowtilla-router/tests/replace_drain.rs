@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use flowtilla_router::core::state::{Config, Model, Placement, ReplaceKind, Replica};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, ModelId, Need, OpId, OpKind, OpResult, PlacementId, ReplicaId, ReplicaState, Turn, TurnId,
-    TurnKind, TurnState, Unload,
+    Card, Effect, Event, ModelId, Need, OpId, OpKind, OpResult, PlacementId, ReplicaId, ReplicaState, SwapNote, Turn,
+    TurnId, TurnKind, TurnState, Unload,
 };
 use flowtilla_router::driver::Driver;
 
@@ -191,6 +191,20 @@ fn logged_count(driver: &Driver, needle: &str) -> usize {
         .count()
 }
 
+/// The swap notes (W3) among the driver's effects, in order.
+fn notes(effects: &[Effect]) -> Vec<SwapNote> {
+    effects
+        .iter()
+        .filter_map(|effect| {
+            if let Effect::SwapNote(note) = effect {
+                Some(note.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 /// The setup every test runs on: Q resident on card 1 first, then D - which
 /// lands on `[0]` because `[0, 1]` clashes with Q - then Q unloads, so
 /// `[0, 1]` is free and D stands on the less preferred placement.
@@ -338,6 +352,19 @@ fn a_request_for_the_preferred_card_cancels_the_drain() {
     );
     assert!(driver.core().replacing.is_empty(), "the drain is cancelled");
     assert!(logged(&driver, "drain cancelled:"), "the cancellation is logged");
+    let cancels: Vec<SwapNote> = notes(driver.effects())
+        .into_iter()
+        .filter(|note| note.kind == "drain_cancelled")
+        .collect();
+    assert_eq!(cancels.len(), 1, "one drain-cancelled note: {cancels:?}");
+    assert_eq!(cancels[0].model, "D");
+    assert_eq!(cancels[0].cards, "");
+    assert_eq!(cancels[0].for_model, "");
+    assert!(
+        cancels[0].message.starts_with("D: drain cancelled:"),
+        "{}",
+        cancels[0].message
+    );
     assert_eq!(active(&driver, d), Some(d_placements[1]), "D still stands on [0]");
     assert!(!unload_started(&driver, d), "D's engine was never ended");
     for turn in [queued1, queued2] {

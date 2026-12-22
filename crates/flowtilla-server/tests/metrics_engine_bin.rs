@@ -4,6 +4,7 @@
 //! has one, and holds no such key when it has none (the generic adapter's
 //! OpenAI-compatible child): Python's engine block has no such key, so every
 //! corpus case - whose input carries none - assembles exactly as before.
+//! The backend kind is carried too, so a page can name the engine without guessing.
 
 #![allow(
     clippy::doc_markdown,
@@ -106,6 +107,30 @@ fn engine_bin_of_a_model_reaches_its_engine_block() {
         engine.get("engine_bin").is_none(),
         "no binary, no engine_bin key: {engine}"
     );
+}
+
+#[test]
+fn the_engine_block_carries_the_backend_word_only_when_the_input_has_one() {
+    let mut input = two_service_input();
+    input["services"][0]["engine"]["backend"] = json!("basalt");
+    input["services"][1]["engine"]["backend"] = json!("openai_child");
+    let engine = engine_of(&input, "model-a");
+    assert_eq!(
+        engine["backend"],
+        json!("basalt"),
+        "the first model's backend: {engine}"
+    );
+    let engine = engine_of(&input, "model-b");
+    assert_eq!(
+        engine["backend"],
+        json!("openai_child"),
+        "the second model's backend: {engine}"
+    );
+    let plain = two_service_input();
+    let engine = engine_of(&plain, "model-a");
+    assert!(engine.get("backend").is_none(), "no backend, no key: {engine}");
+    let engine = engine_of(&plain, "model-b");
+    assert!(engine.get("backend").is_none(), "no backend, no key: {engine}");
 }
 
 /// The wrong type at the input's `engine_bin` is the parse's error, naming
