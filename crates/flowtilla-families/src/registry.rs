@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use crate::deepseek41::engines::basalt::DEEPSEEK41;
 use crate::ernie55::engines::basalt::ERNIE55;
 use crate::gemma4::engines::basalt::GEMMA4;
+use crate::glm5next::engines::basalt::GLM5NEXT;
 use crate::mistral5::engines::basalt::MISTRAL5;
 use crate::museglimmer::engines::basalt::MUSEGLIMMER;
 use crate::qwen::engines::basalt::QWEN;
@@ -18,11 +19,20 @@ use crate::qwen4::engines::basalt::QWEN4;
 /// The ported families, in selection order: named architectures first, then
 /// Qwen4 before Qwen, so Qwen4's template probe runs only for Qwen
 /// architectures.
-pub static FAMILIES: &[&dyn DynFamily] = &[&DEEPSEEK41, &ERNIE55, &GEMMA4, &MISTRAL5, &MUSEGLIMMER, &QWEN4, &QWEN];
+pub static FAMILIES: &[&dyn DynFamily] = &[
+    &DEEPSEEK41,
+    &ERNIE55,
+    &GEMMA4,
+    &GLM5NEXT,
+    &MISTRAL5,
+    &MUSEGLIMMER,
+    &QWEN4,
+    &QWEN,
+];
 
 /// Known to Python, not ported here (refuses that model only). The
 /// engine's list.
-pub const NOT_PORTED: &[&str] = &["glm5next", "glm5-next", "hy4flash", "hy_v4_flash", "inkling2"];
+pub const NOT_PORTED: &[&str] = &["hy4flash", "hy_v4_flash", "inkling2"];
 
 /// The family selected for a pack, and how it was chosen.
 pub struct Selected {
