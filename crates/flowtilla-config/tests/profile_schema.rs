@@ -409,13 +409,22 @@ fn the_four_builtins_parse() {
 /// flowtilla-only: an openai_child model can name a built-in without a profiles section.
 #[test]
 fn a_builtin_is_named_without_a_profiles_section() {
-    let obj = json!({
-        "version": 2,
-        "models": [{"model": "m.basalt", "alias": "V", "backend": "openai_child", "profile": "vllm"}]
-    });
-    let cfg = loaded("builtin_without_profiles", &obj);
-    assert!(cfg.profiles.is_empty());
-    assert_eq!(cfg.models[0].profile, profile::builtin("vllm"));
+    let mut vllm_cfg = None;
+    for name in ["llama_server", "vllm", "sglang", "maya"] {
+        let obj = json!({
+            "version": 2,
+            "models": [{"model": "m.basalt", "alias": "V", "backend": "openai_child", "profile": name}]
+        });
+        let cfg = loaded(&format!("builtin_{name}"), &obj);
+        assert!(cfg.profiles.is_empty());
+        assert_eq!(cfg.models[0].profile, profile::builtin(name));
+        let it = cfg.models[0].profile.as_ref().expect("the built-in profile");
+        assert_eq!(it.name, name, "wrong built-in profile name for {name}");
+        if name == "vllm" {
+            vllm_cfg = Some(cfg);
+        }
+    }
+    let cfg = vllm_cfg.expect("the vllm built-in case");
     let it = cfg.models[0].profile.as_ref().expect("the built-in profile");
     assert_eq!(it.argv[0], "vllm");
     assert_eq!(cfg.models[0].card_index, CardIndexSpace::Nvml);
@@ -432,6 +441,22 @@ fn the_files_own_profile_beats_a_builtin() {
     assert_eq!(it.argv[0], "llama-server");
     assert_ne!(cfg.models[0].profile, profile::builtin("vllm"));
     assert_eq!(cfg.models[0].card_index, CardIndexSpace::Cuda);
+}
+
+/// flowtilla-only: a file with its own "profiles" section still reaches a built-in it does not define.
+#[test]
+fn a_builtin_is_reached_beside_the_files_own_profiles() {
+    let mut obj = llama();
+    obj["models"]
+        .as_array_mut()
+        .expect("the model list")
+        .push(json!({"model": "s.basalt", "alias": "S", "backend": "openai_child", "profile": "sglang"}));
+    let cfg = loaded("builtin_beside_own_profiles", &obj);
+    assert_eq!(cfg.profiles.len(), 1);
+    assert!(cfg.profiles.contains_key("llama"));
+    let it = cfg.models[0].profile.as_ref().expect("the file's profile");
+    assert_eq!(it.argv[0], "llama-server");
+    assert_eq!(cfg.models[1].profile, profile::builtin("sglang"));
 }
 
 /// flowtilla-only: an unknown name is refused when no profiles section exists.
