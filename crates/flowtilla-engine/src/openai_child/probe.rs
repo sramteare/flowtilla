@@ -26,7 +26,7 @@ use bytes::Bytes;
 use flowtilla_config::profile::{Endpoint, HealthProbe, SleepCalls};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::client::conn::http1::handshake;
-use hyper::header::HOST;
+use hyper::header::{CONTENT_TYPE, HOST};
 use hyper::{Method, Request};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
@@ -87,7 +87,14 @@ enum Stopped {
 /// GET or POST `path` on `addr` with an empty body under one `bound`: the
 /// status always arrives, and `body` says whether the reply's body is read
 /// with it ([`Body::Read`]) or left alone ([`Body::None`]).
-async fn exchange(addr: SocketAddr, method: Method, path: &str, bound: Duration, body: Body) -> Stopped {
+async fn exchange(
+    addr: SocketAddr,
+    method: Method,
+    path: &str,
+    bound: Duration,
+    body: Body,
+    payload: Option<(&str, Bytes)>,
+) -> Stopped {
     let step = async {
         let stream = TcpStream::connect(addr).await;
         let stream = match stream {
@@ -102,12 +109,18 @@ async fn exchange(addr: SocketAddr, method: Method, path: &str, bound: Duration,
         let _driver = AbortOnDrop(tokio::spawn(async move {
             let _ = conn.await;
         }));
-        let request = match Request::builder()
+        let (content_type, payload) = match payload {
+            Some((content_type, body)) => (Some(content_type), body),
+            None => (None, Bytes::new()),
+        };
+        let mut builder = Request::builder()
             .method(method)
             .uri(path)
-            .header(HOST, addr.to_string())
-            .body(Full::new(Bytes::new()))
-        {
+            .header(HOST, addr.to_string());
+        if let Some(content_type) = content_type {
+            builder = builder.header(CONTENT_TYPE, content_type);
+        }
+        let request = match builder.body(Full::new(payload)) {
             Ok(r) => r,
             Err(e) => return Stopped::Broken(format!("cannot build the request: {e}")),
         };
@@ -166,7 +179,7 @@ fn truncated(body: &[u8]) -> String {
 #[must_use]
 pub async fn health(addr: SocketAddr, probe: &HealthProbe, bound: Duration) -> Health {
     let path = probe.path.clone();
-    match exchange(addr, Method::GET, &path, bound, Body::None).await {
+    match exchange(addr, Method::GET, &path, bound, Body::None, None).await {
         Stopped::Reply { status, .. } => {
             if status == probe.ready_status {
                 Health::Ready
@@ -193,17 +206,14 @@ fn whole_secs(bound: Duration) -> u64 {
     u64::try_from(bound.as_micros().div_ceil(1_000_000)).unwrap_or(u64::MAX)
 }
 
-/// The one request/response shape the four calls share: exchange, then map
-/// the way out to `op`'s [`EngineError`]s and hand the 200 body to `parse`.
-async fn call_parsed<T>(
+fn map_stopped<T>(
     addr: SocketAddr,
-    method: Method,
-    path: &str,
+    stopped: Stopped,
     op: &'static str,
     bound: Duration,
-    parse: impl FnOnce(&[u8]) -> Result<T, EngineError>,
+    reply: impl FnOnce(u16, Vec<u8>) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
-    match exchange(addr, method, path, bound, Body::Read).await {
+    match stopped {
         Stopped::TimedOut => Err(EngineError::TimedOut {
             op,
             after_s: whole_secs(bound),
@@ -223,13 +233,69 @@ async fn call_parsed<T>(
             kind: op.to_string(),
             message: format!("the reply is larger than {} MiB", MAX_BODY / (1024 * 1024)),
         }),
-        Stopped::Reply { status, body } if status != 200 => Err(EngineError::Failed {
-            status: Some(status),
-            kind: op.to_string(),
-            message: truncated(&body),
-        }),
-        Stopped::Reply { body, .. } => parse(&body),
+        Stopped::Reply { status, body } => reply(status, body),
     }
+}
+
+/// The one request/response shape the four calls share: exchange, then map
+/// the way out to `op`'s [`EngineError`]s and hand the 200 body to `parse`.
+async fn call_parsed<T>(
+    addr: SocketAddr,
+    method: Method,
+    path: &str,
+    op: &'static str,
+    bound: Duration,
+    parse: impl FnOnce(&[u8]) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    map_stopped(
+        addr,
+        exchange(addr, method, path, bound, Body::Read, None).await,
+        op,
+        bound,
+        |status, body| {
+            if status == 200 {
+                parse(&body)
+            } else {
+                Err(EngineError::Failed {
+                    status: Some(status),
+                    kind: op.to_string(),
+                    message: truncated(&body),
+                })
+            }
+        },
+    )
+}
+
+/// POST `body` to `path` and return the reply's status and body whatever the
+/// status (P6.10 slice 2a: the services' pass-through).
+///
+/// # Errors
+/// The same mapping as [`call_parsed`] for a timeout, a refused or broken
+/// connection and an over-cap body, with `kind: "forward"`; never for a
+/// non-200 status, which is passed through.
+pub async fn post_through(
+    addr: SocketAddr,
+    path: &str,
+    content_type: &str,
+    body: Vec<u8>,
+    bound: Duration,
+) -> Result<(u16, Vec<u8>), EngineError> {
+    let op = "forward";
+    map_stopped(
+        addr,
+        exchange(
+            addr,
+            Method::POST,
+            path,
+            bound,
+            Body::Read,
+            Some((content_type, Bytes::from(body))),
+        )
+        .await,
+        op,
+        bound,
+        |status, body| Ok((status, body)),
+    )
 }
 
 /// GET `endpoint.path` and read the engine's slot table ([`parse_slots`]
