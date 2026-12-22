@@ -26,7 +26,7 @@ _pin_spec.loader.exec_module(_pin_mod)
 _pin_mod.require_pin(__file__)
 
 REPO = Path(__file__).resolve().parents[1]
-HERE = REPO / "crates/flowtilla-engine/tests/data/basalt"
+OUT_DIR = REPO / "crates/flowtilla-engine/tests/data/basalt"
 GEN_REL = "tools/basalt_wire_goldens_fixtures.py"
 COMMAND = (
     "BASALT/.venv/bin/python -I "
@@ -519,7 +519,7 @@ def main():
         bad = []
         for name, obj in files.items():
             want = render(obj)
-            path = os.path.join(HERE, name)
+            path = os.path.join(OUT_DIR, name)
             try:
                 with open(path, encoding="utf-8") as fh:
                     got = fh.read()
@@ -536,7 +536,7 @@ def main():
 
     for name, obj in files.items():
         text = render(obj)
-        with open(os.path.join(HERE, name), "w", encoding="utf-8") as fh:
+        with open(os.path.join(OUT_DIR, name), "w", encoding="utf-8") as fh:
             fh.write(text)
         print(f"wrote {name}: {len(obj['cases'])} cases, {text.count(chr(10))} lines")
 

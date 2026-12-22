@@ -8,8 +8,14 @@ import random
 import struct
 import sys
 from pathlib import Path
+import importlib.util as _pin_importlib
+sys.dont_write_bytecode = True
+_pin_spec = _pin_importlib.spec_from_file_location("goldens_pin", Path(__file__).resolve().parent / "goldens" / "pin.py")
+_pin_mod = _pin_importlib.module_from_spec(_pin_spec)
+_pin_spec.loader.exec_module(_pin_mod)
+_pin_mod.require_pin(__file__)
 
-OUTPUT = (
+OUT = (
     Path(__file__).resolve().parent.parent
     / "crates/flowtilla-models/tests/data/pyfmt_g9/cases.json"
 )
@@ -81,14 +87,14 @@ def main():
     rows = generate()
     text = json.dumps(rows, indent=2) + "\n"
     if args.check:
-        if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != text:
-            print(f"{OUTPUT} is out of date", file=sys.stderr)
+        if not OUT.exists() or OUT.read_text(encoding="utf-8") != text:
+            print(f"{OUT} is out of date", file=sys.stderr)
             return 1
-        print(f"{OUTPUT}: up to date ({len(rows)} rows)")
+        print(f"{OUT}: up to date ({len(rows)} rows)")
         return 0
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(text, encoding="utf-8")
-    print(f"wrote {OUTPUT} ({len(rows)} rows)")
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(text, encoding="utf-8")
+    print(f"wrote {OUT} ({len(rows)} rows)")
     return 0
 
 
