@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -83,10 +84,28 @@ class FixtureTests(unittest.TestCase):
         for model in config["models"]:
             self.assertEqual(model["model"], self.paths["pack"])
 
+        alpha, beta = config["models"]
+        self.assertEqual(
+            alpha["placements"][0], {"gpu": [0, 1], "gpu-mode": "split"}
+        )
+        self.assertEqual(beta["placements"][0], {"gpu": 1})
+        self.assertEqual(alpha["vram-budget-mib"], 40000)
+        self.assertEqual(beta["vram-budget-mib"], 40000)
+
         lines = Path(self.paths["events"]).read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 3)
         for line in lines:
             self.assertEqual(json.loads(line)["event"], "note")
+
+    def test_fake_hardware_staged(self):
+        self.assertTrue(Path(self.paths["hw_dir"], "libnvidia-ml.so.1").exists())
+        self.assertTrue(
+            os.access(Path(self.paths["hw_dir"], "nvidia-smi"), os.X_OK)
+        )
+        state = json.loads(Path(self.paths["hw_state"]).read_text(encoding="utf-8"))
+        self.assertEqual(len(state["cards"]), 2)
+        for card in state["cards"]:
+            self.assertEqual(card["total_mib"], 98304)
 
 
 if __name__ == "__main__":

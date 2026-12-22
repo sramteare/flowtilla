@@ -84,6 +84,13 @@ swap line, slots grouped per model, then the kept panel.
 | 11:54:22 engine basalt batch: slot 3 takes 71734 tokens | 10 req 635k ...           |  footer (kept)
 ```
 
+**As built (2026-12-21, after the gallery review).** The page opens with the totals block: DECODE and PREFILL tok/s
+summed over every model and card, busy, queue and ready, always shown (0 when idle). The model table, GPU line, swap
+line and slots follow it, then the kept hero (the shown model's Decode and Prefill charts, and the Experts map). The hero
+is not drawn while no model is loaded (no screen saver). Its Experts column shows only while a MoE model is loaded, and
+never at phone width. At phone width Share is in the "..." menu and the wordmark comes first, and the footer sits at the
+page's end, so it never covers the content above the bottom bar.
+
 **Model tags.** Every configured model gets one letter, assigned as llm-stats' `router_tags` does: in `/v1/models`
 order, the first letter of the name, else its next unused letter, else a digit. Each tag gets one of llm-stats' four
 Okabe-Ito colours (`TAG_COLORS`), in that order. The tag stands for the model on every page: the table, the GPU line, the
@@ -337,7 +344,20 @@ Added the same day (P7.8b):
 - an unload while 12 requests run is refused with `model_busy`, shown in the dialog;
 - the Overview's header and model table equal `llm-stats --once` on the same router once it is idle. llm-stats is not in this repo: set `LLM_STATS` or have it on `PATH`, else the check is reported as skipped. This check found that the Overview showed a not-loaded model's old rates; it now dashes them as llm-stats does.
 
-Each new check was planted and failed, and nothing else did. Not checked yet: the `?` key list (not built) and the `L` key.
+Each new check was planted and failed, and nothing else did.
+
+**Two scenes, fake GPUs (2026-12-21).** The router runs on two fake 96 GB GPUs (`tools/shadow/fakehw`: a fake NVML library
+and `nvidia-smi`), so the pages never show this machine's cards. The models carry placements and VRAM budgets. Every
+page is shot in two scenes:
+
+- idle: nothing loaded;
+- busy: ui-alpha split over cards 0 and 1, ui-beta on card 1, four requests kept running, and the swaps their loads logged.
+
+Checks added with them, per scene: the totals block is the page's first visible block and shows the four figures; no
+Experts column and no screen saver while no MoE model is loaded, or on a phone; at phone width the footer sits after the
+view, and the top bar shows the wordmark first with Share in the "..." menu; in the busy scene the decode total is above 0.
+The busy scene found that the GPU line's chips drew light letters on their tag colour in the dark theme (fixed). Not
+checked yet: the `?` key list (not built) and the `L` key.
 
 ## 7. Decided (the user, 2026-12-21)
 

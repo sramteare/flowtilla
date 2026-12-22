@@ -262,16 +262,19 @@ function writeOutputs() {
     return `<tr><td>${escapeHtml(check.name)}</td><td>${mark}</td><td>${escapeHtml(check.detail)}</td></tr>`;
   }).join("\n");
   const gallery = pages.map((page) => {
-    const figures = [];
-    for (const viewport of viewports) {
-      for (const theme of themes) {
-        const file = `${page.name}-${theme}-${viewport.name}.png`;
-        if (!shots.includes(file)) continue;
-        const caption = `${theme} ${viewport.name}`;
-        figures.push(`<figure><img src="shots/${escapeHtml(file)}" width="320" alt="${escapeHtml(`${page.name} ${caption}`)}"><figcaption>${escapeHtml(caption)}</figcaption></figure>`);
+    const scenes = ["idle", "busy"].map((scene) => {
+      const figures = [];
+      for (const viewport of viewports) {
+        for (const theme of themes) {
+          const file = `${page.name}-${theme}-${viewport.name}-${scene}.png`;
+          if (!shots.includes(file)) continue;
+          const caption = `${theme} ${viewport.name} ${scene}`;
+          figures.push(`<figure><img src="shots/${escapeHtml(file)}" width="320" alt="${escapeHtml(`${page.name} ${caption}`)}"><figcaption>${escapeHtml(caption)}</figcaption></figure>`);
+        }
       }
-    }
-    return `<h2>${escapeHtml(page.name)}</h2>\n<div>${figures.join("\n")}</div>`;
+      return `<h3>${escapeHtml(scene)}</h3>\n<div>${figures.join("\n")}</div>`;
+    }).join("\n");
+    return `<h2>${escapeHtml(page.name)}</h2>\n${scenes}`;
   }).join("\n");
   const html = `<!doctype html>
 <html>
@@ -412,59 +415,88 @@ try {
     await cdp.send(`${domain}.enable`, {}, pageSession);
   }
 
-  for (const viewport of viewports) {
-    for (const theme of themes) {
-      for (const page of pages) {
-        await navigate(page.path, viewport, theme);
-        const scan = await evaluate(CONTRAST_SCAN);
-        record(`contrast ${page.name} ${theme} ${viewport.name}`, scan.bad.length === 0, scan.bad.length ? scan.bad.slice(0, 3).join(" | ") : `${scan.n} text elements at AA`);
-        const viewVisible = await evaluate(viewExpression(page.name));
-        const appliedTheme = await evaluate("document.documentElement.dataset.theme");
-        const loadFailures = [];
-        if (documentStatus !== 200) loadFailures.push(`document status=${documentStatus}`);
-        if (!viewVisible) loadFailures.push(`view-${page.name} is not visible`);
-        if (appliedTheme !== theme) loadFailures.push(`applied theme=${appliedTheme}`);
-        record(
-          `load ${page.name} ${theme} ${viewport.name}`,
-          loadFailures.length === 0,
-          loadFailures.length ? loadFailures.join("; ") : `status=200 view=${page.name} visible theme=${theme}`,
-        );
-        record(
-          `console ${page.name} ${theme} ${viewport.name}`,
-          errors.length === 0,
-          errors.join(" | ").slice(0, 400),
-        );
-
-        if (viewport.name === "phone") {
-          const phoneState = await evaluate(`(() => {
-            const n = document.querySelector(".top .nav");
-            const r = n ? n.getBoundingClientRect() : null;
-            return {
-              overflow: document.documentElement.scrollWidth <= ${viewport.width},
-              nav: !!n && getComputedStyle(n).position === "fixed" && Math.abs(innerHeight - r.bottom) <= 1,
-              scrollWidth: document.documentElement.scrollWidth,
-              innerWidth
-            };
-          })()`);
-          const phoneFailures = [];
-          if (!phoneState.overflow) {
-            phoneFailures.push(`horizontal overflow: scrollWidth=${phoneState.scrollWidth}, width=${viewport.width}`);
-          }
-          if (!phoneState.nav) phoneFailures.push("nav is not fixed at the bottom");
+  async function runMatrix(scene) {
+    for (const viewport of viewports) {
+      for (const theme of themes) {
+        for (const page of pages) {
+          await navigate(page.path, viewport, theme);
+          const scan = await evaluate(CONTRAST_SCAN);
+          record(`contrast ${page.name} ${theme} ${viewport.name} ${scene}`, scan.bad.length === 0, scan.bad.length ? scan.bad.slice(0, 3).join(" | ") : `${scan.n} text elements at AA`);
+          const viewVisible = await evaluate(viewExpression(page.name));
+          const appliedTheme = await evaluate("document.documentElement.dataset.theme");
+          const loadFailures = [];
+          if (documentStatus !== 200) loadFailures.push(`document status=${documentStatus}`);
+          if (!viewVisible) loadFailures.push(`view-${page.name} is not visible`);
+          if (appliedTheme !== theme) loadFailures.push(`applied theme=${appliedTheme}`);
           record(
-            `phone ${page.name} ${theme}`,
-            phoneFailures.length === 0,
-            phoneFailures.length ? phoneFailures.join("; ") : "no overflow; nav fixed at the bottom",
+            `load ${page.name} ${theme} ${viewport.name} ${scene}`,
+            loadFailures.length === 0,
+            loadFailures.length ? loadFailures.join("; ") : `status=200 view=${page.name} visible theme=${theme}`,
           );
-        }
+          record(
+            `console ${page.name} ${theme} ${viewport.name} ${scene}`,
+            errors.length === 0,
+            errors.join(" | ").slice(0, 400),
+          );
 
-        const screenshot = await cdp.send("Page.captureScreenshot", { format: "png" }, pageSession);
-        const file = `${page.name}-${theme}-${viewport.name}.png`;
-        writeFileSync(join(shotsDir, file), Buffer.from(screenshot.data, "base64"));
-        shots.push(file);
+          if (viewport.name === "phone") {
+            const phoneState = await evaluate(`(() => {
+              const n = document.querySelector(".top .nav");
+              const r = n ? n.getBoundingClientRect() : null;
+              return {
+                overflow: document.documentElement.scrollWidth <= ${viewport.width},
+                nav: !!n && getComputedStyle(n).position === "fixed" && Math.abs(innerHeight - r.bottom) <= 1,
+                scrollWidth: document.documentElement.scrollWidth,
+                innerWidth
+              };
+            })()`);
+            const phoneFailures = [];
+            if (!phoneState.overflow) {
+              phoneFailures.push(`horizontal overflow: scrollWidth=${phoneState.scrollWidth}, width=${viewport.width}`);
+            }
+            if (!phoneState.nav) phoneFailures.push("nav is not fixed at the bottom");
+            record(
+              `phone ${page.name} ${theme} ${scene}`,
+              phoneFailures.length === 0,
+              phoneFailures.length ? phoneFailures.join("; ") : "no overflow; nav fixed at the bottom",
+            );
+          }
+
+          if (page.name === "console") {
+            const problem = await evaluate(`(() => { const v = document.getElementById("view-console"); const h = document.getElementById("ov-head"); if (!v || !h) return "no totals block"; const shown = [...v.children].filter((c) => c.getClientRects().length > 0 && getComputedStyle(c).display !== "none"); const r = h.getBoundingClientRect(); const need = ["decode", "prefill", "busy", "queue"].filter((k) => !h.querySelector('b[data-t="' + k + '"]')); const bad = []; if (shown[0] !== h) bad.push("first=" + (shown[0] ? (shown[0].id || shown[0].className) : "none")); if (!(r.height > 0 && r.top >= 0 && r.top < innerHeight / 3)) bad.push("top=" + Math.round(r.top) + " height=" + Math.round(r.height)); if (need.length) bad.push("missing " + need.join(",")); if (!/tok\\/s/.test(h.textContent)) bad.push("no tok/s"); return bad.join("; "); })()`);
+            record(`totals first ${theme} ${viewport.name} ${scene}`, problem === "", problem || "the totals block is first and visible");
+          }
+
+          if (page.name === "console") {
+            const x = await evaluate(`(() => { const vis = (e) => !!e && e.getClientRects().length > 0 && getComputedStyle(e).display !== "none" && getComputedStyle(e).visibility !== "hidden" && e.getBoundingClientRect().height > 0; return { exp: vis(document.querySelector("#view-console .col.exp")), saver: vis(document.getElementById("ss")) }; })()`);
+            record(`no experts ${theme} ${viewport.name} ${scene}`, !x.exp && !x.saver, `experts shown=${x.exp}; saver shown=${x.saver}`);
+          }
+
+          if (viewport.name === "phone") {
+            const clear = await evaluate(`(() => { const v = document.getElementById("view-${page.name}"); const f = document.getElementById("foot-${page.name}"); if (!v || !f) return true; return f.getBoundingClientRect().top >= v.getBoundingClientRect().bottom - 1; })()`);
+            record(`footer clear ${page.name} ${theme} ${scene}`, clear, clear ? "the footer sits after the view" : "the footer covers the view");
+          }
+
+          if (viewport.name === "phone" && page.name === "console") {
+            const head = await evaluate(`(() => { const top = document.querySelector(".top"); const brand = top.querySelector(".brand").getBoundingClientRect(); const items = [...top.children].filter((c) => c.getClientRects().length > 0 && getComputedStyle(c).display !== "none" && getComputedStyle(c).position !== "fixed"); const left = items.filter((c) => { const r = c.getBoundingClientRect(); return r.top < brand.bottom && r.left < brand.left - 1; }).map((c) => c.className || c.tagName); const share = top.querySelector('[data-k="share"]'); return { left, shareShown: !!share && share.getClientRects().length > 0 }; })()`);
+            await evaluate('document.querySelector(".top [data-k=\\"more\\"]").click(); true');
+            await sleep(300);
+            const inMenu = await evaluate('!!document.querySelector(".top .pp [data-act=\\"best\\"]")');
+            await evaluate('document.querySelector(".top [data-k=\\"more\\"]").click(); true');
+            await sleep(200);
+            record(`phone header ${theme} ${scene}`, head.left.length === 0 && !head.shareShown && inMenu, `left of wordmark=${head.left.join(",") || "none"}; share button shown=${head.shareShown}; share in menu=${inMenu}`);
+          }
+
+          const screenshot = await cdp.send("Page.captureScreenshot", { format: "png" }, pageSession);
+          const file = `${page.name}-${theme}-${viewport.name}-${scene}.png`;
+          writeFileSync(join(shotsDir, file), Buffer.from(screenshot.data, "base64"));
+          shots.push(file);
+        }
       }
     }
   }
+
+  await runMatrix("idle");
 
   await navigate("/", viewports[0], "dark", true);
   await evaluate("window.__uicheck = 1");
@@ -691,7 +723,7 @@ try {
       let wasIdle = false;
       const readyDeadline = Date.now() + 30000;
       while (Date.now() < readyDeadline) {
-        const idle = await evaluate(`(() => { const b = document.querySelector("#ov-head b"); return !!b && b.textContent.trim().startsWith("0/"); })()`);
+        const idle = await evaluate(`(() => { const b = document.querySelector('#ov-head b[data-t="busy"]'); return !!b && b.textContent.trim().startsWith("0/"); })()`);
         wasIdle = idle;
         if (idle) break;
         await sleep(250);
@@ -700,7 +732,7 @@ try {
       await sleep(3000);
       const stdout = await new Promise((resolve, reject) => execFile(bin, ["--once", "--port", new URL(base).port, "--host", "127.0.0.1", "--color", "never"], { timeout: 20000 }, (error, out) => error ? reject(error) : resolve(String(out))));
       writeFileSync(join(out, "llm-stats.txt"), stdout);
-      const page = await evaluate(`({ head: [...document.querySelectorAll("#ov-head b")].map((b) => b.textContent.trim()), rows: [...document.querySelectorAll("#ov-table table.ovt tr.ovr")].map((tr) => [...tr.cells].map((c) => c.textContent.trim())) })`);
+      const page = await evaluate(`({ head: ["busy", "queue", "ready"].map((k) => { const b = document.querySelector('#ov-head b[data-t="' + k + '"]'); return b ? b.textContent.trim() : ""; }), rows: [...document.querySelectorAll("#ov-table table.ovt tr.ovr")].map((tr) => [...tr.cells].map((c) => c.textContent.trim())) })`);
       const header = stdout.split("\n").find((l) => l.startsWith("Router :"));
       const tokens = header ? header.trim().split(/\s+/) : [];
       const tokenAfter = (name) => {
@@ -754,6 +786,57 @@ try {
     } catch (error) {
       record("totals vs llm-stats", false, (error?.message || String(error)).slice(0, 400));
     }
+  }
+
+  let pumping = true;
+  let pumps = [];
+  try {
+    const loadResults = [];
+    const loadStatuses = [];
+    for (const model of ["ui-alpha", "ui-beta"]) {
+      const r = await fetch(base + "/v1/load", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model }),
+      });
+      const body = await r.text();
+      loadStatuses.push(r.status);
+      loadResults.push(`${model}=${r.status}`);
+    }
+    record("busy scene loads", loadStatuses.every((status) => status === 200), loadResults.join(" "));
+
+    const pumpOne = async (model) => {
+      while (pumping) {
+        await fetch(base + "/v1/chat/completions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model, messages: [{ role: "user", content: "LONGREPLY" }], max_tokens: 64 }),
+        }).then((r) => r.arrayBuffer()).catch(() => null);
+      }
+    };
+    pumps = ["ui-alpha", "ui-alpha", "ui-beta", "ui-beta"].map(pumpOne);
+    await sleep(3000);
+
+    await navigate("/", viewports[0], "dark");
+    let decodeText = "";
+    let decodePositive = false;
+    const decodeDeadline = Date.now() + 10000;
+    while (Date.now() < decodeDeadline) {
+      const decodeState = await evaluate(`(() => { const el = document.querySelector('#ov-head b[data-t="decode"]'); const text = (el || {}).textContent || "0"; return { text, positive: parseFloat((document.querySelector('#ov-head b[data-t="decode"]') || {}).textContent || "0") > 0 }; })()`);
+      decodeText = decodeState.text;
+      decodePositive = decodeState.positive;
+      if (decodePositive) break;
+      await sleep(250);
+    }
+    record("busy totals show decode", decodePositive, decodeText);
+
+    await runMatrix("busy");
+  } catch (error) {
+    record("busy scene", false, (error?.message || String(error)).slice(0, 400));
+  } finally {
+    pumping = false;
+    let pumpTimer;
+    await Promise.race([Promise.allSettled(pumps), new Promise((resolve) => { pumpTimer = setTimeout(resolve, 60000); })]); clearTimeout(pumpTimer);
   }
 } catch (error) {
   failure = error;
