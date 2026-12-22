@@ -2,6 +2,20 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Conversation save (2026-12-22, P6.11)
+
+- Beyond parity: Basalt v0.10.0 has no generic-engine conversation save; P6.11 saves llama-server slots through
+  its own API before every stop and restores them at the next start (docs/design.md §5.6).
+- LOW: llama-server reports a slot's token count only while it is busy, so min_tokens is judged from the save
+  reply: an under-minimum slot's file is written by the engine and then deleted.
+- LOW: the restore runs before the start reports ready, so a start with saved slots takes up to bound_s longer.
+- LOW: save files of a model that is removed from the config stay in its folder; only the next start of the same
+  replica removes other fingerprints' files.
+- LOW: the tests stand in for llama-server's own file write (the fake engine does not write the file); the live
+  check is a llama-server restart with a long conversation whose next turn reads its cache.
+- LOW: the crate-private SaveOutcome lives in flowtilla-engine's backend.rs beside SaveTotals, because the module
+  cycle check counts SaveTotals' inherent impl in openai_child/save.rs as an edge back to backend.rs.
+
 ## Services: speech-to-text (2026-12-22, P6.10 slice 2b)
 
 - Beyond parity: Python answers 501 for every /v1/audio path (`serve/handler.py::NOT_IMPLEMENTED_FAMILIES`).
