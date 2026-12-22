@@ -33,7 +33,7 @@ use tower::ServiceExt;
 /// re-copy of the file.
 const PAGE_SHA: &str = "0fa72aedbd9a1a5d65167bada54fd21f39dc1aca44a27e64393b460a5c009d0a";
 const MONITOR_JS_SHA: &str = "f8201663eb221cad97dcd70405a2df5a0d48f5bb4394d265fcd69f0556784708";
-const APP_CSS_SHA: &str = "dd78069af6715a8721f60b213f68972883c7b5642321ccbd5f7d1b3d72fabed4";
+const APP_CSS_SHA: &str = "782dfa48f686ab4f821f3558b02d1437e211c57dc1767bb7b531a4e8f9be23ae";
 const GEIST_SHA: &str = "19f9c92546aa300c312235e3125af1b81394d8db9a4bc4a425cd5b641d2d54e1";
 const GEIST_MONO_SHA: &str = "684ad5b531f81d43c1e8c7038262d5db7cdc1f68006e04d6c7769efa8d33c8cc";
 

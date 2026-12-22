@@ -1177,7 +1177,10 @@ html[dir="rtl"] #chat .st { unicode-bidi: plaintext; text-align: right; }
 
 /* ---------- the phone bottom bar (decided Q6): under 640 px the nav sits fixed at the bottom, an icon above each label ---------- */
 @media (max-width: 640px) {
+  .top { -webkit-backdrop-filter: none; backdrop-filter: none; }   /* a backdrop filter makes the bar the fixed nav's containing block */
   body { padding-bottom: calc(58px + env(safe-area-inset-bottom)); }
+  .tail { bottom: calc(58px + env(safe-area-inset-bottom)); }   /* a sticky footer rests above the bar */
+  #chat { top: 0; bottom: calc(58px + env(safe-area-inset-bottom)); z-index: 30; }   /* above the top bar and the footer, below the bottom bar */
   .top .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; order: 0; flex: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; min-width: 0; height: calc(58px + env(safe-area-inset-bottom)); padding: 4px 4px env(safe-area-inset-bottom); overflow: visible; background: var(--bg); border-top: 1px solid var(--line); }
   .top .nav a, .top .nav .chatnav { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; padding: 4px 0; font: 500 11px/1 var(--font-sans); }
   .top .nav a > span, .top .nav .chatnav > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
