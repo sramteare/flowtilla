@@ -116,7 +116,7 @@
   }
  ],
  "header": {
-  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
   "command": "$BASALT_REF/.venv/bin/python -I tools/c1a_reply_fixtures.py [--check]",
   "generated_by": "tools/c1a_reply_fixtures.py",
   "tokenizer_dir": "crates/flowtilla-server/tests/data/lc5b_tok"

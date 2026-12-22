@@ -54,7 +54,7 @@ rust = [
 ]
 
 [goldens.c1a_reply_fixtures]
-ref = "v0.7.1-70"
+ref = "v0.10.0"
 outputs = ["crates/flowtilla-engine/tests/data/le1b_r2/reply_golden.json"]
 args = []
 family = "engine"
@@ -134,7 +134,7 @@ rust = [
 ]
 
 [goldens.deepseek41_render_fixtures]
-ref = "v0.7.1-70"
+ref = "v0.10.0"
 outputs = [
   "crates/flowtilla-engine/tests/data/basalt_deepseek41/render_corpus.json",
 ]
@@ -451,7 +451,7 @@ rust = [
 ]
 
 [goldens.le4_fixtures]
-ref = "v0.7.1-70"
+ref = "v0.10.0"
 outputs = ["crates/flowtilla-engine/tests/data/basalt_le4/render_corpus.json"]
 args = ["--pack"]
 family = "render"
