@@ -785,6 +785,16 @@ impl TotalsState {
         state
     }
 
+    /// The restored `requests` as the router core's restart seed: Python's
+    /// `ServiceCore.load_totals` sets `requests_done = merged["requests"]`
+    /// (basalt v0.10.0 `serve/service_core.py`), so the next finished request is
+    /// numbered one past it. The count reads as Python's `int(x)`; a negative
+    /// one seeds 0.
+    #[must_use = "the seed is the core's restart count; dropping it restarts at zero"]
+    pub fn requests_seed(&self) -> u64 {
+        u64::try_from(int_of(&self.requests)).unwrap_or(0)
+    }
+
     /// The four stored prices, in the order the handler walks them
     /// (basalt @ 0db0a4faa serve/handler.py 708-709).
     #[must_use = "the prices decide every cost figure"]
