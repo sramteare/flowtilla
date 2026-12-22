@@ -926,11 +926,9 @@ fn socat_children(pid: u32) -> Vec<u32> {
         .collect()
 }
 
-/// A test that panics while its child runs must not leave the loopback proxy
-/// behind: the unwind's `KillGuard` ends only the child's root `sh`, so the
-/// `socat` its script forked has to die with that `sh` by itself
-/// (`setpriv --pdeathsig KILL` in [`proxied_argv`]). Without it the proxy is
-/// reparented to the user's systemd and outlives the run.
+/// A test that panics while its child runs leaves no loopback proxy behind:
+/// the unwind's `KillGuard` ends the child's root `sh`, and the socat its
+/// script forked is gone after the unwind too.
 #[tokio::test]
 async fn a_panicking_test_leaves_no_proxy_behind() {
     let fake = start(ready());
@@ -966,6 +964,91 @@ async fn a_panicking_test_leaves_no_proxy_behind() {
         "the socat proxy {proxy} outlived its panicking test"
     );
     drop(backend);
+}
+
+/// The env var that turns [`proxy_helper_holds_a_child_until_killed`] from an
+/// ignored no-op into the helper run: the path it records `<root> <proxy>` in.
+const PROXY_HELPER_OUT: &str = "LB4_PROXY_HELPER_OUT";
+
+/// Helper of [`a_killed_test_process_leaves_no_proxy_behind`], run by it in a
+/// child process: starts a proxied child, records the root `sh` and its socat
+/// proxy, then holds the child until the parent test SIGKILLs this process.
+/// Without [`PROXY_HELPER_OUT`] set it returns at once.
+#[tokio::test]
+#[ignore = "helper: a_killed_test_process_leaves_no_proxy_behind runs it in its own process"]
+async fn proxy_helper_holds_a_child_until_killed() {
+    let Ok(out) = std::env::var(PROXY_HELPER_OUT) else {
+        return;
+    };
+    let fake = start(ready());
+    let dir = scratch("proxy_helper");
+    let backend = OpenAiChildBackend::new(
+        profile("lb4", &["sh", "-c", "sleep 600"], false),
+        dir.clone(),
+        "replica",
+    )
+    .with_bounds(bounds(
+        Duration::from_secs(5),
+        Duration::from_secs(60),
+        Duration::from_millis(500),
+        Duration::from_secs(2),
+    ));
+    let (report, seen) = spawn_report();
+    bounded!(backend.start(&spec(fake.port), Generation(12), report.into_report())).expect("the child starts");
+    let root = seen.try_recv().expect("the spawn was reported").pids[0];
+    let proxies = socat_children(root);
+    assert_eq!(proxies.len(), 1, "the child's script runs exactly one socat proxy: {proxies:?}");
+    let partial = format!("{out}.part");
+    std::fs::write(&partial, format!("{root} {}", proxies[0])).expect("the helper records its pids");
+    std::fs::rename(&partial, &out).expect("the helper publishes its pids");
+    tokio::time::sleep(WAIT).await;
+    drop(backend);
+}
+
+/// A test process that is killed outright (a nextest timeout, a SIGKILL)
+/// runs no Drop and no stop ladder: the child's root `sh` dies by its own
+/// PDEATHSIG, and the socat proxy must die with that `sh` instead of being
+/// reparented to the user's systemd (`setpriv --pdeathsig KILL` in
+/// [`proxied_argv`]).
+#[test]
+fn a_killed_test_process_leaves_no_proxy_behind() {
+    let dir = scratch("killed_proxy");
+    let out = dir.join("pids.txt");
+    let exe = std::env::current_exe().expect("the test binary's own path");
+    let mut helper = Command::new(exe)
+        .args(["--exact", "proxy_helper_holds_a_child_until_killed", "--ignored", "--nocapture"])
+        .env(PROXY_HELPER_OUT, &out)
+        .spawn()
+        .expect("the helper test process starts");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let text = loop {
+        if let Ok(text) = std::fs::read_to_string(&out) {
+            break text;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = helper.kill();
+            let _ = helper.wait();
+            panic!("the helper never recorded its pids in {}", out.display());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let pids: Vec<u32> = text
+        .split_whitespace()
+        .map(|word| word.parse().expect("a recorded pid is a number"))
+        .collect();
+    assert_eq!(pids.len(), 2, "the helper records `<root> <proxy>`: {text:?}");
+    let (root, proxy) = (pids[0], pids[1]);
+    // Ends what the kill leaves should the fix regress, so a red run leaks nothing.
+    let _root_guard = KillGuard::if_alive(root);
+    let _proxy_guard = KillGuard::if_alive(proxy);
+    helper.kill().expect("the helper test process is SIGKILLed");
+    let _ = helper.wait();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while (alive(root) || alive(proxy)) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(root), "the child's root sh {root} outlived its killed test process");
+    assert!(!alive(proxy), "the socat proxy {proxy} outlived its killed test process");
 }
 
 #[tokio::test]
