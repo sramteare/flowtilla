@@ -2,6 +2,22 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Services: speech-to-text (2026-12-22, P6.10 slice 2b)
+
+- Beyond parity: Python answers 501 for every /v1/audio path (`serve/handler.py::NOT_IMPLEMENTED_FAMILIES`).
+  With an asr service booked, `POST /v1/audio/transcriptions` forwards the multipart body to whisper-server; the
+  other /v1/audio paths keep the 501.
+- LOW: whisper-server's `/health` statuses and per-format Content-Types are unverified on a real binary (none
+  built here); they live in the profile or pass through.
+- LOW: the upload is buffered up to `--audio-max-mib` before it is forwarded (the router needs the `model`
+  field to choose a service); a streamed pass-through with the model from the query or the single service is a
+  later option.
+- LOW: `/v1/audio/translations` is not routed; whisper-server translates with `translate=true` on the same
+  route, so a later slice could set that field.
+- LOW: `--audio-max-mib` and `--max-payload-mib` shift a whole MiB count left by 20 without an overflow
+  check; a value near usize::MAX >> 20 would wrap (debug builds panic).
+- LOW: the transcription body is copied once more (Bytes to Vec) on the way to the engine.
+
 ## Services: embeddings (2026-12-21, P6.10 slice 2a)
 
 - Beyond parity: Python answers 501 for `/v1/embeddings` (`serve/handler.py::NOT_IMPLEMENTED_FAMILIES`). With
@@ -12,8 +28,7 @@ LOW review findings that did not block a commit. Newest first.
   Without a booked service the 501 is unchanged.
 - LOW: the route writes no mid-request death line of its own (the chat routes do); the engine's exit watcher still
   logs the death.
-- LOW: the child's path is fixed at `/v1/embeddings` and the reply is read up to 64 MiB; a per-profile path comes with
-  slice 2b (whisper-server's `/inference`).
+- LOW: the child's path is now the profile's `service_path` (slice 2b); the reply is read up to 64 MiB.
 - LOW: the forwarded JSON body is re-serialized from the parsed object, so key order may change (the content is
   the same).
 - LOW: a client that disconnects after the grant ends its turn at once while the child may still compute, so the

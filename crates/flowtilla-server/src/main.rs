@@ -6407,6 +6407,27 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn the_documented_asr_example_books() -> Result<(), String> {
+        let text =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/asr-service.json"))
+                .map_err(|err| err.to_string())?;
+        let (loaded, settings) = merged_with(&text, "docs_asr_example.json", 2, &[])?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        assert_eq!(booked.len(), 2);
+        assert_eq!(cfg.asr_names, vec!["asr".to_string()]);
+        assert_eq!(cfg.service_names, Vec::<String>::new());
+        assert_eq!(cfg.service_paths.get("asr"), Some(&"/inference".to_string()));
+        for model in &settings {
+            assert!(model.args.services);
+            assert!(model.args.co_resident);
+            assert!(model.args.card_share);
+        }
+        Ok(())
+    }
+
     /// A `"kv-pool": 1000000` entry books a launch spec whose engine words
     /// carry `--kv-pool 1000000` and no `--vram-budget-mib` (the budget is
     /// a server setting); `--kv-pool full` on the command line wins over

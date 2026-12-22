@@ -447,7 +447,7 @@ in plan §5 phase 6 and in the table below.
 | --- | --- | --- | --- |
 | cold-start split | router plan step 6 | a cold start split across free cards | beyond |
 | grow/shrink without reload | router plan step 7 | add or drop cards of a loaded model in place; the KV of the conversations on a card moves or is dropped in a stated order (the cache rule) | beyond |
-| non-LLM GPU job kind | router plan step 8 | GPU work that is not an LLM, placed by the same card choice | beyond  - slice 1 done: placed holds (`--placed-holds`, `POST /v1/cards {"place": ...}`); slice 2a done: embeddings services (`--services`, `"kind": "embeddings"`, `POST /v1/embeddings`), beyond parity |
+| non-LLM GPU job kind | router plan step 8 | GPU work that is not an LLM, placed by the same card choice | beyond  - slice 1 done: placed holds (`--placed-holds`, `POST /v1/cards {"place": ...}`); slice 2a done: embeddings services (`--services`, `"kind": "embeddings"`, `POST /v1/embeddings`), beyond parity; slice 2b done: speech-to-text services (`"kind": "asr"`, `POST /v1/audio/transcriptions`, `--audio-max-mib`) |
 | streaming handoff without re-encoding | engine change (Basalt PR) | hand a stream between engines without re-encoding the prompt | beyond/engine |
 | zero-copy prompt and result transfer | engine change + low-level module | shared-memory or zero-copy transfer on the wire | beyond/engine |
 | versioned wire handshake | engine change (Basalt PR) | engine and router agree on a wire version before use | beyond/engine |
