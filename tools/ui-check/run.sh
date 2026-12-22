@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Real-browser harness for the web pages (P7.8).
 # Runs against a fake engine on 127.0.0.1:187xx, never a live server.
-# Needs google-chrome (or CHROME=<path>) and node.
-# the router sees two fake 96 GB GPUs (tools/shadow/fakehw), never this machine's
+# Needs google-chrome (or CHROME=<path>), node, and cc (it compiles the fake NVML library).
+# the router sees two fake 96 GB GPUs (tools/shadow/fakehw), never this machine's GPUs (it still reads the real RAM)
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

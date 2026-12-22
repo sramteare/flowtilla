@@ -623,8 +623,11 @@ function draw() {
   // the Experts column only while a MoE model is loaded (design note 2.1); the other two widen
   const xeng = (xsrc && xsrc.engine) || eng;
   const moe = !none && num(xeng.expert_total) && xeng.expert_total > 0;
-  $(".hero").classList.toggle("noexp", !moe);
-  if (moe) drawExperts(eng, reqs[0], Math.max(0, ((M.hardware || {}).gpus || []).length - 1), xsrc);
+  // a dense model keeps the column only to warn that weights sit off the GPU (RAM or SSD)
+  const offGpu = !none && !moe && ((num(xeng.host_weight_bytes) && xeng.host_weight_bytes > 0) || (xeng.spill && num(xeng.spill.bytes) && xeng.spill.bytes > 0));
+  const phone = typeof matchMedia === "function" && matchMedia("(max-width: 640px)").matches;   // never drawn on a phone
+  $(".hero").classList.toggle("noexp", !(moe || offGpu));
+  if ((moe || offGpu) && !phone) drawExperts(eng, reqs[0], Math.max(0, ((M.hardware || {}).gpus || []).length - 1), xsrc);
   drawTabs(live, listed, slots, total, (M.hardware || {}).gpus || []);
   // only the open pane is drawn; the others are drawn when opened
   if (tab === "req") drawReq(live, listed, total);

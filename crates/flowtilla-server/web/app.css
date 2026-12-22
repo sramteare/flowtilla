@@ -278,7 +278,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100
 /* no model: the screen saver fills the hero, on its own */
 .hero.empty .dec, .hero.empty .pc, .hero.empty .exp { display: none; }
 .hero[hidden] { display: none; }
-.hero.noexp { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }   /* no MoE model loaded: no Experts column */
+@media (min-width: 761px) { .hero.noexp { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); } }   /* no Experts column: two wide columns; at 760 px and under the hero is one column already */
 .hero.noexp .exp { display: none; }
 .none { grid-column: 1 / -1; grid-row: 1 / 4; position: relative; min-height: 300px; }
 #ss { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }

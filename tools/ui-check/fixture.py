@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import shlex
 import struct
@@ -187,8 +188,14 @@ def write_fixture(out_dir) -> dict:
     events.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     hw_dir = out_dir / "hw"
-    sys.path.insert(0, str(REPO_ROOT / "tools" / "shadow" / "fakehw"))
-    import runtime as fakehw_runtime
+    fakehw_dir = REPO_ROOT / "tools" / "shadow" / "fakehw"
+    sys.path.insert(0, str(fakehw_dir))   # runtime.py loads its sibling build.py by path; removed again right after
+    try:
+        spec = importlib.util.spec_from_file_location("ui_check_fakehw_runtime", fakehw_dir / "runtime.py")
+        fakehw_runtime = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fakehw_runtime)
+    finally:
+        sys.path.remove(str(fakehw_dir))
 
     fakehw_runtime.build_fake_hardware(hw_dir)
     hw_state = hw_dir / "state.json"
