@@ -48,7 +48,7 @@ COMMAND = "$BASALT_REF/.venv/bin/python -I tools/family_fixtures.py"
 
 # The Python classes Rust ports. Any other class `dialect_for` returns is a
 # family Rust does not port.
-PORTED_CLASSES = {"Qwen", "Qwen4", "DeepSeek41", "Ernie55", "Gemma4", "MuseGlimmer", "Mistral5"}
+PORTED_CLASSES = {"Qwen", "Qwen4", "DeepSeek41", "Ernie55", "Gemma4", "Glm5Next", "MuseGlimmer", "Mistral5"}
 
 # `DialectSpec`'s fields, in `crates/flowtilla-engine/src/family.rs` order.
 SPEC_FIELDS = (
@@ -88,6 +88,7 @@ FAMILY_CALLS = (
     ("deepseek41", ("deepseek41", None, None)),
     ("ernie55", ("ernie55", None, None)),
     ("gemma4", ("gemma4", None, None)),
+    ("glm5next", ("glm5next", None, None)),
     ("mistral5", ("mistral5", None, None)),
     ("museglimmer", ("museglimmer", None, None)),
 )
@@ -234,7 +235,7 @@ def build_specs():
 
 def main():
     ap = argparse.ArgumentParser(
-        description="Coverage fixtures: Python's selector and the seven DialectSpec values."
+        description="Coverage fixtures: Python's selector and the eight DialectSpec values."
     )
     ap.add_argument("--check", action="store_true",
                     help="regenerate in memory, compare byte for byte with the files on disk")

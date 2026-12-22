@@ -2,12 +2,15 @@
 
 use flowtilla_engine::family::DialectSpec;
 
+/// The parser and dialect helpers from `serve/models/glm5next.py::GlmParser` and `::Glm5Next`.
 pub mod dialect;
+/// The engine renderer and family wiring from `serve/models/glm5next.py::Glm5Next.template`.
+pub mod engines;
 
-/// The `Glm5Next` dialect's stop texts (`serve/models/glm5next.py::Glm5Next.stop_texts`).
+/// The stop texts from `serve/models/glm5next.py::Glm5Next.stop_texts`.
 pub const GLM5NEXT_STOP_TEXTS: [&str; 3] = crate::glm5next::dialect::STOP_TEXTS;
 
-/// Python's `Glm5Next` class attributes as a [`DialectSpec`].
+/// The class attributes from `serve/models/glm5next.py::Glm5Next` as a [`DialectSpec`].
 pub static SPEC: DialectSpec = DialectSpec {
     // serve/models/glm5next.py::Glm5Next.name
     name: crate::glm5next::dialect::NAME,

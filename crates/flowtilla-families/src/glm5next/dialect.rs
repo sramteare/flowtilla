@@ -7,21 +7,36 @@ use flowtilla_models::parse::{
     ParserState, ToolCall,
 };
 
+/// The call opener from `serve/models/glm5next.py::CALL`.
 pub const CALL: &str = "<tool_call>";
+/// The call closer from `serve/models/glm5next.py::CALL_END`.
 pub const CALL_END: &str = "</tool_call>";
+/// The argument-key opener from `serve/models/glm5next.py::KEY`.
 pub const KEY: &str = "<arg_key>";
+/// The argument-key closer from `serve/models/glm5next.py::KEY_END`.
 pub const KEY_END: &str = "</arg_key>";
+/// The argument-value opener from `serve/models/glm5next.py::VALUE`.
 pub const VALUE: &str = "<arg_value>";
+/// The argument-value closer from `serve/models/glm5next.py::VALUE_END`.
 pub const VALUE_END: &str = "</arg_value>";
+/// The thinking opener from `serve/models/glm5next.py::THINK`.
 pub const THINK: &str = "<think>";
+/// The thinking closer from `serve/models/glm5next.py::THINK_END`.
 pub const THINK_END: &str = "</think>";
+/// The tool-response opener from `serve/models/glm5next.py::RESPONSE`.
 pub const RESPONSE: &str = "<tool_response>";
+/// The tool-response closer from `serve/models/glm5next.py::RESPONSE_END`.
 pub const RESPONSE_END: &str = "</tool_response>";
 
+/// The reply stop from `serve/models/glm5next.py::Glm5Next.stop_texts`.
 pub const STOP_REPLY: &str = "<|endoftext|>";
+/// The user-role stop from `serve/models/glm5next.py::Glm5Next.stop_texts`.
 pub const STOP_USER: &str = "<|user|>";
+/// The observation-role stop from `serve/models/glm5next.py::Glm5Next.stop_texts`.
 pub const STOP_OBSERVATION: &str = "<|observation|>";
+/// The stop-text tuple from `serve/models/glm5next.py::Glm5Next.stop_texts`.
 pub const STOP_TEXTS: [&str; 3] = [STOP_REPLY, STOP_USER, STOP_OBSERVATION];
+/// The held-marker tuple from `serve/models/glm5next.py::HOLD`.
 pub const HOLD: [&str; 11] = [
     CALL,
     CALL_END,
@@ -38,13 +53,21 @@ pub const HOLD: [&str; 11] = [
 const CALL_END_HOLD: [&str; 1] = [CALL_END];
 const VALUE_HOLD: [&str; 1] = [VALUE_END];
 
+/// The architecture name from `serve/models/glm5next.py::Glm5Next.name`.
 pub const NAME: &str = "glm5next";
+/// The reasoning closer from `serve/models/glm5next.py::Glm5Next.reasoning_close`.
 pub const REASONING_CLOSE: &str = THINK_END;
+/// The call-newline count from `serve/models/glm5next.py::Glm5Next.call_newlines`.
 pub const CALL_NEWLINES: usize = 1;
+/// The image pad from `serve/models/glm5next.py::Glm5Next.image_pad`.
 pub const IMAGE_PAD: &str = "<|image|>";
+/// The image start from `serve/models/glm5next.py::Glm5Next.image_start`.
 pub const IMAGE_START: &str = "<|begin_of_image|>";
+/// The video pad from `serve/models/glm5next.py::Glm5Next.video_pad`.
 pub const VIDEO_PAD: &str = "<|video|>";
+/// The video marker from `serve/models/glm5next.py::Glm5Next.video_marker`.
 pub const VIDEO_MARKER: &str = "<|begin_of_video|><|video|><|end_of_video|>";
+/// The capabilities from `serve/models/glm5next.py::Glm5Next.caps`.
 pub const CAPS: Caps = Caps {
     supports_tool_calls: true,
     supports_parallel_tool_calls: true,
@@ -82,6 +105,7 @@ fn py_truthy(value: &Value) -> bool {
     }
 }
 
+/// Python's `serve/models/glm5next.py::Glm5Next.template_kwargs` mapping.
 #[must_use]
 pub fn template_kwargs(kwargs: &Map<String, Value>) -> Map<String, Value> {
     if !kwargs.contains_key("preserve_reasoning") {
@@ -94,6 +118,7 @@ pub fn template_kwargs(kwargs: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
+/// Python's `serve/models/glm5next.py::Glm5Next.forced_opening`.
 #[must_use]
 pub fn forced_opening(name: Option<&str>) -> String {
     match name {
@@ -110,6 +135,7 @@ fn py_fixed_1(value: f64) -> String {
     }
 }
 
+/// Python's `serve/models/glm5next.py::Glm5Next.video_text`.
 #[must_use]
 pub fn video_text(times: &[f64], _rows: usize) -> String {
     let mut out = String::new();
@@ -122,11 +148,13 @@ pub fn video_text(times: &[f64], _rows: usize) -> String {
     out
 }
 
+/// Python's `serve/models/glm5next.py::Glm5Next.literal_tags`.
 #[must_use]
 pub fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
     flowtilla_models::dialect_base::literal_tags(controls)
 }
 
+/// The incremental parser from `serve/models/glm5next.py::GlmParser`.
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct GlmParser {
@@ -146,6 +174,7 @@ pub struct GlmParser {
 }
 
 impl GlmParser {
+    /// Python's `serve/models/glm5next.py::GlmParser.__init__`.
     #[must_use]
     pub fn new(thinking: bool, tools: Option<&Value>, stream_tools: bool) -> Self {
         let mut props = Map::new();
@@ -177,6 +206,7 @@ impl GlmParser {
         }
     }
 
+    /// Python's `serve/models/glm5next.py::GlmParser.feed`.
     pub fn feed(&mut self, delta: &str) -> Vec<Event> {
         if self.buf.is_empty() && !delta.is_empty() && !delta.contains('<') {
             match self.state {
@@ -218,6 +248,7 @@ impl GlmParser {
         }
     }
 
+    /// Python's `serve/models/glm5next.py::GlmParser.finish`.
     pub fn finish(&mut self) -> Vec<Event> {
         let mut out = Vec::new();
         while self.state == ParserState::Call && self.call_step(&mut out) {}
@@ -245,16 +276,19 @@ impl GlmParser {
         out
     }
 
+    /// The parser state exposed by `serve/models/glm5next.py::GlmParser`.
     #[must_use]
     pub fn state(&self) -> ParserState {
         self.state
     }
 
+    /// The buffered text exposed by `serve/models/glm5next.py::GlmParser`.
     #[must_use]
     pub fn buf(&self) -> &str {
         &self.buf
     }
 
+    /// The call-seen flag exposed by `serve/models/glm5next.py::GlmParser`.
     #[must_use]
     pub fn calls_seen(&self) -> bool {
         self.calls_seen
