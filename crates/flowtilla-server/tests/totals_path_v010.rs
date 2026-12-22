@@ -137,6 +137,27 @@ async fn each_model_writes_the_file_basalt_v010_names() {
         });
         assert!(start.refusals.is_empty(), "{name}: refused: {:?}", start.refusals);
         let registry = start.registry;
+        // A model Python gives no file holds none here: its totals reset is the 400 at once,
+        // wherever a wrongly taken path would have been written.
+        for model in &models {
+            if !case["paths"][model.as_str()].is_null() {
+                continue;
+            }
+            let Some((_ticket, answer)) = registry.expect_reset(model) else {
+                panic!("{name}: {model} is not held by the registry")
+            };
+            match tokio::time::timeout(READ_BOUND, answer).await {
+                Ok(Ok(Err((status, body)))) => {
+                    assert_eq!(status, 400, "{name}: {model} has no totals file, so the reset is 400");
+                    assert_eq!(
+                        body["error"]["message"].as_str(),
+                        Some("no totals file configured"),
+                        "{name}: {model}'s reset body"
+                    );
+                }
+                other => panic!("{name}: {model}'s reset is not the 400 of no file: {other:?}"),
+            }
+        }
         for model in &models {
             AccountingHook::accounted(&registry, model, 1, None, &request());
             if let Err(e) = tokio::time::timeout(READ_BOUND, registry.best(model, None)).await {
