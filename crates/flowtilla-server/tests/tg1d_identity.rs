@@ -48,6 +48,8 @@ mod boot_port;
 mod fake;
 #[path = "support/proc_guard.rs"]
 mod proc_guard;
+#[path = "support/proc_marker.rs"]
+mod proc_marker;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -161,7 +163,7 @@ fn write_config(dir: &Path, fake_port: u16) -> PathBuf {
                      format!("socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork \
                               TCP:127.0.0.1:{fake_port} & wait"),
                      "--model", "{model_path}"],
-            "env": [],
+            "env": [proc_marker::mark_pair(fake_port)],
             "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
             "stop": "signals",
             "caps": {"tools": false, "grammar": false, "logprobs": false,
@@ -303,28 +305,6 @@ fn find_server_pid(port: u16) -> Option<u32> {
         }
     }
     None
-}
-
-/// Every live `socat` forwarding to `fake_port` (this run's own port, so a
-/// match is always this test's own child or one it failed to end).
-fn socats_forwarding(fake_port: u16) -> Vec<u32> {
-    let needle = format!("TCP:127.0.0.1:{fake_port}");
-    let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
-            let text = String::from_utf8_lossy(&raw);
-            if text.contains(&needle) && text.contains("socat") {
-                found.push(pid);
-            }
-        }
-    }
-    found
 }
 
 /// A signal by pid (never by name, never `pkill`), through the same `kill`
@@ -729,7 +709,7 @@ async fn finish(boot: &mut Boot, fake: Fake) {
     drop(fake);
     let deadline = tokio::time::Instant::now() + SOCAT_GRACE;
     let left = loop {
-        let left = socats_forwarding(fake_port);
+        let left = proc_marker::our_socats(fake_port);
         if left.is_empty() || tokio::time::Instant::now() >= deadline {
             break left;
         }
@@ -1164,7 +1144,7 @@ async fn identity_session_term_ends_server_and_engine() {
     wait_loaded(&mut boot).await;
     let sid = sid_of(boot.pid).expect("the server has a session");
     assert_eq!(sid, boot.pid, "the setsid launch left the server leading no session");
-    let engine = socats_forwarding(fake.port);
+    let engine = proc_marker::our_socats(fake.port);
     assert!(
         engine.iter().all(|pid| session_pids(sid).contains(pid)),
         "the engine socat {engine:?} is not inside the server's session {sid}"
@@ -1239,7 +1219,7 @@ async fn identity_session_term_ends_server_and_engine() {
     drop(fake);
     let deadline = tokio::time::Instant::now() + SOCAT_GRACE;
     let left = loop {
-        let left = socats_forwarding(fake_port);
+        let left = proc_marker::our_socats(fake_port);
         if left.is_empty() || tokio::time::Instant::now() >= deadline {
             break left;
         }
@@ -1566,7 +1546,7 @@ async fn identity_drop_kills_the_orphaned_engine_of_an_early_server_death() {
     let mut boot = Boot::start_with_path(&dir, fake.port, false, Some(&server_path));
     wait_health(&mut boot).await;
     wait_loaded(&mut boot).await;
-    let engine = socats_forwarding(fake.port);
+    let engine = proc_marker::our_socats(fake.port);
     assert!(
         !engine.is_empty(),
         "the loaded model runs no socat engine child: {}",
@@ -1604,11 +1584,11 @@ async fn identity_drop_kills_the_orphaned_engine_of_an_early_server_death() {
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let left = loop {
-        // The pre-kill snapshot AND every socat still forwarding to the fake's
-        // port (the fake still holds it): an engine spawned after the snapshot
+        // The pre-kill snapshot AND every socat still carrying this test's
+        // marker for the fake's port: an engine spawned after the snapshot
         // is checked too.
         let mut left: Vec<u32> = engine.iter().copied().filter(|pid| !gone(*pid)).collect();
-        for pid in socats_forwarding(fake.port) {
+        for pid in proc_marker::our_socats(fake.port) {
             if !gone(pid) && !left.contains(&pid) {
                 left.push(pid);
             }
@@ -1655,7 +1635,7 @@ async fn identity_drop_kills_the_engine_of_a_load_that_never_finishes() {
     let tree = descendants(own_pid());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let left = loop {
-        let left = socats_forwarding(fake.port);
+        let left = proc_marker::our_socats(fake.port);
         if left.is_empty() || tokio::time::Instant::now() >= deadline {
             break left;
         }

@@ -35,6 +35,8 @@
 mod boot_port;
 #[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
 mod fake;
+#[path = "support/proc_marker.rs"]
+mod proc_marker;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -283,30 +285,6 @@ fn leftovers(markers: &[String]) -> Vec<u32> {
     all
 }
 
-/// Every live `socat` forwarding to `fake_port`: its argv carries the fake's
-/// port, which this run alone knows - so a match is always this test's own
-/// child or a child it failed to end (the same reading `boot_openai_child.rs`
-/// makes).
-fn socats_forwarding(fake_port: u16) -> Vec<u32> {
-    let needle = format!("TCP:127.0.0.1:{fake_port}");
-    let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
-            let text = String::from_utf8_lossy(&raw);
-            if text.contains(&needle) && text.contains("socat") {
-                found.push(pid);
-            }
-        }
-    }
-    found
-}
-
 /// The live child of `parent` whose argv carries `marker`: R2's leader is the
 /// shell itself (a direct child of flowtilla) and its cmdline carries the
 /// script's own unique marker.
@@ -335,7 +313,7 @@ fn child_with_marker(parent: u32, marker: &str) -> Option<u32> {
 }
 
 /// SIGKILL one pid by number: only ever a pid this test found by its own
-/// marker or by its own fake's port, or the flowtilla child it recorded.
+/// markers or by its process marker, or the flowtilla child it recorded.
 fn kill_pid(pid: u32) {
     let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
 }
@@ -343,7 +321,7 @@ fn kill_pid(pid: u32) {
 /// The started binary: the child we own, its port, its two log files and this
 /// test's unique markers. Its `Drop` is the last guard: an assertion failing
 /// mid-test ends the flowtilla child and every process carrying this test's
-/// markers or forwarding to this test's fake port, so a red test still leaks
+/// markers or carrying its process marker, so a red test still leaks
 /// no process.
 struct Boot {
     child: Child,
@@ -360,7 +338,7 @@ impl Boot {
     /// pairs, the same spawn the boot tests use (`boot_port`'s fresh-port
     /// retry), both streams in files in the scratch dir.
     fn start(dir: &Path, script: &str, env: &[(&str, &str)], fake_port: u16, markers: Vec<String>) -> Self {
-        let config = write_config(dir, script, env);
+        let config = write_config(dir, script, env, fake_port);
         Self::start_with_config(dir, &config, fake_port, markers)
     }
 
@@ -436,13 +414,13 @@ impl Boot {
 impl Drop for Boot {
     fn drop(&mut self) {
         // Only processes this test started: the ones carrying its markers
-        // (found by the marker, never by name), the socats forwarding to its
-        // fake's port (a port this run alone knows), and the flowtilla child
+        // (found by the marker, never by name), the socats carrying its
+        // process marker (never a port alone), and the flowtilla child
         // itself (the recorded `Child`).
         for pid in leftovers(&self.markers) {
             kill_pid(pid);
         }
-        for pid in socats_forwarding(self.fake_port) {
+        for pid in proc_marker::our_socats(self.fake_port) {
             kill_pid(pid);
         }
         let pid = self.child.id();
@@ -466,11 +444,13 @@ fn tail(path: &Path) -> String {
 /// health pair is the llama.cpp statuses, the caps are all off. The script's
 /// `{port}` renders from the launch's port; its `$ETS_MARKER` comes from the
 /// `env` pair, so the marker text never sits in the script itself.
-fn write_config(dir: &Path, script: &str, env: &[(&str, &str)]) -> PathBuf {
-    let env_pairs: Vec<(String, String)> = env
+fn write_config(dir: &Path, script: &str, env: &[(&str, &str)], fake_port: u16) -> PathBuf {
+    let mut env_pairs: Vec<(String, String)> = env
         .iter()
         .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
         .collect();
+    let [mark_name, mark_value] = proc_marker::mark_pair(fake_port);
+    env_pairs.push((mark_name, mark_value));
     let config = json!({
         "version": 2,
         "server": {},
@@ -513,9 +493,13 @@ fn write_two_model_config(
     env1: &[(&str, &str)],
     script2: &str,
     env2: &[(&str, &str)],
+    fake_port: u16,
 ) -> PathBuf {
     let profile = |name: &str, script: &str, env: &[(&str, &str)]| {
-        let env_pairs: Vec<(String, String)> = env.iter().map(|(n, v)| ((*n).to_string(), (*v).to_string())).collect();
+        let mut env_pairs: Vec<(String, String)> =
+            env.iter().map(|(n, v)| ((*n).to_string(), (*v).to_string())).collect();
+        let [mark_name, mark_value] = proc_marker::mark_pair(fake_port);
+        env_pairs.push((mark_name, mark_value));
         json!({
             "name": name,
             "argv": ["sh", "-c", script],
@@ -921,12 +905,12 @@ async fn assert_no_leftovers(markers: &[String], context: &str) {
     }
 }
 
-/// Assert within [`LEFTOVER_WAIT`] that no `socat` forwarding to `fake_port`
+/// Assert within [`LEFTOVER_WAIT`] that no `socat` carrying this test's marker
 /// is left alive; the failure names every leftover's pid, ppid and pgid.
 async fn assert_no_socats(fake_port: u16, context: &str) {
     let deadline = tokio::time::Instant::now() + LEFTOVER_WAIT;
     loop {
-        let left = socats_forwarding(fake_port);
+        let left = proc_marker::our_socats(fake_port);
         if left.is_empty() {
             return;
         }
@@ -1054,7 +1038,7 @@ async fn wait_for_child_with_marker(parent: u32, marker: &str, context: &str) ->
 /// R2's end: within [`LEFTOVER_WAIT`], nothing of the engine tree is alive -
 /// no process carrying any of `markers` (the TERM-ignoring child and the
 /// leader's script marker), the recorded leader pid gone or a zombie (a zombie
-/// holds nothing), and no `socat` forwarding to the fake's port. The failure
+/// holds nothing), and no `socat` carrying this test's marker. The failure
 /// names every leftover's pid, ppid and pgid.
 async fn assert_tree_gone(leader: u32, markers: &[String], fake_port: u16, context: &str) {
     let deadline = tokio::time::Instant::now() + LEFTOVER_WAIT;
@@ -1064,7 +1048,7 @@ async fn assert_tree_gone(leader: u32, markers: &[String], fake_port: u16, conte
             None => true,
             Some((state, _, _)) => state == 'Z',
         };
-        let socats = socats_forwarding(fake_port);
+        let socats = proc_marker::our_socats(fake_port);
         if left.is_empty() && leader_gone && socats.is_empty() {
             return;
         }
@@ -1537,7 +1521,7 @@ async fn two_engines_one_end_leaves_the_other_alone() {
          wait\n"
     );
     let env = [("ETS_MARKER", digits.as_str())];
-    let config = write_two_model_config(&dir, &script1, &env, &script2, &env);
+    let config = write_two_model_config(&dir, &script1, &env, &script2, &env, fake_port);
     let markers = vec![
         tag1.clone(),
         tag2.clone(),

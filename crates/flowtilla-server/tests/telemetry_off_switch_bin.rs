@@ -46,6 +46,8 @@
 mod boot_port;
 #[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
 mod fake;
+#[path = "support/proc_marker.rs"]
+mod proc_marker;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -179,7 +181,7 @@ fn write_config(dir: &Path, fake_port: u16) -> PathBuf {
             "name": "fakechild",
             "argv": ["/bin/sh", "-c",
                      format!("printf '{CHILD_BAR}\\n{CHILD_LINE}\\n'; exec socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{fake_port}")],
-            "env": [],
+            "env": [proc_marker::mark_pair(fake_port)],
             "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
             "stop": "signals",
             "caps": {"tools": false, "grammar": false, "logprobs": false,
@@ -239,34 +241,11 @@ fn is_socat(pid: u32) -> bool {
     })
 }
 
-/// Every live `socat` forwarding to `fake_port`: its argv carries the fake's
-/// port, which a test run alone knows - so a match is always this test's own
-/// child or a child it failed to end.
-fn socats_forwarding(fake_port: u16) -> Vec<u32> {
-    let needle = format!("TCP:127.0.0.1:{fake_port}");
-    let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
-            let text = String::from_utf8_lossy(&raw);
-            if text.contains(&needle) && text.contains("socat") {
-                found.push(pid);
-            }
-        }
-    }
-    found
-}
-
 /// The started binary: the child we own, its port, the fake's port and its two
 /// log files. Its `Drop` is the last guard: an assertion failing mid-test ends
 /// the `flowtilla` child and the forwarders it spawned (SIGKILL on the pids read
-/// from our own child's process tree and on every stray forwarding to this
-/// test's fake port), so a red test still leaks no process.
+/// from our own child's process tree and on every stray socat carrying this
+/// test's marker), so a red test still leaks no process.
 struct Boot {
     child: Child,
     port: u16,
@@ -357,7 +336,7 @@ impl Drop for Boot {
                 let _ = Command::new("kill").args(["-9", &kid.to_string()]).status();
             }
         }
-        for stray in socats_forwarding(self.fake_port) {
+        for stray in proc_marker::our_socats(self.fake_port) {
             let _ = Command::new("kill").args(["-9", &stray.to_string()]).status();
         }
         let running = self.child.try_wait().is_ok_and(|status| status.is_none());
@@ -503,7 +482,7 @@ async fn stop_and_wait(boot: &mut Boot) -> ExitStatus {
 
 /// The test's end: SIGTERM the flowtilla child and wait (bounded) for the
 /// clean exit, end the fake, then the two no-orphan checks - the fake's port is
-/// bindable again, and no `socat` forwarding to it is left alive anywhere.
+/// bindable again, and no `socat` carrying this test's marker is left alive.
 async fn finish(boot: &mut Boot, fake: fake::Fake) {
     let fake_port = fake.port;
     let status = stop_and_wait(boot).await;
@@ -523,7 +502,7 @@ async fn finish(boot: &mut Boot, fake: fake::Fake) {
     drop(probe);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let left = loop {
-        let left = socats_forwarding(fake_port);
+        let left = proc_marker::our_socats(fake_port);
         if left.is_empty() || tokio::time::Instant::now() >= deadline {
             break left;
         }

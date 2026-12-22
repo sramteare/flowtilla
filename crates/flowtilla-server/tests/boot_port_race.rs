@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 mod boot_port;
 #[path = "../../flowtilla-engine/tests/fake_openai/fake.rs"]
 mod fake;
+#[path = "support/proc_marker.rs"]
+mod proc_marker;
 
 use fake::{load, start, Resp, Route, Step};
 use serde_json::json;
@@ -105,7 +107,7 @@ fn write_config(dir: &Path, fake_port: u16) -> PathBuf {
             "argv": ["socat",
                      "TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork",
                      format!("TCP:127.0.0.1:{fake_port}")],
-            "env": [],
+            "env": [proc_marker::mark_pair(fake_port)],
             "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
             "stop": "signals",
             "caps": {"tools": false, "grammar": false, "logprobs": false,
@@ -174,32 +176,9 @@ fn is_socat(pid: u32) -> bool {
     })
 }
 
-/// Every live `socat` forwarding to `fake_port`: its argv carries the fake's
-/// port, which only this test run knows - so a match is always this test's
-/// own (grand)child or one it failed to end.
-fn socats_forwarding(fake_port: u16) -> Vec<u32> {
-    let needle = format!("TCP:127.0.0.1:{fake_port}");
-    let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
-            let text = String::from_utf8_lossy(&raw);
-            if text.contains(&needle) && text.contains("socat") {
-                found.push(pid);
-            }
-        }
-    }
-    found
-}
-
 /// The end of one test: the `flowtilla` child this test spawned, the
-/// `socat` forwarders it spawned, and every `socat` still forwarding to this
-/// test's fake port - all of them processes the child this test spawned
+/// `socat` forwarders it spawned, and every `socat` still carrying this
+/// test's marker - all of them processes the child this test spawned
 /// created; nobody else's process is ever signalled (the boot tests' own
 /// discipline, `boot_lc5_stop.rs`'s `Boot` drop).
 fn end_of_test(child: &mut std::process::Child, fake_port: u16) {
@@ -209,7 +188,7 @@ fn end_of_test(child: &mut std::process::Child, fake_port: u16) {
             let _ = Command::new("kill").args(["-9", &kid.to_string()]).status();
         }
     }
-    for stray in socats_forwarding(fake_port) {
+    for stray in proc_marker::our_socats(fake_port) {
         let _ = Command::new("kill").args(["-9", &stray.to_string()]).status();
     }
     let running = child.try_wait().is_ok_and(|status| status.is_none());
