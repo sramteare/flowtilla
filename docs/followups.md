@@ -12,10 +12,14 @@ LOW review findings that did not block a commit. Newest first.
   Without a booked service the 501 is unchanged.
 - LOW: the route writes no mid-request death line of its own (the chat routes do); the engine's exit watcher still
   logs the death.
-- LOW: the child's path is fixed at `/v1/embeddings` and the reply is read up to 4 MiB; a per-profile path and a
-  larger cap come with slice 2b (whisper-server's `/inference`).
+- LOW: the child's path is fixed at `/v1/embeddings` and the reply is read up to 64 MiB; a per-profile path comes with
+  slice 2b (whisper-server's `/inference`).
 - LOW: the forwarded JSON body is re-serialized from the parsed object, so key order may change (the content is
   the same).
+- LOW: a client that disconnects after the grant ends its turn at once while the child may still compute, so the
+  router may count the card idle a little early.
+- LOW: with the route mounted, GET /v1/embeddings answers 405 instead of 501, and /v1/embeddings/ (trailing slash)
+  still answers 501.
 
 ## Control POST peer gate (2026-12-21, P7.6)
 

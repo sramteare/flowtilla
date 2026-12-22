@@ -1815,6 +1815,12 @@ pub(crate) fn book_settings(
                     spec.name
                 ));
             }
+            if spec.backend != BackendKind::OpenAiChild {
+                return Err(format!(
+                    "model {}: \"kind\": \"embeddings\" needs \"backend\": \"openai_child\"",
+                    spec.name
+                ));
+            }
             setup.model_kind(model, kind);
             cfg.service_names.push(spec.name.clone());
         }
@@ -6307,12 +6313,41 @@ mod tests {
 
     #[test]
     fn booking_embeddings_with_services_books() -> Result<(), String> {
-        let text = r#"{"models": [{"model": "packs/e.basalt", "backend": "basalt", "kind": "embeddings"}]}"#;
+        let text = r#"{
+            "version": 2,
+            "engine": {"engine-bin": "/opt/unused/basalt"},
+            "profiles": [{
+                "name": "child", "argv": ["fake-child"], "env": [],
+                "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+                "stop": "signals",
+                "caps": {"tools": false, "grammar": false, "logprobs": false,
+                         "vision": false, "prompt_cache": false, "multi_card": "one"}
+            }],
+            "models": [{"model": "e.gguf", "backend": "openai_child", "profile": "child", "kind": "embeddings"}]
+        }"#;
         let (loaded, settings) = merged_with(text, "kind_embeddings_with_services.json", 1, &["--services"])?;
         let mut setup = Setup::new(Config::default());
         let mut cfg = ServerConfig::default();
         let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
         assert_eq!(booked.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn booking_an_embeddings_basalt_model_is_refused() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/e.basalt", "backend": "basalt", "kind": "embeddings"}]}"#;
+        let (loaded, settings) = merged_with(text, "kind_embeddings_basalt_with_services.json", 1, &["--services"])?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let name = loaded.models[0].name.clone();
+        let err = match book_settings(&mut setup, &mut cfg, &loaded, &settings) {
+            Ok(_) => Err("embeddings with a basalt backend are refused".to_string()),
+            Err(err) => Ok(err),
+        }?;
+        assert_eq!(
+            err,
+            format!("model {name}: \"kind\": \"embeddings\" needs \"backend\": \"openai_child\"")
+        );
         Ok(())
     }
 

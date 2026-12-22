@@ -43,6 +43,9 @@ use super::metrics::{parse_metrics, parse_slots};
 /// [`health`] never reads a body at all.
 const MAX_BODY: usize = 4 * 1024 * 1024;
 
+/// Forwarded embeddings batches outgrow the 4 MiB control-call cap.
+const FORWARD_MAX_BODY: usize = 64 * 1024 * 1024;
+
 /// The most of an error body the `Failed` messages keep ([`super::stream`]
 /// truncates its error texts the same way).
 const MAX_ERROR_TEXT: usize = 4 * 1024;
@@ -78,7 +81,7 @@ enum Stopped {
     TimedOut,
     /// The engine answered, but the body passed [`MAX_BODY`]: not a
     /// transport break - the reply is the problem, and it is named as one.
-    TooBig { status: u16 },
+    TooBig { status: u16, cap: usize },
     /// A status line and a body - under `Body::None` the body is empty,
     /// because it was never read.
     Reply { status: u16, body: Vec<u8> },
@@ -92,6 +95,7 @@ async fn exchange(
     method: Method,
     path: &str,
     bound: Duration,
+    cap: usize,
     body: Body,
     payload: Option<(&str, Bytes)>,
 ) -> Stopped {
@@ -137,9 +141,9 @@ async fn exchange(
                 body: Vec::new(),
             };
         }
-        let read = match Limited::new(resp.into_body(), MAX_BODY).collect().await {
+        let read = match Limited::new(resp.into_body(), cap).collect().await {
             Ok(collected) => collected.to_bytes().to_vec(),
-            Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => return Stopped::TooBig { status },
+            Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => return Stopped::TooBig { status, cap },
             Err(e) => return Stopped::Broken(format!("the engine broke the body read: {e}")),
         };
         Stopped::Reply { status, body: read }
@@ -179,7 +183,7 @@ fn truncated(body: &[u8]) -> String {
 #[must_use]
 pub async fn health(addr: SocketAddr, probe: &HealthProbe, bound: Duration) -> Health {
     let path = probe.path.clone();
-    match exchange(addr, Method::GET, &path, bound, Body::None, None).await {
+    match exchange(addr, Method::GET, &path, bound, MAX_BODY, Body::None, None).await {
         Stopped::Reply { status, .. } => {
             if status == probe.ready_status {
                 Health::Ready
@@ -228,10 +232,10 @@ fn map_stopped<T>(
             kind: op.to_string(),
             message: note,
         }),
-        Stopped::TooBig { status } => Err(EngineError::Failed {
+        Stopped::TooBig { status, cap } => Err(EngineError::Failed {
             status: (status != 200).then_some(status),
             kind: op.to_string(),
-            message: format!("the reply is larger than {} MiB", MAX_BODY / (1024 * 1024)),
+            message: format!("the reply is larger than {} MiB", cap / (1024 * 1024)),
         }),
         Stopped::Reply { status, body } => reply(status, body),
     }
@@ -249,7 +253,7 @@ async fn call_parsed<T>(
 ) -> Result<T, EngineError> {
     map_stopped(
         addr,
-        exchange(addr, method, path, bound, Body::Read, None).await,
+        exchange(addr, method, path, bound, MAX_BODY, Body::Read, None).await,
         op,
         bound,
         |status, body| {
@@ -288,6 +292,7 @@ pub async fn post_through(
             Method::POST,
             path,
             bound,
+            FORWARD_MAX_BODY,
             Body::Read,
             Some((content_type, Bytes::from(body))),
         )

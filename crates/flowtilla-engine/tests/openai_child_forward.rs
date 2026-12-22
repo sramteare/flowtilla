@@ -256,7 +256,7 @@ fn json_response(status: u16, body: Vec<u8>) -> fake::Resp {
 async fn forward_passes_the_child_reply_through() {
     let run = async {
         let reply_body = br#"{"object":"list","data":[{"embedding":[0.25,-0.5]}]}"#.to_vec();
-        let request_body = br#"{"model":"m","input":["hello"]}"#.to_vec();
+        let request_body = br#"{"model":"client","input":["hello"]}"#.to_vec();
         let mut routes = ready();
         routes.push(Route::post(
             "/v1/embeddings",
@@ -272,13 +272,15 @@ async fn forward_passes_the_child_reply_through() {
         )
         .await;
         let _guard = KillGuard::new(pid);
-        let forwarded =
-            match bounded!(backend.forward(lease(1), "/v1/embeddings", "application/json", request_body.clone(),)) {
-                Ok(f) => f,
-                Err(e) => panic!("the forward succeeds: {e}"),
-            };
+        let forwarded = match bounded!(backend.forward(lease(1), "/v1/embeddings", "application/json", request_body,)) {
+            Ok(f) => f,
+            Err(e) => panic!("the forward succeeds: {e}"),
+        };
         let seen = fake.requests();
         let post = seen.iter().find(|r| r.method == "POST" && r.path == "/v1/embeddings");
+        let sent_model = post
+            .and_then(|r| serde_json::from_slice::<Value>(&r.body).ok())
+            .and_then(|value| value.get("model").cloned());
         assert_eq!(
             (
                 forwarded.status,
@@ -286,19 +288,106 @@ async fn forward_passes_the_child_reply_through() {
                 post.map(|r| (
                     r.method.clone(),
                     r.path.clone(),
-                    r.body.clone(),
                     r.headers
                         .contains(&("content-type".to_string(), "application/json".to_string(),)),
                 )),
+                sent_model,
             ),
             (
                 200,
                 reply_body,
-                Some(("POST".to_string(), "/v1/embeddings".to_string(), request_body, true,)),
+                Some(("POST".to_string(), "/v1/embeddings".to_string(), true)),
+                Some(json!("m")),
             ),
             "the child saw: {}",
             seen_list(&seen)
         );
+        let _ = bounded!(backend.unload());
+        let _ = wait_gone(pid).await;
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
+async fn forward_keeps_a_non_json_body_unchanged() {
+    let run = async {
+        let reply_body = br#"{"object":"list","data":[]}"#.to_vec();
+        let request_body = b"plain text\x00\xff".to_vec();
+        let mut routes = ready();
+        routes.push(Route::post(
+            "/v1/embeddings",
+            vec![vec![Step::Send(json_response(200, reply_body.clone()))]],
+        ));
+        let (fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &Value::Null,
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "forward_non_json",
+        )
+        .await;
+        let _guard = KillGuard::new(pid);
+        let forwarded = match bounded!(backend.forward(lease(1), "/v1/embeddings", "text/plain", request_body.clone()))
+        {
+            Ok(f) => f,
+            Err(e) => panic!("the forward succeeds: {e}"),
+        };
+        let seen = fake.requests();
+        let post = seen.iter().find(|r| r.method == "POST" && r.path == "/v1/embeddings");
+        assert_eq!(
+            (forwarded.status, forwarded.body, post.map(|r| r.body.clone())),
+            (200, reply_body, Some(request_body)),
+            "the child saw: {}",
+            seen_list(&seen)
+        );
+        let _ = bounded!(backend.unload());
+        let _ = wait_gone(pid).await;
+    };
+    bounded!(run);
+}
+
+#[tokio::test]
+async fn forward_passes_a_reply_larger_than_four_mib() {
+    let run = async {
+        let padding = "x".repeat(5 * 1024 * 1024);
+        let reply_body = match serde_json::to_vec(&json!({
+            "object": "list",
+            "data": [],
+            "padding": padding,
+        })) {
+            Ok(body) => body,
+            Err(e) => panic!("the large reply body serializes: {e}"),
+        };
+        let mut routes = ready();
+        routes.push(Route::post(
+            "/v1/embeddings",
+            vec![vec![Step::Send(json_response(200, reply_body.clone()))]],
+        ));
+        let (fake, backend, pid) = started(
+            "forwardbd",
+            &["sh", "-c", "sleep 600"],
+            &Value::Null,
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            "forward_large_reply",
+        )
+        .await;
+        let _guard = KillGuard::new(pid);
+        let forwarded = match bounded!(backend.forward(
+            lease(1),
+            "/v1/embeddings",
+            "application/json",
+            br#"{"model":"client","input":["hello"]}"#.to_vec(),
+        )) {
+            Ok(f) => f,
+            Err(e) => panic!("the forward succeeds: {e}"),
+        };
+        assert!(
+            forwarded.status == 200 && forwarded.body == reply_body,
+            "the 5 MiB reply comes back whole"
+        );
+        let _ = fake;
         let _ = bounded!(backend.unload());
         let _ = wait_gone(pid).await;
     };

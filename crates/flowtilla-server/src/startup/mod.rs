@@ -59,6 +59,7 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
     reject_empty_api_key_word(&cli.words)?;
     reject_negative_outside_mib(settings)?;
     reject_card_share_without_co_resident(settings)?;
+    reject_services_without_co_resident(settings)?;
     reject_bad_replace_grace(settings)?;
     reject_bad_replace_drain_wait(settings)?;
     reject_bad_grow_evict(settings)?;
@@ -466,6 +467,13 @@ fn reject_empty_api_key_word(words: &[String]) -> Result<(), String> {
 fn reject_card_share_without_co_resident(settings: &ModelSettings) -> Result<(), String> {
     if settings.args.card_share && !settings.args.co_resident {
         return Err("--card-share needs --co-resident (docs/card-share-design.md)".to_owned());
+    }
+    Ok(())
+}
+
+fn reject_services_without_co_resident(settings: &ModelSettings) -> Result<(), String> {
+    if settings.args.services && !settings.args.co_resident {
+        return Err("--services needs --co-resident (P6.10 slice 2a)".to_owned());
     }
     Ok(())
 }
@@ -1367,6 +1375,15 @@ mod tests {
             "--card-share needs --co-resident (docs/card-share-design.md)"
         );
         start(&["--card-share", "--co-resident"]).expect("both flags together start");
+    }
+
+    #[test]
+    fn services_without_co_resident_is_refused() {
+        assert_eq!(
+            refused(&["--services"]),
+            "--services needs --co-resident (P6.10 slice 2a)"
+        );
+        start(&["--services", "--co-resident"]).expect("services with co-resident start");
     }
 
     // `--co-resident` passes through to `ServerConfig`.

@@ -2068,6 +2068,22 @@ impl Backend for OpenAiChildBackend {
         let stall = self.bounds.stall;
         let run = self.run.subscribe();
         let path = path.to_string();
+        let model = self
+            .launch
+            .borrow()
+            .as_ref()
+            .map_or_else(|| self.profile.name.clone(), |launch| launch.served.clone());
+        let body = if content_type.starts_with("application/json") {
+            match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body) {
+                Ok(mut object) => {
+                    object.insert("model".to_owned(), serde_json::Value::String(model));
+                    serde_json::to_vec(&object).unwrap_or(body)
+                }
+                Err(_) => body,
+            }
+        } else {
+            body
+        };
         let content_type = content_type.to_string();
         async move {
             let addr = addr?;
