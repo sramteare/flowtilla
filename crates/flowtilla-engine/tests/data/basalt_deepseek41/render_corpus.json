@@ -39330,7 +39330,7 @@
   }
  ],
  "header": {
-  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
   "command": "$BASALT_REF/.venv/bin/python -I tools/deepseek41_render_fixtures.py --pack PACK [--check]",
   "dialect": "deepseek41",
   "generated_by": "tools/deepseek41_render_fixtures.py",

@@ -97,7 +97,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import serve.api.responses as responses_api
 from serve.frontend import anthropic_to_messages, forced_call, openai_to_messages
-from serve.handler import _checked_max_tokens
+from serve.handler_body import _checked_max_tokens
 from serve.models.qwen4 import Qwen4
 from serve.server import tokenizer_of
 from serve.service import Service
