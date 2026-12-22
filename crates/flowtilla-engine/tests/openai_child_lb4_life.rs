@@ -920,9 +920,7 @@ fn socat_children(pid: u32) -> Vec<u32> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
     text.split_whitespace()
         .filter_map(|word| word.parse::<u32>().ok())
-        .filter(|kid| {
-            std::fs::read_to_string(format!("/proc/{kid}/comm")).is_ok_and(|comm| comm.trim() == "socat")
-        })
+        .filter(|kid| std::fs::read_to_string(format!("/proc/{kid}/comm")).is_ok_and(|comm| comm.trim() == "socat"))
         .collect()
 }
 
@@ -948,7 +946,11 @@ async fn a_panicking_test_leaves_no_proxy_behind() {
     bounded!(backend.start(&spec(fake.port), Generation(11), report.into_report())).expect("the child starts");
     let root = seen.try_recv().expect("the spawn was reported").pids[0];
     let proxies = socat_children(root);
-    assert_eq!(proxies.len(), 1, "the child's script runs exactly one socat proxy: {proxies:?}");
+    assert_eq!(
+        proxies.len(),
+        1,
+        "the child's script runs exactly one socat proxy: {proxies:?}"
+    );
     let proxy = proxies[0];
     // Ends the proxy should the fix regress, so a red run leaks nothing either.
     let _proxy_guard = KillGuard::new(proxy);
@@ -997,7 +999,11 @@ async fn proxy_helper_holds_a_child_until_killed() {
     bounded!(backend.start(&spec(fake.port), Generation(12), report.into_report())).expect("the child starts");
     let root = seen.try_recv().expect("the spawn was reported").pids[0];
     let proxies = socat_children(root);
-    assert_eq!(proxies.len(), 1, "the child's script runs exactly one socat proxy: {proxies:?}");
+    assert_eq!(
+        proxies.len(),
+        1,
+        "the child's script runs exactly one socat proxy: {proxies:?}"
+    );
     let partial = format!("{out}.part");
     std::fs::write(&partial, format!("{root} {}", proxies[0])).expect("the helper records its pids");
     std::fs::rename(&partial, &out).expect("the helper publishes its pids");
@@ -1016,7 +1022,12 @@ fn a_killed_test_process_leaves_no_proxy_behind() {
     let out = dir.join("pids.txt");
     let exe = std::env::current_exe().expect("the test binary's own path");
     let mut helper = Command::new(exe)
-        .args(["--exact", "proxy_helper_holds_a_child_until_killed", "--ignored", "--nocapture"])
+        .args([
+            "--exact",
+            "proxy_helper_holds_a_child_until_killed",
+            "--ignored",
+            "--nocapture",
+        ])
         .env(PROXY_HELPER_OUT, &out)
         .spawn()
         .expect("the helper test process starts");
@@ -1047,8 +1058,14 @@ fn a_killed_test_process_leaves_no_proxy_behind() {
     while (alive(root) || alive(proxy)) && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(!alive(root), "the child's root sh {root} outlived its killed test process");
-    assert!(!alive(proxy), "the socat proxy {proxy} outlived its killed test process");
+    assert!(
+        !alive(root),
+        "the child's root sh {root} outlived its killed test process"
+    );
+    assert!(
+        !alive(proxy),
+        "the socat proxy {proxy} outlived its killed test process"
+    );
 }
 
 #[tokio::test]
