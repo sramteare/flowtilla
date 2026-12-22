@@ -1,5 +1,4 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-#![allow(dead_code)]
 
 use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::outcome::EngineError;
@@ -13,6 +12,9 @@ use serde_json::Value;
 mod render_models;
 
 use render_models::fake_bpe;
+
+const _: fn(&str) -> Result<String, String> = render_models::base_effort;
+const _: fn(Option<&str>) -> String = render_models::qwen_forced_opening;
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/glm5next/render_corpus.json");
 type Rendered = (String, Vec<(usize, usize)>, Vec<usize>);
