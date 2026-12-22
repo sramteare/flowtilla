@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "engine": {"engine-bin": "/opt/basalt/bin/basalt"},
+  "server": {"services": true, "co-resident": true, "card-share": true},
+  "profiles": [
+    {
+      "name": "llama_embed",
+      "argv": ["llama-server", "--model", "{model_path}", "--port", "{port}", "--alias", "{alias}",
+               "--host", "127.0.0.1", "--embedding", "--pooling", "mean", "--no-webui"],
+      "env": [["CUDA_DEVICE_ORDER", "PCI_BUS_ID"], ["CUDA_VISIBLE_DEVICES", "{cards}"]],
+      "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+      "stop": "signals",
+      "caps": {"tools": false, "grammar": false, "logprobs": false, "vision": false,
+               "prompt_cache": false, "multi_card": "one"},
+      "card_index": "nvml"
+    }
+  ],
+  "models": [
+    {"alias": "chat", "model": "/srv/models/chat.basalt", "backend": "basalt", "gpu": 1,
+     "vram-budget-mib": 48000},
+    {"alias": "embed", "model": "/srv/models/bge-m3-q8_0.gguf", "backend": "openai_child",
+     "profile": "llama_embed", "kind": "embeddings", "gpu": 1, "vram-budget-mib": 4000, "idle-unload": 600}
+  ]
+}
