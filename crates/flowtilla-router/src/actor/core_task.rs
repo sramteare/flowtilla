@@ -1636,6 +1636,20 @@ impl Actor {
         }) {
             bound = bound.max(end_wait(true));
         }
+        let mut stop_extra = Duration::ZERO;
+        let mut has_stop = false;
+        for op in self.core.ops.values() {
+            if !matches!(op.kind, OpKind::Unload | OpKind::Evict) {
+                continue;
+            }
+            has_stop = true;
+            if let Some(backend) = self.backends.get(&op.target) {
+                stop_extra = stop_extra.max(backend.stop_extra());
+            }
+        }
+        if has_stop {
+            bound = bound.max(OP_DRAIN_WAIT.saturating_add(stop_extra));
+        }
         let drained = timeout(bound, async {
             while let Some(done) = self.op_tasks.join_next().await {
                 match done {
@@ -1803,7 +1817,8 @@ impl Actor {
             // leave the process outliving the router.
             return Some(replica);
         };
-        let bound = end_wait(launch_has_disk_tier(&self.launch_spec(replica).engine_words));
+        let bound = end_wait(launch_has_disk_tier(&self.launch_spec(replica).engine_words))
+            .saturating_add(backend.stop_extra());
         match timeout(bound, end(backend)).await {
             Ok(Ok(())) => {
                 tracing::info!("the {what} engine of {replica:?} ended on the shutdown's word");

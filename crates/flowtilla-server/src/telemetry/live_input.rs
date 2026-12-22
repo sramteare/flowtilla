@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use flowtilla_engine::backend::{EngineView, LiveFacts, NotUnderstood};
+use flowtilla_engine::backend::{EngineView, LiveFacts, NotUnderstood, SaveTotals};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_models::pyfmt;
 use flowtilla_router::api::{
@@ -172,6 +172,11 @@ pub async fn live_snapshot_with_max_loaded(handles: &LiveHandles<'_>, max_loaded
     for (((model, name), (queue_depth, engine_view, not_understood)), model_records) in
         handles.models.iter().zip(engines).zip(records)
     {
+        let replica_ids: Vec<ReplicaId> = replicas_of(&telemetry, name)
+            .iter()
+            .map(|replica| replica.replica)
+            .collect();
+        let conversation_saves = sum_conversation_saves(handles.router, &replica_ids);
         // The model's first loaded replica's figures: the in-flight count and
         // the started requests, cloned out of the snapshot (the turns carry the
         // route's own figures by `Arc`, so the clone is a pointer bump).
@@ -191,6 +196,7 @@ pub async fn live_snapshot_with_max_loaded(handles: &LiveHandles<'_>, max_loaded
             queue_depth,
             engine_view: engine_view.as_ref(),
             not_understood,
+            conversation_saves,
             accounting: accounting_of(handles, name).await,
             best: totals_best_of(handles, name, generation_of_replicas(replicas_of(&telemetry, name))).await,
             now_ns,
@@ -367,6 +373,26 @@ async fn engine_read(
     (queue, primary_view, sum_not_understood(&views))
 }
 
+/// The conversation saves summed over the replicas that answered `Some`; `None` when none did.
+fn sum_conversation_saves(handle: &RouterHandle, replicas: &[ReplicaId]) -> Option<SaveTotals> {
+    let mut summed: Option<SaveTotals> = None;
+    for totals in replicas
+        .iter()
+        .filter_map(|replica| handle.backend(*replica)?.conversation_saves())
+    {
+        summed = Some(match summed {
+            Some(prev) => SaveTotals {
+                saved: prev.saved + totals.saved,
+                failed: prev.failed + totals.failed,
+                tokens: prev.tokens + totals.tokens,
+                seconds: prev.seconds + totals.seconds,
+            },
+            None => totals,
+        });
+    }
+    summed
+}
+
 /// The `not_understood` counters summed over the replicas that answered a
 /// view; `None` when none did, so the block keeps no `not_understood` key.
 /// A replica whose view read failed contributes nothing.
@@ -518,6 +544,8 @@ struct ModelState<'a> {
     /// The `not_understood` counters summed over all of the model's replicas
     /// (each has its own backend cell), when at least one replica answered.
     not_understood: Option<NotUnderstood>,
+    /// The conversation saves summed over all of the model's replicas, when at least one answered.
+    conversation_saves: Option<SaveTotals>,
     /// The accounting block's figures.
     accounting: Accounting,
     /// The totals registry's best, when it holds the model.
@@ -763,6 +791,16 @@ impl ModelState<'_> {
             pair.insert("malformed".to_string(), Value::from(counters.malformed));
             pair.insert("unknown_word".to_string(), Value::from(counters.unknown_word));
             engine.insert("not_understood".to_string(), Value::Object(pair));
+        }
+        // P6.11: the conversations saved through the engine's own API before ending it (a Flowtilla addition -
+        // Python's engine block has no such key), summed over all replicas of the model.
+        if let Some(totals) = self.conversation_saves {
+            let mut saves = Map::new();
+            saves.insert("saved".to_string(), Value::from(totals.saved));
+            saves.insert("failed".to_string(), Value::from(totals.failed));
+            saves.insert("tokens".to_string(), Value::from(totals.tokens));
+            saves.insert("seconds".to_string(), Value::from(totals.seconds));
+            engine.insert("conversation_saves".to_string(), Value::Object(saves));
         }
         // EU2 PR2: the wire profile the primary engine picked at READY (a
         // Flowtilla addition, like `not_understood`), and the model's
@@ -2605,7 +2643,11 @@ mod tests {
 
     /// The engine block of the `model-a` test model for `view`, with the
     /// summed `not_understood` pair the caller counted.
-    fn engine_block_of(view: Option<&EngineView>, not_understood: Option<NotUnderstood>) -> Value {
+    fn engine_block_of(
+        view: Option<&EngineView>,
+        not_understood: Option<NotUnderstood>,
+        conversation_saves: Option<SaveTotals>,
+    ) -> Value {
         ModelState {
             name: "model-a",
             status: None,
@@ -2618,6 +2660,7 @@ mod tests {
             queue_depth: None,
             engine_view: view,
             not_understood,
+            conversation_saves,
             accounting: Accounting::zero(0),
             best: None,
             now_ns: 0,
@@ -2641,7 +2684,7 @@ mod tests {
             },
             ..EngineView::default()
         };
-        let engine = engine_block_of(Some(&view), Some(view.not_understood));
+        let engine = engine_block_of(Some(&view), Some(view.not_understood), None);
         assert_eq!(
             engine["not_understood"],
             json!({"malformed": 2, "unknown_word": 1}),
@@ -2657,13 +2700,31 @@ mod tests {
             "the new key goes last and the old ones keep their place"
         );
         assert!(
-            engine_block_of(None, None).get("not_understood").is_none(),
+            engine_block_of(None, None, None).get("not_understood").is_none(),
             "a model whose engine answers no view keeps its block as it was"
         );
     }
 
     /// EU2 PR2: the engine block carries the primary engine's wire profile,
     /// and `allow_unverified_engine` only when the model set it.
+    #[test]
+    fn the_engine_block_carries_the_summed_conversation_saves() {
+        use serde_json::json;
+        let totals = SaveTotals {
+            saved: 2,
+            failed: 1,
+            tokens: 5000,
+            seconds: 1.5,
+        };
+        let engine = engine_block_of(None, None, Some(totals));
+        assert_eq!(
+            engine["conversation_saves"],
+            json!({"saved": 2, "failed": 1, "tokens": 5000, "seconds": 1.5})
+        );
+        let engine = engine_block_of(None, None, None);
+        assert!(engine.get("conversation_saves").is_none());
+    }
+
     #[test]
     fn wire_profile_the_engine_block_carries_the_profile() {
         use flowtilla_engine::basalt::wire_profile::{ProtocolId, WireProfile};
@@ -2679,7 +2740,7 @@ mod tests {
             }),
             ..EngineView::default()
         };
-        let engine = engine_block_of(Some(&view), None);
+        let engine = engine_block_of(Some(&view), None, None);
         assert_eq!(
             engine["wire_profile"],
             json!({
@@ -2700,10 +2761,10 @@ mod tests {
             ..view.clone()
         };
         assert_eq!(
-            engine_block_of(Some(&overridden), None)["allow_unverified_engine"],
+            engine_block_of(Some(&overridden), None, None)["allow_unverified_engine"],
             json!(true)
         );
-        assert!(engine_block_of(None, None).get("wire_profile").is_none());
+        assert!(engine_block_of(None, None, None).get("wire_profile").is_none());
     }
 
     /// EU2 fix 1 item 3: every replica of a pool model has its own backend
@@ -2760,6 +2821,7 @@ mod tests {
             queue_depth: None,
             engine_view: None,
             not_understood: Some(summed),
+            conversation_saves: None,
             accounting: Accounting::zero(0),
             best: None,
             now_ns: 0,

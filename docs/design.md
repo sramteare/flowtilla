@@ -379,8 +379,10 @@ schema. Python: no counterpart — `serve/` drives Basalt alone (§4), so it rea
 
 The profile is data only (`flowtilla-config`'s `profile.rs`): no I/O, no process code, and no branching beyond
 parsing and checking what a profile says. An `if` in a profile means it should have been a code adapter (plan §6,
-LB1). Its `argv` and `env` words are templates carrying exactly seven placeholders — `{model_path}`, `{port}`,
-`{alias}`, `{cards}`, `{free_vram_mib}`, `{n_cards}`, `{shares}` — which the adapter fills at launch.
+LB1). Its `argv` and `env` words are templates carrying exactly eight placeholders — `{model_path}`, `{port}`,
+`{alias}`, `{cards}`, `{free_vram_mib}`, `{n_cards}`, `{shares}`, `{save_dir}` — which the adapter fills at launch.
+`{save_dir}` is the eighth argv/env placeholder: the model's save folder, `<log dir>/slot-saves/<model>`,
+created at start when the profile saves.
 `{free_vram_mib}` is handed in by the router from its hardware snapshot, because the engine crate may not read the
 hardware (plan §3). `{n_cards}` is the number of cards in the launch, decimal, and `{shares}` the per-card shares
 as a comma list in the order of `{cards}`, each the shortest decimal of its `f64`; the two are what a multi-card
@@ -405,8 +407,9 @@ launch word needs as data (`--tensor-parallel-size {n_cards}` on vLLM, `--tp-siz
  "models": [{"model": "m.basalt", "alias": "L", "backend": "openai_child", "profile": "llama"}]}
 ```
 
-`name`, `argv`, `env`, `health`, `stop` and `caps` are required; `slots`, `metrics`, `sleep`, `cwd` and `card_index`
-default to none, none, none, none and `"nvml"`. `"profiles"` is a **list** of profile objects, each carrying its own
+`name`, `argv`, `env`, `health`, `stop` and `caps` are required; `slots`, `metrics`, `sleep`, `cwd`, `card_index`,
+`service_path`, `service_timeout_s` and `save` default respectively to none, none, none, none, `"nvml"`, none, 600
+and none. `"profiles"` is a **list** of profile objects, each carrying its own
 `"name"` once — an object would make the user write the name twice (outer key and inner `"name"`), and the two
 could silently disagree. The profile is found by that `"name"`, which is the word a model entry's `"profile"`
 names, and a refusal names the profile by its place in the list (`profiles[0].argv`). A model entry with no
@@ -415,14 +418,30 @@ P0b: "Basalt v2 config files unchanged").
 
 **Built-in profiles.** A model entry may name one of the four built-in profiles — `llama_server`, `vllm`, `sglang`, `maya` (`flowtilla-config`'s `profiles/*.json`) — without writing a `"profiles"` section. The file's own profile wins when it carries the same name, so a built-in is overridden by redefining it. Flowtilla only: Basalt reads no `"profiles"` section, so there is no Python behaviour to match.
 
+**Conversation save (P6.11).** Flowtilla only: Python drives Basalt alone.
+An `openai_child` profile may carry `save` with `save_path` and `restore_path`, both required to start with `/`, contain `{slot}` and carry no other `{...}` placeholder; `bound_s` is 1 to 3600 (default 60), `min_tokens` is 0 or more (default 1024), and a profile with `save` must have `slots`.
+The built-in `llama_server` profile passes `--slot-save-path {save_dir}` and carries that block, so every llama-server model saves by default; a file-defined profile of the same name without the block turns it off.
+At every stop of such an engine that answered ready (unload, evict, and the restart, shrink and swap paths that call them), before the stop signal, the backend reads the slot table and POSTs save for each slot under one `bound_s` deadline.
+Each body is `{"filename": "<first 16 hex of SHA-256 of the card-free save identity>-slot<id>.bin"}`; a reply whose token count is under `min_tokens` has its file deleted, and a save never changes the stop.
+The engine log records `conversation save: saved N conversations (slots ...; T tokens) in Xs`, a partial line naming each slot that was not saved and why, `nothing to keep`, or `not saved: the slot table did not read: ...`; a profile without save logs `conversation save: not saved: profile <name> has no save API`.
+At the next start, inside readiness and before the start reports ready, the backend removes save files of other save identities (another model or words); if the current save identity's file exists, it restores each slot that has one under the same bound, then deletes the file, and a refused restore also deletes it. The restore happens inside readiness, before the start reports ready; the save prefix is the launch fingerprint without the cards, so a model brought back on other cards restores; only an engine that answered ready is saved; and a router shutdown's bounds grow by the save bound for such engines.
+One `conversation restore:` line is logged when anything was restored, refused or removed; llama-server reuses a restored slot for the next turn by its longest-common-prefix slot choice, and the router does no matching.
+For models whose engine saves, `/metrics` gains per-model (`model_name`) counters `flowtilla_conversation_saves_total`, `flowtilla_conversation_save_failures_total`, `flowtilla_conversation_saved_tokens_total` and `flowtilla_conversation_save_seconds_total`; the JSON engine block has `conversation_saves {saved, failed, tokens, seconds}`.
+llama-server has the save API; vLLM has no save endpoint, only launch-time KV connectors such as LMCache; SGLang has no endpoint, its HiCache with a file storage backend writes to disk itself; Maya has no route, its engine parks conversations in its own folder; Basalt writes conversations to disk itself, unchanged.
+
 The refusals, each naming the location first as `serve/config.py` does:
 
 | refused | message |
 | --- | --- |
 | a `"profiles"` that is not a list | `"profiles": expected a list of profiles` |
-| a key that is not a profile setting | `profiles[<index>].<bad>: not a profile setting (name, argv, env, cwd, health, slots, metrics, stop, sleep, caps, card_index)` |
-| a placeholder that is not one of the seven | `profiles[<index>].argv[i]: unknown placeholder '{foo}' (expected {model_path}, {port}, {alias}, {cards}, {free_vram_mib}, {n_cards}, {shares})` |
+| a key that is not a profile setting | `profiles[<index>].<bad>: not a profile setting (name, argv, env, cwd, health, slots, metrics, stop, sleep, caps, card_index, service_path, service_timeout_s, save)` |
+| a placeholder that is not one of the eight | `profiles[<index>].argv[i]: unknown placeholder '{foo}' (expected {model_path}, {port}, {alias}, {cards}, {free_vram_mib}, {n_cards}, {shares}, {save_dir})` |
 | a `cwd` that carries a placeholder | `profiles[<index>].cwd: unknown placeholder '{foo}' (a path takes no placeholders)` |
+| a `save_path` that is not an absolute path containing `{slot}` | `profiles[<index>].save.save_path: a path such as "/slots/{slot}?action=save" (it names the slot with {slot})` |
+| a `save_path` with an unknown placeholder | `profiles[<index>].save.save_path: unknown placeholder '{foo}' (only {slot})` |
+| a `bound_s` that is not whole seconds from 1 to 3600 | `profiles[<index>].save.bound_s: whole seconds from 1 to 3600` |
+| a `min_tokens` that is negative or not a whole number | `profiles[<index>].save.min_tokens: a whole number of tokens (0 or more)` |
+| a `save` block without `slots` | `profiles[<index>].save: needs "slots" (the slot ids to save come from the slot table)` |
 | an `argv` with no command in it | `profiles[<index>].argv: a profile needs a command to launch` |
 | two profiles with one name | `profiles: '<name>' names two profiles: give each its own name` |
 | a `"backend"` that names no engine | `models[i]: "backend": '<word>' is not one of basalt, openai_child` |

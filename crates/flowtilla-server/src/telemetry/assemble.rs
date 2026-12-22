@@ -102,6 +102,8 @@ struct EngineIn {
     /// (`{"malformed": n, "unknown_word": n}`), `None` when it carries none -
     /// which is every input but the one this server's own Basalt models write.
     not_understood: Option<Value>,
+    /// P6.11: the conversation saves the input's engine block carries, when it carries them.
+    conversation_saves: Option<Value>,
     /// EU2 PR2: the wire profile the input's engine block carries
     /// (`{"protocol": ..., "version": ..., ...}`), `None` when it carries
     /// none - every input but this server's own Basalt models'.
@@ -1126,6 +1128,11 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         Some(v) if v.is_object() => Some(v.clone()),
         Some(_) => return Err(format!("{eptr}/not_understood: expected an object or null")),
     };
+    let conversation_saves = match eo.get("conversation_saves") {
+        None | Some(Value::Null) => None,
+        Some(v) if v.is_object() => Some(v.clone()),
+        Some(_) => return Err(format!("{eptr}/conversation_saves: expected an object or null")),
+    };
     // EU3 step B: Flowtilla's own word - the engine binary this model was
     // launched with; `null` or absent is "no binary" (the generic adapter's
     // OpenAI-compatible child), a wrong type is the parse's error.
@@ -1167,6 +1174,7 @@ fn parse_engine(o: &Map<String, Value>, pointer: &str, floats: &HashMap<String, 
         conversation_totals,
         console_prom_totals,
         not_understood,
+        conversation_saves,
         wire_profile,
         allow_unverified_engine,
         engine_bin,
@@ -2301,6 +2309,19 @@ fn live_block(
     live
 }
 
+fn carry_conversation_saves(asm: &mut Assembler, engine: &mut Map<String, Value>, svc: &ServiceIn, in_ptr: &str) {
+    if let Some(saves) = &svc.engine.conversation_saves {
+        engine.insert(
+            "conversation_saves".to_string(),
+            asm.carry(
+                saves,
+                &format!("{in_ptr}/engine/conversation_saves"),
+                "/engine/conversation_saves",
+            ),
+        );
+    }
+}
+
 /// The engine block: `spill_of` and `engine_facts` pop the INFO words from
 /// the copy. Basalt: `serve/service.py` 1232-1238, 2670-2676; basalt @
 /// 0db0a4faa `serve/engine/console.py` 342-354. Returns the block, the cards
@@ -2378,6 +2399,7 @@ fn engine_block(asm: &mut Assembler, svc: &ServiceIn, in_ptr: &str) -> EngineBlo
             ),
         );
     }
+    carry_conversation_saves(asm, &mut engine, svc, in_ptr);
     // EU2 PR2: the wire profile, carried whole when the input's engine block
     // carries it (a Flowtilla addition Python has no counterpart for).
     if let Some(profile) = &svc.engine.wire_profile {
@@ -3720,6 +3742,35 @@ mod tests {
             router(json!({ "errors": { "model-a": "no engine binary" } })),
         );
         assert_eq!(got, json!([boot_failed_row("model-a", "no engine binary", None)]));
+    }
+
+    #[test]
+    fn conversation_saves_are_carried_through_the_engine_block() {
+        let mut svc = basalt("model-a", "/opt/engine/basalt");
+        let saves = json!({"saved": 2, "failed": 1, "tokens": 5000, "seconds": 1.5});
+        svc["engine"]["conversation_saves"] = saves.clone();
+        let input = json!({"now": 0, "services": [svc], "router": router(json!({}))});
+        let Ok(parsed) = MetricsInput::from_json(&input, &[]) else {
+            panic!("the conversation-save input parses");
+        };
+        let Ok(doc) = assemble_metrics(&parsed, "model-a", MetricsQuery::default()) else {
+            panic!("the conversation-save model assembles");
+        };
+        assert_eq!(doc.value["engine"]["conversation_saves"], saves);
+    }
+
+    #[test]
+    fn conversation_saves_must_be_an_object_or_null() {
+        let mut svc = basalt("model-a", "/opt/engine/basalt");
+        svc["engine"]["conversation_saves"] = json!(7);
+        let input = json!({"now": 0, "services": [svc], "router": router(json!({}))});
+        let Err(error) = MetricsInput::from_json(&input, &[]) else {
+            panic!("a non-object conversation_saves value is refused");
+        };
+        assert_eq!(
+            error,
+            "/services/0/engine/conversation_saves: expected an object or null"
+        );
     }
 
     #[test]

@@ -998,6 +998,48 @@ fn render_requests_and_tokens(
     Ok(())
 }
 
+fn render_conversation_saves(engine: &Value, b: &mut Builder, ml: &[(&str, String)]) -> Result<(), String> {
+    if let Some(saves) = field(engine, "conversation_saves").filter(|value| value.is_object()) {
+        if let Some(value) = present(field(saves, "saved")) {
+            b.add(
+                "flowtilla_conversation_saves_total",
+                "counter",
+                "Conversations the router saved through the engine's own API before ending it.",
+                ml,
+                py_int(value)?,
+            );
+        }
+        if let Some(value) = present(field(saves, "failed")) {
+            b.add(
+                "flowtilla_conversation_save_failures_total",
+                "counter",
+                "Conversations the router could not save before ending the engine.",
+                ml,
+                py_int(value)?,
+            );
+        }
+        if let Some(value) = present(field(saves, "tokens")) {
+            b.add(
+                "flowtilla_conversation_saved_tokens_total",
+                "counter",
+                "Tokens in the conversations the router saved.",
+                ml,
+                py_int(value)?,
+            );
+        }
+        if let Some(value) = present(field(saves, "seconds")) {
+            b.add(
+                "flowtilla_conversation_save_seconds_total",
+                "counter",
+                "Seconds the router spent saving conversations before ending engines.",
+                ml,
+                Num::Float(py_float(value)?),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The engine-specific gauges and counters, the spill families and the
 /// expert total, then the two snapshot-side families.
 /// Basalt: serve/prometheus.py 212-239, then [`render_snapshot_draft_facts`].
@@ -1005,6 +1047,8 @@ fn render_engine_facts(m: &Value, p: &PromStatsInput, b: &mut Builder, ml: &[(&s
     let engine = sub(m, "engine");
     let live = sub(m, "live");
     let totals = sub(m, "totals");
+
+    render_conversation_saves(engine, b, ml)?;
 
     let cur_state = str_or(field(live, "state"), "idle");
     for st in STATES {

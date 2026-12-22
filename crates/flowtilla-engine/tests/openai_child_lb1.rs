@@ -82,9 +82,10 @@ fn the_four_builtins_parse_and_name_themselves_by_their_file_stems() {
 #[test]
 fn llama_server_golden_argv_and_env() {
     let profile = builtin("llama_server").unwrap();
+    let s = spec().with_save_dir(Some("/srv/flowtilla/slot-saves/a".to_string()));
     // spec()'s --extra must not appear: spec.flags is never appended.
     assert_eq!(
-        render_argv(&profile, &spec()).unwrap(),
+        render_argv(&profile, &s).unwrap(),
         [
             "llama-server",
             "--model",
@@ -98,6 +99,8 @@ fn llama_server_golden_argv_and_env() {
             "--slots",
             "--metrics",
             "--no-webui",
+            "--slot-save-path",
+            "/srv/flowtilla/slot-saves/a",
             "--tensor-split",
             "1",
         ]
@@ -106,11 +109,22 @@ fn llama_server_golden_argv_and_env() {
     // enumerates fastest-first by default, so without it the router's NVML
     // card numbers would address other cards.
     assert_eq!(
-        render_env(&profile, &spec()).unwrap(),
+        render_env(&profile, &s).unwrap(),
         [
             ("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string()),
             ("CUDA_VISIBLE_DEVICES".to_string(), "1".to_string()),
         ]
+    );
+}
+
+#[test]
+fn save_dir_renders_and_is_refused_unset() {
+    let profile = profile_with(&["x", "--dir", "{save_dir}"]);
+    let s = spec().with_save_dir(Some("/srv/s".into()));
+    assert_eq!(render_argv(&profile, &s).unwrap(), ["x", "--dir", "/srv/s"]);
+    assert_eq!(
+        render_argv(&profile, &spec()).unwrap_err(),
+        "{save_dir}: the launch has no save folder yet; the adapter assigns it before launching"
     );
 }
 
@@ -225,12 +239,13 @@ fn maya_golden_argv_and_env() {
 #[test]
 fn llama_server_multi_card_golden() {
     let profile = builtin("llama_server").unwrap();
+    let s = multi_spec().with_save_dir(Some("/srv/flowtilla/slot-saves/a".to_string()));
     // shares [] renders one equal share per card: --tensor-split's parser
     // fills devices the list does not reach with 0.0f (llama.cpp
     // common/arg.cpp:2831-2833), so each card needs its own word and "" is
     // never rendered.
     assert_eq!(
-        render_argv(&profile, &multi_spec()).unwrap(),
+        render_argv(&profile, &s).unwrap(),
         [
             "llama-server",
             "--model",
@@ -244,12 +259,14 @@ fn llama_server_multi_card_golden() {
             "--slots",
             "--metrics",
             "--no-webui",
+            "--slot-save-path",
+            "/srv/flowtilla/slot-saves/a",
             "--tensor-split",
             "1,1",
         ]
     );
     assert_eq!(
-        render_env(&profile, &multi_spec()).unwrap(),
+        render_env(&profile, &s).unwrap(),
         [
             ("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string()),
             ("CUDA_VISIBLE_DEVICES".to_string(), "1,3".to_string()),
@@ -405,7 +422,9 @@ fn engine_words_are_appended_last_and_unrendered() {
 #[test]
 fn engine_words_golden() {
     let profile = builtin("llama_server").unwrap();
-    let s = spec().with_engine_words(vec!["--ctx-size".to_string(), "8192".to_string()]);
+    let s = spec()
+        .with_engine_words(vec!["--ctx-size".to_string(), "8192".to_string()])
+        .with_save_dir(Some("/srv/flowtilla/slot-saves/a".to_string()));
     assert_eq!(
         render_argv(&profile, &s).unwrap(),
         [
@@ -421,12 +440,23 @@ fn engine_words_golden() {
             "--slots",
             "--metrics",
             "--no-webui",
+            "--slot-save-path",
+            "/srv/flowtilla/slot-saves/a",
             "--tensor-split",
             "1",
             "--ctx-size",
             "8192",
         ]
     );
+}
+
+#[test]
+fn the_builtin_llama_server_saves_by_default() {
+    let save = builtin("llama_server").unwrap().save.unwrap();
+    assert_eq!(save.save_path, "/slots/{slot}?action=save");
+    assert_eq!(save.restore_path, "/slots/{slot}?action=restore");
+    assert_eq!(save.bound_s, 60);
+    assert_eq!(save.min_tokens, 1024);
 }
 
 #[test]

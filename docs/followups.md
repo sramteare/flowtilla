@@ -2,6 +2,22 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## Conversation save (2026-12-22, P6.11)
+
+- Beyond parity: Basalt v0.10.0 has no generic-engine conversation save; P6.11 saves llama-server slots through
+  its own API before every stop and restores them at the next start (docs/design.md §5.6).
+- LOW: llama-server reports a slot's token count only while it is busy, so min_tokens is judged from the save
+  reply: an under-minimum slot's file is written by the engine and then deleted.
+- LOW: the restore runs before the start reports ready, so a start with saved slots takes up to bound_s longer.
+- LOW: save files of a model that is removed from the config stay in its folder; only the next start of the same
+  model removes other save identities' files.
+- LOW: the tests stand in for llama-server's own file write (the fake engine does not write the file); the live
+  check is a llama-server restart with a long conversation whose next turn reads its cache.
+- LOW: a save reply with no token count is kept as saved with 0 tokens (an engine that reports none would otherwise keep nothing).
+- LOW: a failed delete of an under-minimum file is ignored; the file stays and may be restored.
+- LOW: the crate-private SaveOutcome remains in flowtilla-engine's backend.rs beside SaveTotals; `SaveTotals::add`
+  in openai_child/save.rs is the edge the module cycle check counts back to backend.rs.
+
 ## Divergences from Python: totals reset that cannot move the file (2026-12-22)
 
 - Deliberate (`rust_differs`): when `--totals-reset` (or `"totals-reset": true` in the `server` block) cannot move a model's totals file to `.prev.json`, Python v0.10.0's start-up fails: `serve/server.py::main` calls `serve/totals.py::totals_reset_file` outside its `except ModelError`, so the `OSError` ends the process. Flowtilla refuses that one model's books instead (`TotalsRegistry::spawn`: `could not reset <path>: <error>`, logged at start-up as a refusal) and serves on, the model's file left where it was; the other models reset as usual. Pinned by `crates/flowtilla-server/tests/totals_reset_v010.rs::a_reset_that_cannot_move_the_file_refuses_only_that_models_books`.
