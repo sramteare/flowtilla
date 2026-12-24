@@ -334,10 +334,12 @@ outputs = [
   "crates/flowtilla-families/tests/data/inkling2/dialect_corpus.json",
   "crates/flowtilla-families/tests/data/inkling2/render_corpus.json",
   "crates/flowtilla-families/tests/data/inkling2/parser_corpus.json",
+  "crates/flowtilla-families/tests/data/inkling2/vision_corpus.json",
 ]
 args = []
 family = "render"
 python = [
+  "serve/service_prompt.py::ServicePrompt._expand_images",
   "serve/models/inkling2.py::_Blocks.feed",
   "serve/models/inkling2.py::_Blocks.finish",
   "serve/models/inkling2.py::Inkling2Parser.feed",

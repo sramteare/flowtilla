@@ -29,7 +29,8 @@ from serve.util.text import ByteTokenizer
 from serve.frontend import mark_think_literals, unmark_think_literals, openai_to_messages
 import serve.models.inkling2 as INK
 from serve.tests.support import merged
-from serve.tests.test_inkling2_dialect import OFFERED
+from serve.tests.test_inkling2_dialect import OFFERED, InkTokenizer
+from serve.tests.test_inkling2_vision import PNG
 import serve.tests.test_inkling2_calls as CALLS
 from serve.models.inkling2 import HEADER, THINK, TEXT, TOOL_JSON, END
 from glm5next_fixtures import build_render_corpus as glm_render_corpus, _run_render_case, _request, WEATHER_FN, TIME_FN, PING_FN, _weather_call, _time_call
@@ -39,6 +40,7 @@ TEMPLATE_PATH = REPO / "crates/flowtilla-families/tests/data/inkling2/chat_templ
 OUT_DIALECT = REPO / "crates/flowtilla-families/tests/data/inkling2/dialect_corpus.json"
 OUT_RENDER = REPO / "crates/flowtilla-families/tests/data/inkling2/render_corpus.json"
 OUT_PARSER = REPO / "crates/flowtilla-families/tests/data/inkling2/parser_corpus.json"
+OUT_VISION = REPO / "crates/flowtilla-families/tests/data/inkling2/vision_corpus.json"
 REL_SCRIPT = "tools/inkling2_fixtures.py"
 COMMAND = "$BASALT_REF/.venv/bin/python -I tools/inkling2_fixtures.py"
 TEMPLATE_SOURCE = "Basalt v0.10.0 serve/tests/fixtures/inkling2_chat_template.jinja (MIT)"
@@ -52,7 +54,7 @@ DIALECT_ATTRS = ("name", "stop_texts", "reasoning_close", "answer_lead", "call_n
                  "grammar_bans_thinking", "minimal_effort", "none_effort")
 
 
-def build_reference():
+def build_reference(tokenizer=ByteTokenizer):
     dialect = dialect_for("inkling2")
     reference_template = ROOT / "serve/tests/fixtures/inkling2_chat_template.jinja"
     if not TEMPLATE_PATH.exists() or TEMPLATE_PATH.read_bytes() != reference_template.read_bytes():
@@ -64,13 +66,55 @@ def build_reference():
         def __init__(self):
             self.dialect = dialect
             self.template = dialect.template(source)
-            self.tok = ByteTokenizer()
+            self.tok = tokenizer()
             self.literals = dialect.literal_tags(CONTROLS)
             self.reasoning_effort = None
             self.effort_end = False
             self._effort_probe = None
 
     return dialect, source, controls, SP()
+
+
+def build_vision_corpus(sp):
+    url = "data:image/png;base64," + PNG
+    cases = []
+    one_picture = [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": url}},
+        {"type": "text", "text": "What is this?"},
+    ]}]
+    two_pictures = [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": url}},
+        {"type": "text", "text": "and"},
+        {"type": "image_url", "image_url": {"url": url + "AA"}},
+    ]}]
+
+    def add(name, messages, counts):
+        case = _run_render_case(sp, name, _request(messages))
+        ids = sp.tok.encode(case["text"], parse_special=True, plain=case["plain"], cuts=case["cuts"])
+        case["counts"] = counts
+        case["ids"] = ids
+        try:
+            case["expanded"] = sp._expand_images(ids, counts)
+        except Exception as exc:
+            case["error"] = {"type": type(exc).__name__, "message": str(exc)}
+        cases.append(case)
+
+    add("one_picture", one_picture, [6])
+    add("two_pictures", two_pictures, [6, 9])
+    add("text_spells_pad", [{"role": "user", "content": [
+        {"type": "text", "text": "the template writes " + INK.IMAGE + INK.IMAGE_PAD + INK.END + " per picture"},
+        {"type": "image_url", "image_url": {"url": url}},
+    ]}], [6])
+    add("tool_result_picture", [
+        {"role": "user", "content": "Look"},
+        {"role": "assistant", "tool_calls": [_weather_call("call_1")]},
+        {"role": "tool", "tool_call_id": "call_1", "content": [
+            {"type": "image_url", "image_url": {"url": url}},
+        ]},
+    ], [3])
+    add("too_many_counts", one_picture, [6, 9])
+    add("too_few_counts", two_pictures, [6])
+    return {"specials": list(INK.OWN_TOKENS), "cases": cases}
 
 
 def header(source):
@@ -476,10 +520,13 @@ def main():
     dialect_corpus = build_dialect_corpus(dialect, controls)
     render_corpus = build_render_corpus(sp, dialect, source, controls)
     parser_corpus = build_parser_corpus()
+    vision_sp = build_reference(InkTokenizer)[3]
+    vision_corpus = build_vision_corpus(vision_sp)
     files = {
         str(OUT_DIALECT): dumps({"header": hdr, **dialect_corpus}),
         str(OUT_RENDER): dumps({"header": hdr, **render_corpus}),
         str(OUT_PARSER): dumps({"header": hdr, **parser_corpus}),
+        str(OUT_VISION): dumps({"header": hdr, **vision_corpus}),
     }
 
     if args.check:
@@ -490,7 +537,7 @@ def main():
                 sys.exit(f"--check: missing file {path}")
             if on_disk != text:
                 sys.exit(f"--check: {path} differs from the regenerated fixtures")
-        print("--check: all three files match")
+        print("--check: all four files match")
         return 0
 
     for path, text in files.items():

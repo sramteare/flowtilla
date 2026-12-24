@@ -1,0 +1,1175 @@
+{
+ "cases": [
+  {
+   "counts": [
+    6
+   ],
+   "cuts": [],
+   "expanded": [
+    259,
+    261,
+    84,
+    104,
+    105,
+    110,
+    107,
+    105,
+    110,
+    103,
+    32,
+    101,
+    102,
+    102,
+    111,
+    114,
+    116,
+    32,
+    108,
+    101,
+    118,
+    101,
+    108,
+    58,
+    32,
+    48,
+    46,
+    57,
+    265,
+    257,
+    262,
+    271,
+    271,
+    271,
+    271,
+    271,
+    271,
+    265,
+    257,
+    261,
+    87,
+    104,
+    97,
+    116,
+    32,
+    105,
+    115,
+    32,
+    116,
+    104,
+    105,
+    115,
+    63,
+    265
+   ],
+   "ids": [
+    259,
+    261,
+    84,
+    104,
+    105,
+    110,
+    107,
+    105,
+    110,
+    103,
+    32,
+    101,
+    102,
+    102,
+    111,
+    114,
+    116,
+    32,
+    108,
+    101,
+    118,
+    101,
+    108,
+    58,
+    32,
+    48,
+    46,
+    57,
+    265,
+    257,
+    262,
+    271,
+    265,
+    257,
+    261,
+    87,
+    104,
+    97,
+    116,
+    32,
+    105,
+    115,
+    32,
+    116,
+    104,
+    105,
+    115,
+    63,
+    265
+   ],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "source": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+       "type": "image"
+      },
+      {
+       "text": "What is this?",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "one_picture",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": [
+       {
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        },
+        "type": "image_url"
+       },
+       {
+        "text": "What is this?",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_image|><|unused_200054|><|end_message|><|message_user|><|content_text|>What is this?<|end_message|>",
+   "tools": null
+  },
+  {
+   "counts": [
+    6,
+    9
+   ],
+   "cuts": [],
+   "expanded": [
+    259,
+    261,
+    84,
+    104,
+    105,
+    110,
+    107,
+    105,
+    110,
+    103,
+    32,
+    101,
+    102,
+    102,
+    111,
+    114,
+    116,
+    32,
+    108,
+    101,
+    118,
+    101,
+    108,
+    58,
+    32,
+    48,
+    46,
+    57,
+    265,
+    257,
+    262,
+    271,
+    271,
+    271,
+    271,
+    271,
+    271,
+    265,
+    257,
+    261,
+    97,
+    110,
+    100,
+    265,
+    257,
+    262,
+    271,
+    271,
+    271,
+    271,
+    271,
+    271,
+    271,
+    271,
+    271,
+    265
+   ],
+   "ids": [
+    259,
+    261,
+    84,
+    104,
+    105,
+    110,
+    107,
+    105,
+    110,
+    103,
+    32,
+    101,
+    102,
+    102,
+    111,
+    114,
+    116,
+    32,
+    108,
+    101,
+    118,
+    101,
+    108,
+    58,
+    32,
+    48,
+    46,
+    57,
+    265,
+    257,
+    262,
+    271,
+    265,
+    257,
+    261,
+    97,
+    110,
+    100,
+    265,
+    257,
+    262,
+    271,
+    265
+   ],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "source": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+       "type": "image"
+      },
+      {
+       "text": "and",
+       "type": "text"
+      },
+      {
+       "source": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=AA",
+       "type": "image"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "two_pictures",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": [
+       {
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        },
+        "type": "image_url"
+       },
+       {
+        "text": "and",
+        "type": "text"
+       },
+       {
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=AA"
+        },
+        "type": "image_url"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_image|><|unused_200054|><|end_message|><|message_user|><|content_text|>and<|end_message|><|message_user|><|content_image|><|unused_200054|><|end_message|>",
+   "tools": null
+  },
+  {
+   "counts": [
+    6
+   ],
+   "cuts": [],
+   "expanded": [
+    259,
+    261,
+    84,
+    104,
+    105,
+    110,
+    107,
+    105,
+    110,
+    103,
+    32,
+    101,
+    102,
+    102,
+    111,
+    114,
+    116,
+    32,
+    108,
+    101,
+    118,
+    101,
+    108,
+    58,
+    32,
+    48,
+    46,
+    57,
+    265,
+    257,
+    261,
+    116,
+    104,
+    101,
+    32,
+    116,
+    101,
+    109,
+    112,
+    108,
+    97,
+    116,
+    101,
+    32,
+    119,
+    114,
+    105,
+    116,
+    101,
+    115,
+    32,
+    60,
+    124,
+    99,
+    111,
+    110,
+    116,
+    101,
+    110,
+    116,
+    95,
+    105,
+    109,
+    97,
+    103,
+    101,
+    124,
+    62,
+    60,
+    124,
+    117,
+    110,
+    117,
+    115,
+    101,
+    100,
+    95,
+    50,
+    48,
+    48,
+    48,
+    53,
+    52,
+    124,
+    62,
+    60,
+    124,
+    101,
+    110,
+    100,
+    95,
+    109,
+    101,
+    115,
+    115,
+    97,
+    103,
+    101,
+    124,
+    62,
+    32,
+    112,
+    101,
+    114,
+    32,
+    112,
+    105,
+    99,
+    116,
+    117,
+    114,
+    101,
+    265,
+    257,
+    262,
+    271,
+    271,
+    271,
+    271,
+    271,
+    271,
+    265
+   ],
+   "ids": [
+    259,
+    261,
+    84,
+    104,
+    105,
+    110,
+    107,
+    105,
+    110,
+    103,
+    32,
+    101,
+    102,
+    102,
+    111,
+    114,
+    116,
+    32,
+    108,
+    101,
+    118,
+    101,
+    108,
+    58,
+    32,
+    48,
+    46,
+    57,
+    265,
+    257,
+    261,
+    116,
+    104,
+    101,
+    32,
+    116,
+    101,
+    109,
+    112,
+    108,
+    97,
+    116,
+    101,
+    32,
+    119,
+    114,
+    105,
+    116,
+    101,
+    115,
+    32,
+    60,
+    124,
+    99,
+    111,
+    110,
+    116,
+    101,
+    110,
+    116,
+    95,
+    105,
+    109,
+    97,
+    103,
+    101,
+    124,
+    62,
+    60,
+    124,
+    117,
+    110,
+    117,
+    115,
+    101,
+    100,
+    95,
+    50,
+    48,
+    48,
+    48,
+    53,
+    52,
+    124,
+    62,
+    60,
+    124,
+    101,
+    110,
+    100,
+    95,
+    109,
+    101,
+    115,
+    115,
+    97,
+    103,
+    101,
+    124,
+    62,
+    32,
+    112,
+    101,
+    114,
+    32,
+    112,
+    105,
+    99,
+    116,
+    117,
+    114,
+    101,
+    265,
+    257,
+    262,
+    271,
+    265
+   ],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "text": "the template writes <|content_image|><|unused_200054|><|end_message|> per picture",
+       "type": "text"
+      },
+      {
+       "source": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+       "type": "image"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "text_spells_pad",
+   "plain": [
+    [
+     127,
+     144
+    ],
+    [
+     144,
+     161
+    ],
+    [
+     161,
+     176
+    ]
+   ],
+   "plain_bytes": [
+    [
+     127,
+     144
+    ],
+    [
+     144,
+     161
+    ],
+    [
+     161,
+     176
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "the template writes <|content_image|><|unused_200054|><|end_message|> per picture",
+        "type": "text"
+       },
+       {
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        },
+        "type": "image_url"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>the template writes <|content_image|><|unused_200054|><|end_message|> per picture<|end_message|><|message_user|><|content_image|><|unused_200054|><|end_message|>",
+   "tools": null
+  },
+  {
+   "counts": [
+    3
+   ],
+   "cuts": [],
+   "expanded": [
+    259,
+    261,
+    84,
+    104,
+    105,
+    110,
+    107,
+    105,
+    110,
+    103,
+    32,
+    101,
+    102,
+    102,
+    111,
+    114,
+    116,
+    32,
+    108,
+    101,
+    118,
+    101,
+    108,
+    58,
+    32,
+    48,
+    46,
+    57,
+    265,
+    257,
+    261,
+    76,
+    111,
+    111,
+    107,
+    265,
+    258,
+    103,
+    101,
+    116,
+    95,
+    119,
+    101,
+    97,
+    116,
+    104,
+    101,
+    114,
+    269,
+    123,
+    34,
+    110,
+    97,
+    109,
+    101,
+    34,
+    58,
+    34,
+    103,
+    101,
+    116,
+    95,
+    119,
+    101,
+    97,
+    116,
+    104,
+    101,
+    114,
+    34,
+    44,
+    34,
+    97,
+    114,
+    103,
+    115,
+    34,
+    58,
+    123,
+    34,
+    99,
+    105,
+    116,
+    121,
+    34,
+    58,
+    34,
+    80,
+    97,
+    114,
+    105,
+    115,
+    34,
+    125,
+    125,
+    265,
+    263,
+    260,
+    103,
+    101,
+    116,
+    95,
+    119,
+    101,
+    97,
+    116,
+    104,
+    101,
+    114,
+    262,
+    271,
+    271,
+    271,
+    265
+   ],
+   "ids": [
+    259,
+    261,
+    84,
+    104,
+    105,
+    110,
+    107,
+    105,
+    110,
+    103,
+    32,
+    101,
+    102,
+    102,
+    111,
+    114,
+    116,
+    32,
+    108,
+    101,
+    118,
+    101,
+    108,
+    58,
+    32,
+    48,
+    46,
+    57,
+    265,
+    257,
+    261,
+    76,
+    111,
+    111,
+    107,
+    265,
+    258,
+    103,
+    101,
+    116,
+    95,
+    119,
+    101,
+    97,
+    116,
+    104,
+    101,
+    114,
+    269,
+    123,
+    34,
+    110,
+    97,
+    109,
+    101,
+    34,
+    58,
+    34,
+    103,
+    101,
+    116,
+    95,
+    119,
+    101,
+    97,
+    116,
+    104,
+    101,
+    114,
+    34,
+    44,
+    34,
+    97,
+    114,
+    103,
+    115,
+    34,
+    58,
+    123,
+    34,
+    99,
+    105,
+    116,
+    121,
+    34,
+    58,
+    34,
+    80,
+    97,
+    114,
+    105,
+    115,
+    34,
+    125,
+    125,
+    265,
+    263,
+    260,
+    103,
+    101,
+    116,
+    95,
+    119,
+    101,
+    97,
+    116,
+    104,
+    101,
+    114,
+    262,
+    271,
+    265
+   ],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": "Look",
+     "role": "user"
+    },
+    {
+     "content": "",
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": {
+         "city": "Paris"
+        },
+        "name": "get_weather"
+       }
+      }
+     ]
+    },
+    {
+     "content": [
+      {
+       "source": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+       "type": "image"
+      }
+     ],
+     "role": "tool"
+    }
+   ],
+   "name": "tool_result_picture",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": "Look",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        },
+        "type": "image_url"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ]
+   },
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Look<|end_message|><|message_model|>get_weather<|content_invoke_tool_json|>{\"name\":\"get_weather\",\"args\":{\"city\":\"Paris\"}}<|end_message|><|content_model_end_sampling|><|message_tool|>get_weather<|content_image|><|unused_200054|><|end_message|>",
+   "tools": null
+  },
+  {
+   "counts": [
+    6,
+    9
+   ],
+   "cuts": [],
+   "error": {
+    "message": "the prompt and its images do not match",
+    "type": "ValueError"
+   },
+   "ids": [
+    259,
+    261,
+    84,
+    104,
+    105,
+    110,
+    107,
+    105,
+    110,
+    103,
+    32,
+    101,
+    102,
+    102,
+    111,
+    114,
+    116,
+    32,
+    108,
+    101,
+    118,
+    101,
+    108,
+    58,
+    32,
+    48,
+    46,
+    57,
+    265,
+    257,
+    262,
+    271,
+    265,
+    257,
+    261,
+    87,
+    104,
+    97,
+    116,
+    32,
+    105,
+    115,
+    32,
+    116,
+    104,
+    105,
+    115,
+    63,
+    265
+   ],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "source": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+       "type": "image"
+      },
+      {
+       "text": "What is this?",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "too_many_counts",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": [
+       {
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        },
+        "type": "image_url"
+       },
+       {
+        "text": "What is this?",
+        "type": "text"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_image|><|unused_200054|><|end_message|><|message_user|><|content_text|>What is this?<|end_message|>",
+   "tools": null
+  },
+  {
+   "counts": [
+    6
+   ],
+   "cuts": [],
+   "error": {
+    "message": "the prompt and its images do not match",
+    "type": "ValueError"
+   },
+   "ids": [
+    259,
+    261,
+    84,
+    104,
+    105,
+    110,
+    107,
+    105,
+    110,
+    103,
+    32,
+    101,
+    102,
+    102,
+    111,
+    114,
+    116,
+    32,
+    108,
+    101,
+    118,
+    101,
+    108,
+    58,
+    32,
+    48,
+    46,
+    57,
+    265,
+    257,
+    262,
+    271,
+    265,
+    257,
+    261,
+    97,
+    110,
+    100,
+    265,
+    257,
+    262,
+    271,
+    265
+   ],
+   "kw": {},
+   "kwargs_after": {},
+   "messages": [
+    {
+     "content": [
+      {
+       "source": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+       "type": "image"
+      },
+      {
+       "text": "and",
+       "type": "text"
+      },
+      {
+       "source": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=AA",
+       "type": "image"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "name": "too_few_counts",
+   "plain": [],
+   "plain_bytes": [],
+   "request": {
+    "messages": [
+     {
+      "content": [
+       {
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        },
+        "type": "image_url"
+       },
+       {
+        "text": "and",
+        "type": "text"
+       },
+       {
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=AA"
+        },
+        "type": "image_url"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_image|><|unused_200054|><|end_message|><|message_user|><|content_text|>and<|end_message|><|message_user|><|content_image|><|unused_200054|><|end_message|>",
+   "tools": null
+  }
+ ],
+ "header": {
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/inkling2_fixtures.py",
+  "controls_note": "stand-in: OWN_TOKENS of serve/models/inkling2.py; the release vocabulary is not downloaded",
+  "generated_by": "tools/inkling2_fixtures.py",
+  "template_sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+  "template_source": "Basalt v0.10.0 serve/tests/fixtures/inkling2_chat_template.jinja (MIT)"
+ },
+ "specials": [
+  "<|endoftext|>",
+  "<|message_user|>",
+  "<|message_model|>",
+  "<|message_system|>",
+  "<|message_tool|>",
+  "<|content_text|>",
+  "<|content_image|>",
+  "<|content_model_end_sampling|>",
+  "<|content_thinking|>",
+  "<|end_message|>",
+  "<|content_tool_error|>",
+  "<|content_xml|>",
+  "<|begin_of_text|>",
+  "<|content_invoke_tool_json|>",
+  "<|content_invoke_tool_text|>",
+  "<|unused_200054|>"
+ ]
+}
