@@ -98,7 +98,7 @@ impl Channels {
                 self.pending.clear();
             }
         } else if state0 != PState::Between && state1 == PState::Between {
-            if state0 == PState::Content
+            if matches!(state0, PState::Content | PState::LiteralCall)
                 && !evs
                     .iter()
                     .any(|ev| matches!(&ev.kind, EventKind::Content) && !ev.text.is_empty())

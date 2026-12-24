@@ -1,15 +1,23 @@
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use crate::inkling2::blocks::BlockState;
 use crate::inkling2::dialect;
+use crate::inkling2::parser::Inkling2Parser;
+use crate::kit::{stop_ids_of, template_of, tokenizer_of};
 use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
-use flowtilla_engine::family::{RenderInput, Rendered, Renderer};
+use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
 use flowtilla_engine::outcome::EngineError;
+use flowtilla_engine::shaping::{PState, ShapeCaps, ShapeDialect, ShapeModel, ShapeParser};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::effort::EffortInput;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::literals::control_literals;
+use flowtilla_models::parse::Event;
 use serde_json::{json, Map, Value};
+
+pub use super::super::INKLING2_STOP_TEXTS;
 
 #[derive(Debug)]
 pub struct Inkling2Renderer {
@@ -54,6 +62,97 @@ pub fn render_model(tok: &'static Bpe, source: &str) -> Option<RenderModel> {
         literal_tags: dialect::literal_tags(&refs),
         caps: caps_json(),
     })
+}
+
+/// The Inkling 2 shaping dialect over the spec and the stop ids.
+#[must_use]
+pub fn shape_dialect(stop_ids: Vec<u32>) -> ShapeDialect {
+    ShapeDialect {
+        none_effort: dialect::NONE_EFFORT,
+        ..ShapeDialect::of(&super::super::SPEC, stop_ids)
+    }
+}
+
+/// Build the Inkling 2 shaping kit from one model's tokenizer sections.
+///
+/// # Errors
+/// Returns the tokenizer or stop-id refusal from `crate::kit`.
+pub fn shape_model(
+    tokenizer: &BTreeMap<String, Vec<u8>>,
+    settings: KitSettings,
+) -> Result<ShapeModel<Bpe, Inkling2Parser>, KitError> {
+    let (tok, _pre) = tokenizer_of(tokenizer)?;
+    let stop_ids = stop_ids_of(tok, &INKLING2_STOP_TEXTS)?;
+    Ok(ShapeModel {
+        tok,
+        dialect: shape_dialect(stop_ids),
+        marks: HashMap::new(),
+        parser: Inkling2Parser::new,
+        forced_opening: dialect::forced_opening,
+        caps: ShapeCaps {
+            soft_stops: true,
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        thinking_loop_tokens: settings.thinking_loop_tokens,
+        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
+        answer_room: settings.answer_room,
+    })
+}
+
+/// The Inkling 2 family, as a [`Family`].
+pub struct Inkling2;
+
+/// The Inkling 2 family entry for the next registry round.
+pub static INKLING2: Inkling2 = Inkling2;
+
+impl Family for Inkling2 {
+    type Parser = Inkling2Parser;
+
+    fn spec(&self) -> &'static DialectSpec {
+        &super::super::SPEC
+    }
+
+    fn claims(&self, arch: Option<&str>, _template: Option<&str>, _protocol: Option<&str>) -> Claim {
+        if arch == Some("inkling2") {
+            Claim::Named
+        } else {
+            Claim::No
+        }
+    }
+
+    fn parser(thinking: bool, tools: Option<&Value>, stream_tools: bool) -> Self::Parser {
+        Inkling2Parser::new(thinking, tools, stream_tools)
+    }
+
+    fn render_model(&self, tok: &'static Bpe, sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
+        let template = template_of(sections)?;
+        render_model(tok, template)
+    }
+
+    fn effort_level(level: &str) -> Result<String, String> {
+        effort_hook(level)
+    }
+
+    fn shape_model(
+        &self,
+        sections: &BTreeMap<String, Vec<u8>>,
+        settings: KitSettings,
+    ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
+        crate::inkling2::engines::basalt::shape_model(sections, settings)
+    }
+
+    fn forced_opening(name: Option<&str>) -> String {
+        dialect::forced_opening(name)
+    }
+
+    fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
+        dialect::literal_tags(controls)
+    }
+
+    fn video_text(times: &[f64], rows: usize) -> String {
+        flowtilla_engine::basalt::vision::prompt::no_video_text(times, rows)
+    }
 }
 
 #[must_use]
@@ -192,5 +291,34 @@ pub fn render(
         Ok((body, plain, Vec::new()))
     } else {
         Ok((text, Vec::new(), Vec::new()))
+    }
+}
+
+impl ShapeParser for Inkling2Parser {
+    fn feed(&mut self, delta: &str, _final_: bool) -> Vec<Event> {
+        Inkling2Parser::feed(self, delta)
+    }
+
+    fn finish(&mut self) -> Vec<Event> {
+        Inkling2Parser::finish(self)
+    }
+
+    fn state(&self) -> PState {
+        match Inkling2Parser::state(self) {
+            BlockState::Between => PState::Between,
+            BlockState::Reasoning => PState::Reasoning,
+            BlockState::Content => PState::Content,
+            BlockState::Call => PState::Call,
+            BlockState::Name => PState::Header,
+            BlockState::LiteralCall => PState::LiteralCall,
+        }
+    }
+
+    fn buf(&mut self) -> &str {
+        Inkling2Parser::buf(self)
+    }
+
+    fn ends_in_a_quote(&self) -> bool {
+        false
     }
 }
