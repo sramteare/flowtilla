@@ -398,6 +398,12 @@ def _parser_cases():
         tools=[{"name": "header"}, {"name": "json"}], widths=(None, 1, 3))
     add("tool_error_block", HEADER + INK.TOOL_ERROR + "oops" + END, tools=[{"name": "header"}], widths=(None, 1, 3))
     add("tool_text_block", HEADER + INK.TOOL_TEXT + "text" + END, tools=[{"name": "header"}], widths=(None, 1, 3))
+    add("flush_before_reasoning", HEADER + TEXT + "Look: {" + END + HEADER + THINK + "more" + END,
+        tools=CALLS.TOOLS, widths=(None, 1, 3))
+    add("flush_before_native", HEADER + TEXT + "Sure.  " + END + HEADER + "edit_file" + TOOL_JSON +
+        '{"name":"edit_file","args":{"path":"a"}}' + END, tools=CALLS.TOOLS, widths=(None, 1, 3))
+    add("flush_partial_opener", HEADER + TEXT + "See <tool_" + END + HEADER + THINK + "x" + END,
+        tools=CALLS.TOOLS, widths=(None, 1, 3))
 
     opener_pairs = (
         ("<tool_call>", " tags in prose without angle brackets"),

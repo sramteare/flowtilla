@@ -126122,6 +126122,1638 @@
     }
    ],
    "width": 3
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>Look: {<|end_message|><|message_model|><|content_thinking|>more<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Look: {"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "more"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>Look: {<|end_message|><|message_model|><|content_thinking|>more<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Look: {"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "more"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "Loo",
+    "k: ",
+    "{<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "<|c",
+    "ont",
+    "ent",
+    "_th",
+    "ink",
+    "ing",
+    "|>m",
+    "ore",
+    "<|e",
+    "nd_",
+    "mes",
+    "sag",
+    "e|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Loo"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "k: "
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "{"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "m"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "ore"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "Loo",
+    "k: ",
+    "{<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "<|c",
+    "ont",
+    "ent",
+    "_th",
+    "ink",
+    "ing",
+    "|>m",
+    "ore",
+    "<|e",
+    "nd_",
+    "mes",
+    "sag",
+    "e|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Loo"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "k: "
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "{"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "m"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "ore"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>Sure.  <|end_message|><|message_model|>edit_file<|content_invoke_tool_json|>{\"name\":\"edit_file\",\"args\":{\"path\":\"a\"}}<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "args",
+     "{\"path\":\"a\"}"
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Sure.  "
+     },
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_start",
+      "text": ""
+     },
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_args",
+      "text": "{\"path\":\"a\"}"
+     },
+     {
+      "call": {
+       "arguments": {
+        "path": "a"
+       },
+       "name": "edit_file"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [
+    "edit_file"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>Sure.  <|end_message|><|message_model|>edit_file<|content_invoke_tool_json|>{\"name\":\"edit_file\",\"args\":{\"path\":\"a\"}}<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Sure.  "
+     },
+     {
+      "call": {
+       "arguments": {
+        "path": "a"
+       },
+       "name": "edit_file"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "args",
+     "{\"path\":\"a\"}"
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "starts": [
+    "edit_file"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "Sur",
+    "e. ",
+    " <|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "edi",
+    "t_f",
+    "ile",
+    "<|c",
+    "ont",
+    "ent",
+    "_in",
+    "vok",
+    "e_t",
+    "ool",
+    "_js",
+    "on|",
+    ">{\"",
+    "nam",
+    "e\":",
+    "\"ed",
+    "it_",
+    "fil",
+    "e\",",
+    "\"ar",
+    "gs\"",
+    ":{\"",
+    "pat",
+    "h\":",
+    "\"a\"",
+    "}}<",
+    "|en",
+    "d_m",
+    "ess",
+    "age",
+    "|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "args",
+     "{\"path\":\"a\"}"
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Sur"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "e. "
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": " "
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_start",
+      "text": ""
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_args",
+      "text": "{"
+     }
+    ],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_args",
+      "text": "\"path\":\"a\""
+     }
+    ],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_args",
+      "text": "}"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {
+        "path": "a"
+       },
+       "name": "edit_file"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [
+    "edit_file"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "Sur",
+    "e. ",
+    " <|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "edi",
+    "t_f",
+    "ile",
+    "<|c",
+    "ont",
+    "ent",
+    "_in",
+    "vok",
+    "e_t",
+    "ool",
+    "_js",
+    "on|",
+    ">{\"",
+    "nam",
+    "e\":",
+    "\"ed",
+    "it_",
+    "fil",
+    "e\",",
+    "\"ar",
+    "gs\"",
+    ":{\"",
+    "pat",
+    "h\":",
+    "\"a\"",
+    "}}<",
+    "|en",
+    "d_m",
+    "ess",
+    "age",
+    "|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Sur"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "e. "
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": " "
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {
+        "path": "a"
+       },
+       "name": "edit_file"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>See <tool_<|end_message|><|message_model|><|content_thinking|>x<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "See <tool_"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "x"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>See <tool_<|end_message|><|message_model|><|content_thinking|>x<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "See <tool_"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "x"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "See",
+    " <t",
+    "ool",
+    "_<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "<|c",
+    "ont",
+    "ent",
+    "_th",
+    "ink",
+    "ing",
+    "|>x",
+    "<|e",
+    "nd_",
+    "mes",
+    "sag",
+    "e|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "See"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": " <t"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "ool"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "_"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "x"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "See",
+    " <t",
+    "ool",
+    "_<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "<|c",
+    "ont",
+    "ent",
+    "_th",
+    "ink",
+    "ing",
+    "|>x",
+    "<|e",
+    "nd_",
+    "mes",
+    "sag",
+    "e|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "See"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": " <t"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "ool"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "_"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "x"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 3
   }
  ],
  "header": {
@@ -226194,6 +227826,1638 @@
    "tools": [
     {
      "name": "header"
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>Look: {<|end_message|><|message_model|><|content_thinking|>more<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Look:"
+     },
+     {
+      "call": null,
+      "kind": "content",
+      "text": " {"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "more"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>Look: {<|end_message|><|message_model|><|content_thinking|>more<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Look:"
+     },
+     {
+      "call": null,
+      "kind": "content",
+      "text": " {"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "more"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "Loo",
+    "k: ",
+    "{<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "<|c",
+    "ont",
+    "ent",
+    "_th",
+    "ink",
+    "ing",
+    "|>m",
+    "ore",
+    "<|e",
+    "nd_",
+    "mes",
+    "sag",
+    "e|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Loo"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "k:"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": " {"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "m"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "ore"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "Loo",
+    "k: ",
+    "{<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "<|c",
+    "ont",
+    "ent",
+    "_th",
+    "ink",
+    "ing",
+    "|>m",
+    "ore",
+    "<|e",
+    "nd_",
+    "mes",
+    "sag",
+    "e|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Look: {"
+    ],
+    [
+     "reasoning",
+     "more"
+    ]
+   ],
+   "name": "flush_before_reasoning",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Loo"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "k:"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": " {"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "m"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "ore"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>Sure.  <|end_message|><|message_model|>edit_file<|content_invoke_tool_json|>{\"name\":\"edit_file\",\"args\":{\"path\":\"a\"}}<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "args",
+     "{\"path\":\"a\"}"
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Sure."
+     },
+     {
+      "call": null,
+      "kind": "content",
+      "text": "  "
+     },
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_start",
+      "text": ""
+     },
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_args",
+      "text": "{\"path\":\"a\"}"
+     },
+     {
+      "call": {
+       "arguments": {
+        "path": "a"
+       },
+       "name": "edit_file"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [
+    "edit_file"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>Sure.  <|end_message|><|message_model|>edit_file<|content_invoke_tool_json|>{\"name\":\"edit_file\",\"args\":{\"path\":\"a\"}}<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Sure."
+     },
+     {
+      "call": null,
+      "kind": "content",
+      "text": "  "
+     },
+     {
+      "call": {
+       "arguments": {
+        "path": "a"
+       },
+       "name": "edit_file"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "args",
+     "{\"path\":\"a\"}"
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "starts": [
+    "edit_file"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "Sur",
+    "e. ",
+    " <|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "edi",
+    "t_f",
+    "ile",
+    "<|c",
+    "ont",
+    "ent",
+    "_in",
+    "vok",
+    "e_t",
+    "ool",
+    "_js",
+    "on|",
+    ">{\"",
+    "nam",
+    "e\":",
+    "\"ed",
+    "it_",
+    "fil",
+    "e\",",
+    "\"ar",
+    "gs\"",
+    ":{\"",
+    "pat",
+    "h\":",
+    "\"a\"",
+    "}}<",
+    "|en",
+    "d_m",
+    "ess",
+    "age",
+    "|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "args",
+     "{\"path\":\"a\"}"
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Sur"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "e."
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "  "
+     },
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_start",
+      "text": ""
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_args",
+      "text": "{"
+     }
+    ],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_args",
+      "text": "\"path\":\"a\""
+     }
+    ],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "edit_file"
+      },
+      "kind": "tool_args",
+      "text": "}"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {
+        "path": "a"
+       },
+       "name": "edit_file"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [
+    "edit_file"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "Sur",
+    "e. ",
+    " <|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "edi",
+    "t_f",
+    "ile",
+    "<|c",
+    "ont",
+    "ent",
+    "_in",
+    "vok",
+    "e_t",
+    "ool",
+    "_js",
+    "on|",
+    ">{\"",
+    "nam",
+    "e\":",
+    "\"ed",
+    "it_",
+    "fil",
+    "e\",",
+    "\"ar",
+    "gs\"",
+    ":{\"",
+    "pat",
+    "h\":",
+    "\"a\"",
+    "}}<",
+    "|en",
+    "d_m",
+    "ess",
+    "age",
+    "|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "Sure.  "
+    ],
+    [
+     "call",
+     "edit_file",
+     {
+      "path": "a"
+     }
+    ]
+   ],
+   "name": "flush_before_native",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "Sur"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "e."
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "  "
+     },
+     {
+      "call": {
+       "arguments": {
+        "path": "a"
+       },
+       "name": "edit_file"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>See <tool_<|end_message|><|message_model|><|content_thinking|>x<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "See"
+     },
+     {
+      "call": null,
+      "kind": "content",
+      "text": " <tool_"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "x"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_text|>See <tool_<|end_message|><|message_model|><|content_thinking|>x<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "See"
+     },
+     {
+      "call": null,
+      "kind": "content",
+      "text": " <tool_"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "x"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "See",
+    " <t",
+    "ool",
+    "_<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "<|c",
+    "ont",
+    "ent",
+    "_th",
+    "ink",
+    "ing",
+    "|>x",
+    "<|e",
+    "nd_",
+    "mes",
+    "sag",
+    "e|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "See"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": " <tool_"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "x"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "tex",
+    "t|>",
+    "See",
+    " <t",
+    "ool",
+    "_<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    "><|",
+    "mes",
+    "sag",
+    "e_m",
+    "ode",
+    "l|>",
+    "<|c",
+    "ont",
+    "ent",
+    "_th",
+    "ink",
+    "ing",
+    "|>x",
+    "<|e",
+    "nd_",
+    "mes",
+    "sag",
+    "e|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "See <tool_"
+    ],
+    [
+     "reasoning",
+     "x"
+    ]
+   ],
+   "name": "flush_partial_opener",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "See"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": " <tool_"
+     },
+     {
+      "call": null,
+      "kind": "reasoning",
+      "text": "x"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "description": "Edit a file",
+     "name": "edit_file",
+     "parameters": {
+      "properties": {
+       "count": {
+        "type": "integer"
+       },
+       "new_string": {
+        "type": "string"
+       },
+       "old_string": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
     }
    ],
    "width": 3

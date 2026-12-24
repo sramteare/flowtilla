@@ -50,14 +50,10 @@ impl Inkling2Parser {
     /// Python `Inkling2Parser.finish`.
     pub fn finish(&mut self) -> Vec<Event> {
         let events = self.blocks.finish();
-        let mut out = self.through(events, true);
-        if let Some(xml) = self.xml.as_mut() {
-            out.extend(xml.push("", true));
-        }
-        out
+        self.through(events, true)
     }
 
-    /// Python `Inkling2Parser._through` (inkling2.py:558-567).
+    /// Python `Inkling2Parser._through` (inkling2.py:558-570).
     fn through(&mut self, events: Vec<Event>, final_: bool) -> Vec<Event> {
         let Some(xml) = self.xml.as_mut() else {
             return events;
@@ -65,10 +61,14 @@ impl Inkling2Parser {
         let mut out = Vec::new();
         for event in events {
             if event.kind == EventKind::Content {
-                out.extend(xml.push(&event.text, final_));
+                out.extend(xml.push(&event.text, false));
             } else {
+                out.extend(xml.push("", true));
                 out.push(event);
             }
+        }
+        if final_ {
+            out.extend(xml.push("", true));
         }
         out
     }
