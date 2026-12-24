@@ -170,7 +170,17 @@ lints = ["clippy::struct_excessive_bools"]
 reason = "GlmParser's bools are the Python parser's own flags (stream_tools, first, lead, calls_seen), each its own"
 
 [[allow]]
+path = "crates/flowtilla-families/src/hy4flash/dialect.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "Hy4Parser's bools are the Python parser's own flags (stream_tools, first, text_value, block_called), each its own"
+
+[[allow]]
 path = "crates/flowtilla-families/tests/glm5next_render.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
+
+[[allow]]
+path = "crates/flowtilla-families/tests/hy4flash_render.rs"
 lints = ["clippy::expect_used", "clippy::unwrap_used"]
 reason = "tests may unwrap and expect, as the engine test directory's entry permitted them before the move"
 

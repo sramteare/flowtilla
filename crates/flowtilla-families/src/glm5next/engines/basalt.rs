@@ -6,13 +6,12 @@ use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
 use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_engine::shaping::{PState, ShapeCaps, ShapeDialect, ShapeModel, ShapeParser};
+use flowtilla_engine::shaping::{ShapeDialect, ShapeModel, ShapeParser};
 use flowtilla_models::bpe::Bpe;
-use flowtilla_models::effort::EffortInput;
 use flowtilla_models::jinja::ChatTemplate;
 use flowtilla_models::literals::control_literals;
-use flowtilla_models::parse::{Event, ParserState};
-use serde_json::{json, Value};
+use flowtilla_models::parse::Event;
+use serde_json::Value;
 
 use crate::kit::{stop_ids_of, template_of, tokenizer_of};
 
@@ -79,11 +78,7 @@ pub fn shape_model(
         marks: HashMap::new(),
         parser: GlmParser::new,
         forced_opening: dialect::forced_opening,
-        caps: ShapeCaps {
-            soft_stops: true,
-            ban_allowed: true,
-            has_grammar: false,
-        },
+        caps: crate::kit::plain_shape_caps(),
         thinking_loop_tokens: settings.thinking_loop_tokens,
         reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
         answer_room: settings.answer_room,
@@ -155,14 +150,7 @@ impl Family for Glm5Next {
 /// # Errors
 /// Returns the dialect's unknown-level message.
 pub fn effort_hook(level: &str) -> Result<String, String> {
-    let input = if !level.is_empty() && level.bytes().all(|b| b.is_ascii_digit()) {
-        level
-            .parse::<i64>()
-            .map_or_else(|_| EffortInput::Str(level.to_string()), EffortInput::Int)
-    } else {
-        EffortInput::Str(level.to_string())
-    };
-    dialect::effort_level(&input)
+    dialect::effort_level(&crate::kit::effort_input(level))
 }
 
 #[must_use]
@@ -183,35 +171,8 @@ pub fn render(
     effort: Option<&str>,
     preserve: Option<bool>,
 ) -> Result<Rendered, EngineError> {
-    let (render_messages, render_tools, changed) =
-        flowtilla_engine::basalt::render::marked_messages(messages, tools, &model.literal_tags);
-    let mut kwargs = serde_json::Map::new();
-    if !thinking {
-        kwargs.insert("enable_thinking".to_string(), json!(false));
-    }
-    if let Some(eff) = effort {
-        kwargs.insert("reasoning_effort".to_string(), json!(eff));
-    }
-    if let Some(preserve) = preserve {
-        kwargs.insert("preserve_reasoning".to_string(), json!(preserve));
-    }
-    let kwargs = dialect::template_kwargs(&kwargs);
-    let text = template
-        .render(&render_messages, render_tools.as_ref(), true, &kwargs)
-        .map_err(|e| match e {
-            flowtilla_models::jinja::TemplateError::Request(message) => {
-                flowtilla_engine::basalt::render::request_error(message)
-            }
-            flowtilla_models::jinja::TemplateError::Template(message) => {
-                flowtilla_engine::basalt::render::engine_error(message)
-            }
-        })?;
-    if changed {
-        let (body, plain) = flowtilla_models::literals::unmark_think_literals(&text, &model.literal_tags);
-        Ok((body, plain, Vec::new()))
-    } else {
-        Ok((text, Vec::new(), Vec::new()))
-    }
+    let kwargs = crate::glm5next::dialect::template_kwargs(&crate::kit::template_kwargs_of(thinking, effort, preserve));
+    crate::kit::render_with(model, template, messages, tools, &kwargs)
 }
 
 impl ShapeParser for GlmParser {
@@ -223,12 +184,8 @@ impl ShapeParser for GlmParser {
         GlmParser::finish(self)
     }
 
-    fn state(&self) -> PState {
-        match GlmParser::state(self) {
-            ParserState::Reasoning => PState::Reasoning,
-            ParserState::Content => PState::Content,
-            ParserState::Call => PState::Call,
-        }
+    fn state(&self) -> flowtilla_engine::shaping::PState {
+        crate::kit::pstate(GlmParser::state(self))
     }
 
     fn buf(&mut self) -> &str {

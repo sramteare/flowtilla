@@ -5,11 +5,13 @@ use std::sync::Arc;
 use flowtilla_engine::basalt::render::{engine_error, request_error, RenderModel, Rendered, Renderer};
 use flowtilla_engine::family::{KitError, KitSettings};
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel, ShapeParser};
+use flowtilla_engine::shaping::{PState, ShapeCaps, ShapeDialect, ShapeModel, ShapeParser};
 use flowtilla_models::bpe::{Bpe, BpeError};
+use flowtilla_models::effort::EffortInput;
 use flowtilla_models::jinja::{ChatTemplate, TemplateError};
 use flowtilla_models::literals::{control_literals, unmark_think_literals};
-use serde_json::{Map, Value};
+use flowtilla_models::parse::ParserState;
+use serde_json::{json, Map, Value};
 
 /// The tokenizer sections the kits must hold: Python's `TOKENIZER_NEEDED`
 /// (`basalt @ 0db0a4faa, serve/server.py 351`); `tokenizer.json` is not
@@ -137,6 +139,70 @@ pub fn jinja_render(
     }
 }
 
+/// The digit rule shared by GLM-5.3-Flash (`glm5next`) and Hy4-flash (`hy4flash`).
+#[must_use]
+pub fn effort_input(level: &str) -> EffortInput {
+    if !level.is_empty() && level.bytes().all(|b| b.is_ascii_digit()) {
+        level
+            .parse::<i64>()
+            .map_or_else(|_| EffortInput::Str(level.to_string()), EffortInput::Int)
+    } else {
+        EffortInput::Str(level.to_string())
+    }
+}
+
+/// The template kwargs built by GLM-5.3-Flash (`glm5next`) and Hy4-flash (`hy4flash`).
+#[must_use]
+pub fn template_kwargs_of(
+    thinking: bool,
+    effort: Option<&str>,
+    preserve: Option<bool>,
+) -> serde_json::Map<String, Value> {
+    let mut kwargs = serde_json::Map::new();
+    if !thinking {
+        kwargs.insert("enable_thinking".to_string(), json!(false));
+    }
+    if let Some(eff) = effort {
+        kwargs.insert("reasoning_effort".to_string(), json!(eff));
+    }
+    if let Some(preserve) = preserve {
+        kwargs.insert("preserve_reasoning".to_string(), json!(preserve));
+    }
+    kwargs
+}
+
+/// The render path shared by GLM-5.3-Flash (`glm5next`) and Hy4-flash (`hy4flash`).
+///
+/// # Errors
+///
+/// Maps template request failures to 400 and other template failures to 500.
+pub fn render_with(
+    model: &RenderModel,
+    template: &ChatTemplate,
+    messages: &Value,
+    tools: Option<&Value>,
+    kwargs: &serde_json::Map<String, Value>,
+) -> Result<Rendered, EngineError> {
+    let (render_messages, render_tools, changed) =
+        flowtilla_engine::basalt::render::marked_messages(messages, tools, &model.literal_tags);
+    let text = template
+        .render(&render_messages, render_tools.as_ref(), true, kwargs)
+        .map_err(|e| match e {
+            flowtilla_models::jinja::TemplateError::Request(message) => {
+                flowtilla_engine::basalt::render::request_error(message)
+            }
+            flowtilla_models::jinja::TemplateError::Template(message) => {
+                flowtilla_engine::basalt::render::engine_error(message)
+            }
+        })?;
+    if changed {
+        let (body, plain) = flowtilla_models::literals::unmark_think_literals(&text, &model.literal_tags);
+        Ok((body, plain, Vec::new()))
+    } else {
+        Ok((text, Vec::new(), Vec::new()))
+    }
+}
+
 /// Shared render-model construction for the Inkling 2 Basalt engine.
 #[must_use]
 pub fn jinja_render_model(
@@ -192,4 +258,31 @@ pub fn soft_stop_shape_model<P: ShapeParser + Send + 'static>(
         reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
         answer_room: settings.answer_room,
     })
+}
+
+/// The plain shaping caps used by GLM-5.3-Flash (`glm5next`) and Hy4-flash (`hy4flash`).
+#[must_use]
+pub fn plain_shape_caps() -> ShapeCaps {
+    ShapeCaps {
+        soft_stops: true,
+        ban_allowed: true,
+        has_grammar: false,
+    }
+}
+
+/// The parser-state mapping shared by GLM-5.3-Flash (`glm5next`) and Hy4-flash (`hy4flash`).
+#[must_use]
+pub fn pstate(state: ParserState) -> PState {
+    match state {
+        ParserState::Reasoning => PState::Reasoning,
+        ParserState::Content => PState::Content,
+        ParserState::Call => PState::Call,
+    }
+}
+
+/// The call-id counter shared by GLM-5.3-Flash (`glm5next`) and Hy4-flash (`hy4flash`).
+#[must_use]
+pub fn next_call_id(counter: &mut u64) -> String {
+    *counter += 1;
+    format!("call_{:024x}", *counter)
 }

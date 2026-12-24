@@ -118,6 +118,18 @@ const ROWS: &[Row] = &[
         ),
     },
     Row {
+        name: "hy4flash",
+        render: present(
+            "crates/flowtilla-families/tests/data/hy4flash/render_corpus.json",
+            "flowtilla-families --test hy4flash_render",
+        ),
+        parser: present(
+            "crates/flowtilla-families/tests/data/hy4flash/parser_corpus.json",
+            "flowtilla-families --test hy4flash_dialect",
+        ),
+        tokenizer: gap("no Hy4-flash pack on this machine; the hy_v4 split alone is pinned by flowtilla-models --test hy4flash_split"),
+    },
+    Row {
         name: "inkling2",
         render: present(
             "crates/flowtilla-families/tests/data/inkling2/render_corpus.json",

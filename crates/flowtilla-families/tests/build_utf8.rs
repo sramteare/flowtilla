@@ -13,6 +13,8 @@
 //! render caps stay the empty map (`rust_differs`, design section 3 -
 //! filling them would change `/props` on the live Qwen4), asserted as
 //! empty here rather than as `caps_json`.
+//! For `hy4flash`, the valid template is prefixed with the official HYTK suffix
+//! assignment because the Qwen3.5 template has no HYTK line and rendering needs one.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -137,7 +139,12 @@ fn invalid_utf8_template_gives_no_render_and_valid_template_gives_the_right_caps
         }
 
         let mut valid = base_sections();
-        valid.insert("chat_template.jinja".to_string(), qwen35_template().into_bytes());
+        let template = if name == "hy4flash" {
+            format!("{{%- set HYTK = ':opensource' %}}{}", qwen35_template())
+        } else {
+            qwen35_template()
+        };
+        valid.insert("chat_template.jinja".to_string(), template.into_bytes());
         match family.build(&valid, settings()) {
             Ok(built) => match built.render {
                 Some(render) => {

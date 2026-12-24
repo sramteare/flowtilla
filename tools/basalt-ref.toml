@@ -889,6 +889,36 @@ family = "models"
 python = ["serve/server.py::tokenizer_of"]
 rust = ["crates/flowtilla-models/src/bpe.rs"]
 
+[goldens.hy4flash_split_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-models/tests/data/hy4flash/split_corpus.json"]
+args = []
+family = "models"
+python = ["serve/server.py::tokenizer_of"]
+rust = ["crates/flowtilla-models/src/bpe.rs"]
+
+[goldens.hy4flash_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/hy4flash/parser_corpus.json",
+  "crates/flowtilla-families/tests/data/hy4flash/render_corpus.json",
+]
+args = []
+family = "render"
+python = [
+  "serve/models/hy4flash.py::Hy4Parser.feed",
+  "serve/models/hy4flash.py::Hy4Parser.finish",
+  "serve/models/hy4flash.py::Hy4Flash.effort_level",
+  "serve/models/hy4flash.py::Hy4Flash.template_kwargs",
+  "serve/models/hy4flash.py::Hy4Flash.forced_opening",
+  "serve/models/hy4flash.py::Hy4Flash.literal_tags",
+  "serve/frontend.py::ChatTemplate.render",
+]
+rust = [
+  "crates/flowtilla-families/src/hy4flash/dialect.rs",
+  "crates/flowtilla-families/src/hy4flash/engines/basalt.rs",
+]
+
 [goldens.mistral5_tokenizer_fixtures]
 ref = "v0.10.0"
 outputs = [

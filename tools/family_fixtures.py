@@ -48,7 +48,7 @@ COMMAND = "$BASALT_REF/.venv/bin/python -I tools/family_fixtures.py"
 
 # The Python classes Rust ports. Any other class `dialect_for` returns is a
 # family Rust does not port.
-PORTED_CLASSES = {"Qwen", "Qwen4", "DeepSeek41", "Ernie55", "Gemma4", "Glm5Next", "Inkling2", "MuseGlimmer", "Mistral5"}
+PORTED_CLASSES = {"Qwen", "Qwen4", "DeepSeek41", "Ernie55", "Gemma4", "Glm5Next", "Hy4Flash", "Inkling2", "MuseGlimmer", "Mistral5"}
 
 # `DialectSpec`'s fields, in `crates/flowtilla-engine/src/family.rs` order.
 SPEC_FIELDS = (
@@ -89,6 +89,7 @@ FAMILY_CALLS = (
     ("ernie55", ("ernie55", None, None)),
     ("gemma4", ("gemma4", None, None)),
     ("glm5next", ("glm5next", None, None)),
+    ("hy4flash", ("hy4flash", None, None)),
     ("inkling2", ("inkling2", None, None)),
     ("mistral5", ("mistral5", None, None)),
     ("museglimmer", ("museglimmer", None, None)),

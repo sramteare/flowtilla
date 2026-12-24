@@ -84,15 +84,15 @@ fn bpe_accepts_joyai_llm() {
     // recorded pieces in `tokenizer_corpus_matches_pack`.
     let (vocab, merges, types) = tiny_parts();
     assert!(Bpe::from_parts(&vocab, &merges, &types, "joyai-llm").is_ok());
+    assert!(Bpe::from_parts(&vocab, &merges, &types, "hy_v4").is_ok()); // hy_v4 shares JOYAI_PATTERNS (tests/hy4flash_split.rs).
+
     // The acceptance is about the pre name, not the sections: the same parts
     // still refuse the unported pres.
-    for pre in ["hy_v4", "gemma4"] {
-        assert_eq!(
-            Bpe::from_parts(&vocab, &merges, &types, pre).unwrap_err(),
-            BpeError::UnsupportedPre(pre.to_string()),
-            "pre {pre:?} must stay refused"
-        );
-    }
+    assert_eq!(
+        Bpe::from_parts(&vocab, &merges, &types, "gemma4").unwrap_err(),
+        BpeError::UnsupportedPre("gemma4".to_string()),
+        "pre \"gemma4\" must stay refused"
+    );
 }
 
 #[test]

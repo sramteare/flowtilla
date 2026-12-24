@@ -18,6 +18,8 @@ fn named_archs_select_their_family_by_name() {
         ("gemma4", "gemma4"),
         ("glm5next", "glm5next"),
         ("glm5-next", "glm5next"),
+        ("hy4flash", "hy4flash"),
+        ("hy_v4_flash", "hy4flash"),
         ("inkling2", "inkling2"),
         ("mistral5", "mistral5"),
         ("museglimmer", "museglimmer"),
@@ -38,6 +40,8 @@ fn not_ported_archs_refuse() {
     assert!(!NOT_PORTED.contains(&"mistral5"));
     assert!(!NOT_PORTED.contains(&"glm5next"));
     assert!(!NOT_PORTED.contains(&"glm5-next"));
+    assert!(!NOT_PORTED.contains(&"hy4flash"));
+    assert!(!NOT_PORTED.contains(&"hy_v4_flash"));
     assert!(!NOT_PORTED.contains(&"inkling2"));
     for arch in NOT_PORTED {
         match dialect_for(Some(arch), None, None) {
@@ -107,8 +111,8 @@ fn none_arch_with_nothing_selects_qwen() {
 }
 
 #[test]
-fn families_has_nine_entries_with_unique_spec_names() {
-    assert_eq!(FAMILIES.len(), 9);
+fn families_has_ten_entries_with_unique_spec_names() {
+    assert_eq!(FAMILIES.len(), 10);
     let names: BTreeSet<&str> = FAMILIES.iter().map(|family| family.spec().name).collect();
     assert_eq!(names.len(), FAMILIES.len());
 }

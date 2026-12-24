@@ -314,22 +314,22 @@ fn a_pack_missing_merges_txt_is_refused_naming_the_model() {
     );
 }
 
-/// A pack of arch `hy4flash` is refused naming the model, with the
-/// `PackError`'s text: Python has a dialect for `hy4flash` but this build
-/// has not ported it yet (`serve/models/__init__.py::dialect_for`).
+/// A pack of unknown arch `nope` is refused naming the model, with the
+/// `PackError`'s text: `serve/models/__init__.py::dialect_for` raises
+/// `ValueError(f"no dialect for architecture {arch!r}")` for an unknown arch.
 #[test]
-fn a_pack_of_an_unported_architecture_is_refused_naming_the_model() {
-    let dir = support::scratch("hy4flash");
+fn a_pack_of_an_unknown_architecture_is_refused_naming_the_model() {
+    let dir = support::scratch("nope");
     let spec = PackSpec {
-        arch: Some("hy4flash"),
+        arch: Some("nope"),
         ..PackSpec::default()
     };
-    let (pack, _meta) = write_pack_at(&dir, "hy4.basalt", &spec);
-    let (_home, code, err) = boot("hy4flash", &pack, "hy4", json!({}));
+    let (pack, _meta) = write_pack_at(&dir, "nope.basalt", &spec);
+    let (_home, code, err) = boot("nope", &pack, "nope", json!({}));
     assert_eq!(code, Some(2), "the refused start exits with the refusal code: {err}");
-    assert!(err.contains("model hy4"), "the refusal names the model: {err}");
+    assert!(err.contains("model nope"), "the refusal names the model: {err}");
     assert!(
-        err.contains("architecture 'hy4flash' is not ported yet"),
+        err.contains("no dialect for architecture 'nope'"),
         "the refusal carries the PackError's words: {err}"
     );
 }
