@@ -50,6 +50,9 @@ pub struct Collected<'a> {
     pub tool_calls: &'a str,
     /// The finish word ([`openai_finish`]'s).
     pub finish: &'a str,
+    /// The Python `logprobs_part` JSON text, after `finish_reason` when the
+    /// request asked for logprobs (`serve/api/openai.py::openai_collect`).
+    pub logprobs: Option<&'a str>,
     /// What the generation cost, the engine's `Done` counts.
     pub usage: Usage,
     /// How long it took, or None where the engine reported no timings (the
@@ -105,15 +108,23 @@ pub fn completion_body(id: &str, model: &str, created: u64, answer: &Collected) 
         message.push_str(answer.tool_calls);
     }
     message.push('}');
+    let mut choice = format!(
+        "{{\"index\": 0, \"message\": {message}, \"finish_reason\": {}",
+        py_string(answer.finish)
+    );
+    if let Some(logprobs) = answer.logprobs {
+        choice.push_str(", \"logprobs\": ");
+        choice.push_str(logprobs);
+    }
+    choice.push('}');
     let usage = usage_json(&answer.usage);
     // The whole body, left open: `timings` rides before the closing brace, as
     // Python adds it last (`serve/api/openai.py` 216-217).
     let mut body = format!(
-        "{{\"id\": {}, \"object\": {}, \"created\": {created}, \"model\": {}, \"choices\": [{{\"index\": 0, \"message\": {message}, \"finish_reason\": {}}}], \"usage\": {usage}",
+        "{{\"id\": {}, \"object\": {}, \"created\": {created}, \"model\": {}, \"choices\": [{choice}], \"usage\": {usage}",
         py_string(id),
         py_string("chat.completion"),
         py_string(model),
-        py_string(answer.finish),
     );
     // `timings` only where the engine reported any; the shape is the engine's
     // own two figures.

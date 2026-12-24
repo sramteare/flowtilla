@@ -62,16 +62,16 @@
 //! The one frame that is not part of a reply: [`error_frame`], for a failure
 //! after the stream's headers went out (`serve/handler.py` 418-429).
 //!
-//! Basalt's logprobs - its `want_lp` paths, the entries each delta carries and
-//! what is left for `message_delta` - have no place here: the Messages API has
-//! none, and a request that asks for them is a followup.
-//!
-//! logprobs: followup (lane D)
+//! Basalt's logprobs ride on the content deltas and `message_delta` when
+//! [`EventWriter::with_logprobs`] is enabled: each delta takes its channel's
+//! pending entries, and the entries left at the end ride `message_delta`.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use flowtilla_engine::generate::{Delta, FinishReason, Timings, Usage};
+use flowtilla_engine::generate::{Delta, FinishReason, LogprobEntry, LpChannel, Timings, Usage};
+use flowtilla_engine::logprob_json::{entries_json, part_json};
 use serde_json::{Map, Value};
 
 use crate::errors::py_string;
@@ -152,6 +152,11 @@ pub struct EventWriter {
     /// (`crates/flowtilla-engine/src/openai_child/stream.rs` `as_u32`), so two
     /// calls can share one index and only their ids tell them apart.
     streamed: Vec<OpenCall>,
+    want_lp: bool,
+    pending_content: Vec<LogprobEntry>,
+    pending_reasoning: Vec<LogprobEntry>,
+    pending_tool: BTreeMap<u32, Vec<LogprobEntry>>,
+    calls: i64,
 }
 
 impl EventWriter {
@@ -169,7 +174,19 @@ impl EventWriter {
             index: -1,
             open: None,
             streamed: Vec::new(),
+            want_lp: false,
+            pending_content: Vec::new(),
+            pending_reasoning: Vec::new(),
+            pending_tool: BTreeMap::new(),
+            calls: -1,
         }
+    }
+
+    /// Whether Basalt's logprobs ride on the stream (`serve/api/anthropic.py::anthropic_events`'s `want_lp`).
+    #[must_use]
+    pub fn with_logprobs(mut self, want: bool) -> Self {
+        self.want_lp = want;
+        self
     }
 
     /// The opening: `message_start`, carrying the message the reply collects
@@ -194,30 +211,42 @@ impl EventWriter {
     #[must_use]
     pub fn delta(&mut self, delta: &Delta) -> Vec<Frame> {
         let mut out = Vec::new();
+        if self.want_lp {
+            for item in &delta.lp {
+                match item.channel {
+                    LpChannel::Reasoning => self.pending_reasoning.push(item.entry.clone()),
+                    LpChannel::Content => self.pending_content.push(item.entry.clone()),
+                    LpChannel::Tool(index) => self.pending_tool.entry(index).or_default().push(item.entry.clone()),
+                }
+            }
+        }
         if !delta.reasoning.is_empty() {
             self.open_block(&mut out, Kind::Thinking, "", "");
-            // logprobs: followup (lane D)
+            let logprobs = if self.want_lp {
+                Some(entries_json(&std::mem::take(&mut self.pending_reasoning)))
+            } else {
+                None
+            };
+            let delta = format!(
+                "{{\"type\": \"thinking_delta\", \"thinking\": {}}}",
+                py_string(&delta.reasoning),
+            );
             out.push(Frame {
                 event: "content_block_delta",
-                data: format!(
-                    "{{\"type\": \"content_block_delta\", \"index\": {}, \"delta\": \
-                     {{\"type\": \"thinking_delta\", \"thinking\": {}}}}}",
-                    self.index,
-                    py_string(&delta.reasoning),
-                ),
+                data: delta_frame(self.index, &delta, logprobs),
             });
         }
         if !delta.content.is_empty() {
             self.open_block(&mut out, Kind::Text, "", "");
-            // logprobs: followup (lane D)
+            let logprobs = if self.want_lp {
+                Some(entries_json(&std::mem::take(&mut self.pending_content)))
+            } else {
+                None
+            };
+            let frame_delta = format!("{{\"type\": \"text_delta\", \"text\": {}}}", py_string(&delta.content));
             out.push(Frame {
                 event: "content_block_delta",
-                data: format!(
-                    "{{\"type\": \"content_block_delta\", \"index\": {}, \"delta\": \
-                     {{\"type\": \"text_delta\", \"text\": {}}}}}",
-                    self.index,
-                    py_string(&delta.content),
-                ),
+                data: delta_frame(self.index, &frame_delta, logprobs),
             });
         }
         for tool in &delta.tool_calls {
@@ -285,9 +314,18 @@ impl EventWriter {
                 continue;
             }
             self.streamed[at].arguments.push_str(&tool.arguments);
+            let logprobs = if self.want_lp {
+                let entries = u32::try_from(self.calls)
+                    .ok()
+                    .and_then(|index| self.pending_tool.remove(&index))
+                    .unwrap_or_default();
+                Some(entries_json(&entries))
+            } else {
+                None
+            };
             out.push(Frame {
                 event: "content_block_delta",
-                data: piece(self.index, &tool.arguments),
+                data: piece(self.index, &tool.arguments, logprobs),
             });
         }
         out
@@ -329,9 +367,18 @@ impl EventWriter {
         if self.open.is_some() {
             out.push(self.close());
         }
+        let logprobs = if self.want_lp {
+            Some(part_json(
+                &self.pending_content,
+                &self.pending_reasoning,
+                &self.pending_tool,
+            ))
+        } else {
+            None
+        };
         out.push(Frame {
             event: "message_delta",
-            data: message_delta(end),
+            data: message_delta(end, logprobs),
         });
         out.push(Frame {
             event: "message_stop",
@@ -353,6 +400,9 @@ impl EventWriter {
         }
         self.index += 1;
         self.open = Some(kind);
+        if kind == Kind::ToolUse {
+            self.calls += 1;
+        }
         out.push(Frame {
             event: "content_block_start",
             data: block_start(self.index, kind, id, name),
@@ -495,21 +545,30 @@ fn block_start(index: i64, kind: Kind, id: &str, name: &str) -> String {
 }
 
 /// One `input_json_delta` piece: the call's argument text decoded so far.
-fn piece(index: i64, text: &str) -> String {
-    format!(
-        "{{\"type\": \"content_block_delta\", \"index\": {index}, \"delta\": \
-         {{\"type\": \"input_json_delta\", \"partial_json\": {}}}}}",
+fn piece(index: i64, text: &str, logprobs: Option<String>) -> String {
+    let delta = format!(
+        "{{\"type\": \"input_json_delta\", \"partial_json\": {}}}",
         py_string(text),
-    )
+    );
+    delta_frame(index, &delta, logprobs)
+}
+
+/// One content delta, with its logprobs after `delta` when they were requested.
+fn delta_frame(index: i64, delta: &str, logprobs: Option<String>) -> String {
+    let mut data = format!("{{\"type\": \"content_block_delta\", \"index\": {index}, \"delta\": {delta}");
+    if let Some(entries) = logprobs {
+        let _ = write!(data, ", \"logprobs\": {entries}");
+    }
+    data.push('}');
+    data
 }
 
 /// The `message_delta`: the stop word, the stop string and the counts, with the
 /// engine's timings when it reported any (`serve/api/anthropic.py` 99-105).
-fn message_delta(end: &End<'_>) -> String {
+fn message_delta(end: &End<'_>, logprobs: Option<String>) -> String {
     // The cached part leaves `input_tokens` for `cache_read_input_tokens`, and
     // the cache serves at most the prompt (`serve/api/anthropic.py` 99-100).
     let reused = end.usage.cached_tokens.min(end.usage.prompt_tokens);
-    // logprobs: followup (lane D)
     let mut data = format!(
         "{{\"type\": \"message_delta\", \"delta\": {{\"stop_reason\": {}, \"stop_sequence\": {}}}, \
          \"usage\": {{\"input_tokens\": {}, \"cache_read_input_tokens\": {}, \"output_tokens\": {}}}",
@@ -533,6 +592,9 @@ fn message_delta(end: &End<'_>) -> String {
             timings.prompt_ms, timings.generate_ms
         );
         data.push_str(&fragment);
+    }
+    if let Some(part) = logprobs {
+        let _ = write!(data, ", \"logprobs\": {part}");
     }
     data.push('}');
     data

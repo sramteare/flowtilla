@@ -381,6 +381,38 @@ pub struct TokenLogprob {
     pub logprob: f32,
 }
 
+/// One alternative of a logprobs entry: `OpenAI`'s `top_logprobs` item (`serve/api/logprobs.py::entry`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogprobAlt {
+    pub token: String,
+    pub logprob: f64,
+    pub bytes: Vec<u8>,
+}
+
+/// `OpenAI`'s logprobs entry for one generated token (`serve/api/logprobs.py::entry`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogprobEntry {
+    pub token: String,
+    pub logprob: f64,
+    pub bytes: Vec<u8>,
+    pub top_logprobs: Vec<LogprobAlt>,
+}
+
+/// Which text an entry belongs to (`serve/api/logprobs.py::_BETWEEN_TOKENS`): the thinking, the answer, or tool call `i`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LpChannel {
+    Reasoning,
+    Content,
+    Tool(u32),
+}
+
+/// One `("logprobs", (channel, entry, index))` item of `serve/service.py::Service.run`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelEntry {
+    pub channel: LpChannel,
+    pub entry: LogprobEntry,
+}
+
 /// The sampling words of one request: everything the Python service forwards
 /// to the engine, carried whole (P0a round 3, lane-a's LA1 review).
 ///
@@ -801,6 +833,10 @@ pub struct Delta {
     pub tool_calls: Vec<ToolCallDelta>,
     /// The tokens' logprobs, when the request asked for them.
     pub logprobs: Vec<TokenLogprob>,
+    /// The generated tokens' logprob entries, each with the text it belongs to, in the order
+    /// `Service.run` yields its `("logprobs", (channel, entry, index))` items (basalt @ 0db0a4faa
+    /// `serve/service.py::Service.run`): empty unless the request asked for logprobs.
+    pub lp: Vec<ChannelEntry>,
     /// The engine's prompt read time at the first delivered token, in ms: set
     /// only on the FIRST Delta that carries a token or text (Python's `_note`,
     /// basalt @ 0db0a4faa `serve/service.py` 1637-1643), `None` on every other
