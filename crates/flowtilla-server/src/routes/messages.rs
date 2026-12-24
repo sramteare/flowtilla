@@ -90,6 +90,7 @@ pub(crate) async fn messages(State(shared): State<Shared>, req: Request) -> Resp
     let handle = shared.handle.clone();
     let format: Arc<dyn Format> = Arc::new(MessagesFormat {
         input_tokens,
+        want_lp: ask.gen_request.logprobs.is_some(),
         stopping: Arc::new(move || handle.stopping()),
     });
     if streamed {
@@ -399,6 +400,8 @@ struct MessagesFormat {
     /// The prompt's count for `message_start`, None where the server has no
     /// text port for the model (IR-4) or is not streaming.
     input_tokens: Option<u32>,
+    /// Whether Basalt's logprobs ride on the answer (`serve/api/anthropic.py` 29).
+    want_lp: bool,
     /// Whether the router is stopping, for `_died`'s words.
     stopping: error_map::Stopping,
 }
@@ -414,7 +417,7 @@ impl Format for MessagesFormat {
     /// One writer per answer: the frames belong to the answer alone.
     fn writer(&self, meta: Meta) -> Box<dyn super::turn::AnswerWriter> {
         Box::new(MessagesAnswer {
-            writer: EventWriter::new(meta.id, meta.model, self.input_tokens),
+            writer: EventWriter::new(meta.id, meta.model, self.input_tokens).with_logprobs(self.want_lp),
             started: false,
             opened: false,
             stopping: Arc::clone(&self.stopping),
@@ -673,6 +676,7 @@ mod tests {
     fn the_refusal_head_is_the_table_s_not_the_error_s() {
         let format = MessagesFormat {
             input_tokens: None,
+            want_lp: false,
             stopping: super::super::error_map::running(),
         };
         super::super::error_map::assert_refusal_heads(&format);
@@ -688,6 +692,7 @@ mod tests {
     fn the_start_table_holds_no_value_error() {
         let format = MessagesFormat {
             input_tokens: None,
+            want_lp: false,
             stopping: super::super::error_map::running(),
         };
         super::super::error_map::assert_start_refuses_value_errors(|error| super::Format::start_error(&format, error));
@@ -697,6 +702,7 @@ mod tests {
         use flowtilla_router::api::TurnId;
         let format = MessagesFormat {
             input_tokens: None,
+            want_lp: false,
             stopping: super::super::error_map::running(),
         };
         assert_eq!(
@@ -716,6 +722,7 @@ mod tests {
         super::super::error_map::assert_died_words(&|stopping| {
             Box::new(MessagesFormat {
                 input_tokens: None,
+                want_lp: false,
                 stopping,
             })
         });
@@ -735,6 +742,7 @@ mod tests {
         for (stopping, want) in [(false, hinted), (true, "the server is stopping")] {
             let format = MessagesFormat {
                 input_tokens: None,
+                want_lp: false,
                 stopping: std::sync::Arc::new(move || stopping),
             };
             let body = format.error_body_cause(
