@@ -1,0 +1,1500 @@
+{
+ "cases": [
+  {
+   "name": "answer_only",
+   "want_lp": true,
+   "thinking": false,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "Hi",
+        "logprob": -0.25,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": [
+         {
+          "token": "Hi",
+          "logprob": -0.25,
+          "bytes": [
+           72,
+           105
+          ]
+         },
+         {
+          "token": "Hey",
+          "logprob": -1.5e-05,
+          "bytes": [
+           72,
+           101,
+           121
+          ]
+         }
+        ]
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "Hi",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": " thére",
+        "logprob": -2.0,
+        "bytes": [
+         32,
+         116,
+         104,
+         195,
+         169,
+         114,
+         101
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       " thére",
+       null
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "Hi",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "Hi",
+        "logprob": -0.25,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": [
+         {
+          "token": "Hi",
+          "logprob": -0.25,
+          "bytes": [
+           72,
+           105
+          ]
+         },
+         {
+          "token": "Hey",
+          "logprob": -1.5e-05,
+          "bytes": [
+           72,
+           101,
+           121
+          ]
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "content": " thére",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": " thére",
+        "logprob": -2.0,
+        "bytes": [
+         32,
+         116,
+         104,
+         195,
+         169,
+         114,
+         101
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 2
+   },
+   "chunks": [
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Hi\"}, \"finish_reason\": null, \"logprobs\": {\"content\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105], \"top_logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105]}, {\"token\": \"Hey\", \"logprob\": -1.5e-05, \"bytes\": [72, 101, 121]}]}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" thére\"}, \"finish_reason\": null, \"logprobs\": {\"content\": [{\"token\": \" thére\", \"logprob\": -2.0, \"bytes\": [32, 116, 104, 195, 169, 114, 101], \"top_logprobs\": []}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\", \"logprobs\": {\"content\": []}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 2, \"total_tokens\": 5, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+   ],
+   "collect": "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": \"Hi thére\"}, \"finish_reason\": \"stop\", \"logprobs\": {\"content\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105], \"top_logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105]}, {\"token\": \"Hey\", \"logprob\": -1.5e-05, \"bytes\": [72, 101, 121]}]}, {\"token\": \" thére\", \"logprob\": -2.0, \"bytes\": [32, 116, 104, 195, 169, 114, 101], \"top_logprobs\": []}]}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 2, \"total_tokens\": 5, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+  },
+  {
+   "name": "answer_only_off",
+   "want_lp": false,
+   "thinking": false,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "Hi",
+        "logprob": -0.25,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": [
+         {
+          "token": "Hi",
+          "logprob": -0.25,
+          "bytes": [
+           72,
+           105
+          ]
+         },
+         {
+          "token": "Hey",
+          "logprob": -1.5e-05,
+          "bytes": [
+           72,
+           101,
+           121
+          ]
+         }
+        ]
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "Hi",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": " thére",
+        "logprob": -2.0,
+        "bytes": [
+         32,
+         116,
+         104,
+         195,
+         169,
+         114,
+         101
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       " thére",
+       null
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "Hi",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "Hi",
+        "logprob": -0.25,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": [
+         {
+          "token": "Hi",
+          "logprob": -0.25,
+          "bytes": [
+           72,
+           105
+          ]
+         },
+         {
+          "token": "Hey",
+          "logprob": -1.5e-05,
+          "bytes": [
+           72,
+           101,
+           121
+          ]
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "content": " thére",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": " thére",
+        "logprob": -2.0,
+        "bytes": [
+         32,
+         116,
+         104,
+         195,
+         169,
+         114,
+         101
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 2
+   },
+   "chunks": [
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Hi\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" thére\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 2, \"total_tokens\": 5, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+   ],
+   "collect": "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": \"Hi thére\"}, \"finish_reason\": \"stop\"}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 2, \"total_tokens\": 5, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+  },
+  {
+   "name": "think_answer_two_calls",
+   "want_lp": true,
+   "thinking": true,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "reasoning",
+       null,
+       {
+        "token": "hm",
+        "logprob": -0.5,
+        "bytes": [
+         104,
+         109
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "reasoning",
+       "hm",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "Hi",
+        "logprob": -0.5,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "Hi",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": []
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": ">",
+        "logprob": -2.0,
+        "bytes": [
+         62
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_call",
+       "",
+       {
+        "id": "call_a",
+        "name": "read",
+        "arguments": {
+         "path": "x"
+        }
+       }
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       1,
+       {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_call",
+       "",
+       {
+        "id": "call_b",
+        "name": "bash",
+        "arguments": {
+         "cmd": "ls"
+        }
+       }
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "hm",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "reasoning",
+       "index": null,
+       "entry": {
+        "token": "hm",
+        "logprob": -0.5,
+        "bytes": [
+         104,
+         109
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "Hi",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "Hi",
+        "logprob": -0.5,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_a",
+       "name": "read",
+       "arguments": "{\"path\": \"x\"}"
+      }
+     ],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": ">",
+        "logprob": -2.0,
+        "bytes": [
+         62
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 1,
+       "id": "call_b",
+       "name": "bash",
+       "arguments": "{\"cmd\": \"ls\"}"
+      }
+     ],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 1,
+       "entry": {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 6
+   },
+   "chunks": [
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"reasoning_content\": \"hm\"}, \"finish_reason\": null, \"logprobs\": {\"content\": [], \"reasoning_content\": [{\"token\": \"hm\", \"logprob\": -0.5, \"bytes\": [104, 109], \"top_logprobs\": []}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Hi\"}, \"finish_reason\": null, \"logprobs\": {\"content\": [{\"token\": \"Hi\", \"logprob\": -0.5, \"bytes\": [72, 105], \"top_logprobs\": []}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_a\", \"type\": \"function\", \"function\": {\"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}}]}, \"finish_reason\": null, \"logprobs\": {\"content\": [], \"tool_calls\": [{\"index\": 0, \"content\": [{\"token\": \"<call\", \"logprob\": -0.5, \"bytes\": [60, 99, 97, 108, 108], \"top_logprobs\": []}, {\"token\": \">\", \"logprob\": -2.0, \"bytes\": [62], \"top_logprobs\": []}]}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 1, \"id\": \"call_b\", \"type\": \"function\", \"function\": {\"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}}]}, \"finish_reason\": null, \"logprobs\": {\"content\": [], \"tool_calls\": [{\"index\": 1, \"content\": [{\"token\": \"<call\", \"logprob\": -0.5, \"bytes\": [60, 99, 97, 108, 108], \"top_logprobs\": []}]}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\", \"logprobs\": {\"content\": []}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 6, \"total_tokens\": 9, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+   ],
+   "collect": "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": \"Hi\", \"reasoning_content\": \"hm\", \"tool_calls\": [{\"id\": \"call_a\", \"type\": \"function\", \"function\": {\"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}}, {\"id\": \"call_b\", \"type\": \"function\", \"function\": {\"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}}]}, \"finish_reason\": \"tool_calls\", \"logprobs\": {\"content\": [{\"token\": \"Hi\", \"logprob\": -0.5, \"bytes\": [72, 105], \"top_logprobs\": []}], \"reasoning_content\": [{\"token\": \"hm\", \"logprob\": -0.5, \"bytes\": [104, 109], \"top_logprobs\": []}], \"tool_calls\": [{\"index\": 0, \"content\": [{\"token\": \"<call\", \"logprob\": -0.5, \"bytes\": [60, 99, 97, 108, 108], \"top_logprobs\": []}, {\"token\": \">\", \"logprob\": -2.0, \"bytes\": [62], \"top_logprobs\": []}]}, {\"index\": 1, \"content\": [{\"token\": \"<call\", \"logprob\": -0.5, \"bytes\": [60, 99, 97, 108, 108], \"top_logprobs\": []}]}]}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 6, \"total_tokens\": 9, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+  },
+  {
+   "name": "think_answer_two_calls_off",
+   "want_lp": false,
+   "thinking": true,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "reasoning",
+       null,
+       {
+        "token": "hm",
+        "logprob": -0.5,
+        "bytes": [
+         104,
+         109
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "reasoning",
+       "hm",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "Hi",
+        "logprob": -0.5,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "Hi",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": []
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": ">",
+        "logprob": -2.0,
+        "bytes": [
+         62
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_call",
+       "",
+       {
+        "id": "call_a",
+        "name": "read",
+        "arguments": {
+         "path": "x"
+        }
+       }
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       1,
+       {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_call",
+       "",
+       {
+        "id": "call_b",
+        "name": "bash",
+        "arguments": {
+         "cmd": "ls"
+        }
+       }
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "hm",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "reasoning",
+       "index": null,
+       "entry": {
+        "token": "hm",
+        "logprob": -0.5,
+        "bytes": [
+         104,
+         109
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "Hi",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "Hi",
+        "logprob": -0.5,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_a",
+       "name": "read",
+       "arguments": "{\"path\": \"x\"}"
+      }
+     ],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": ">",
+        "logprob": -2.0,
+        "bytes": [
+         62
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 1,
+       "id": "call_b",
+       "name": "bash",
+       "arguments": "{\"cmd\": \"ls\"}"
+      }
+     ],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 1,
+       "entry": {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 6
+   },
+   "chunks": [
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"reasoning_content\": \"hm\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Hi\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_a\", \"type\": \"function\", \"function\": {\"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}}]}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 1, \"id\": \"call_b\", \"type\": \"function\", \"function\": {\"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}}]}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 6, \"total_tokens\": 9, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+   ],
+   "collect": "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": \"Hi\", \"reasoning_content\": \"hm\", \"tool_calls\": [{\"id\": \"call_a\", \"type\": \"function\", \"function\": {\"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}}, {\"id\": \"call_b\", \"type\": \"function\", \"function\": {\"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}}]}, \"finish_reason\": \"tool_calls\"}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 6, \"total_tokens\": 9, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+  },
+  {
+   "name": "held_tokens_then_text",
+   "want_lp": true,
+   "thinking": false,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [],
+     "steps": []
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "a",
+        "logprob": -0.5,
+        "bytes": [
+         97
+        ],
+        "top_logprobs": []
+       }
+      ],
+      [
+       "content",
+       null,
+       {
+        "token": "b",
+        "logprob": -0.5,
+        "bytes": [
+         98
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "ab",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [],
+     "steps": [
+      [
+       "content",
+       "c",
+       null
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": []
+    },
+    {
+     "content": "ab",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "a",
+        "logprob": -0.5,
+        "bytes": [
+         97
+        ],
+        "top_logprobs": []
+       }
+      },
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "b",
+        "logprob": -0.5,
+        "bytes": [
+         98
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "c",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": []
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 3
+   },
+   "chunks": [
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"ab\"}, \"finish_reason\": null, \"logprobs\": {\"content\": [{\"token\": \"a\", \"logprob\": -0.5, \"bytes\": [97], \"top_logprobs\": []}, {\"token\": \"b\", \"logprob\": -0.5, \"bytes\": [98], \"top_logprobs\": []}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"c\"}, \"finish_reason\": null, \"logprobs\": {\"content\": []}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\", \"logprobs\": {\"content\": []}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 3, \"total_tokens\": 6, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+   ],
+   "collect": "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": \"abc\"}, \"finish_reason\": \"stop\", \"logprobs\": {\"content\": [{\"token\": \"a\", \"logprob\": -0.5, \"bytes\": [97], \"top_logprobs\": []}, {\"token\": \"b\", \"logprob\": -0.5, \"bytes\": [98], \"top_logprobs\": []}]}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 3, \"total_tokens\": 6, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+  },
+  {
+   "name": "residual_at_finish",
+   "want_lp": true,
+   "thinking": true,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "reasoning",
+       null,
+       {
+        "token": "r1",
+        "logprob": -0.5,
+        "bytes": [
+         114,
+         49
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "reasoning",
+       "r1",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "c1",
+        "logprob": -0.5,
+        "bytes": [
+         99,
+         49
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "c1",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "reasoning",
+       null,
+       {
+        "token": "r2",
+        "logprob": -0.5,
+        "bytes": [
+         114,
+         50
+        ],
+        "top_logprobs": []
+       }
+      ],
+      [
+       "content",
+       null,
+       {
+        "token": "c2",
+        "logprob": -0.5,
+        "bytes": [
+         99,
+         50
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [],
+     "final": true
+    }
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "r1",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "reasoning",
+       "index": null,
+       "entry": {
+        "token": "r1",
+        "logprob": -0.5,
+        "bytes": [
+         114,
+         49
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "c1",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "c1",
+        "logprob": -0.5,
+        "bytes": [
+         99,
+         49
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "reasoning",
+       "index": null,
+       "entry": {
+        "token": "r2",
+        "logprob": -0.5,
+        "bytes": [
+         114,
+         50
+        ],
+        "top_logprobs": []
+       }
+      },
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "c2",
+        "logprob": -0.5,
+        "bytes": [
+         99,
+         50
+        ],
+        "top_logprobs": []
+       }
+      }
+     ],
+     "final": true
+    }
+   ],
+   "done": {
+    "finish": "length",
+    "completion_tokens": 4
+   },
+   "chunks": [
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"reasoning_content\": \"r1\"}, \"finish_reason\": null, \"logprobs\": {\"content\": [], \"reasoning_content\": [{\"token\": \"r1\", \"logprob\": -0.5, \"bytes\": [114, 49], \"top_logprobs\": []}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"c1\"}, \"finish_reason\": null, \"logprobs\": {\"content\": [{\"token\": \"c1\", \"logprob\": -0.5, \"bytes\": [99, 49], \"top_logprobs\": []}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": null, \"logprobs\": {\"content\": [{\"token\": \"c2\", \"logprob\": -0.5, \"bytes\": [99, 50], \"top_logprobs\": []}], \"reasoning_content\": [{\"token\": \"r2\", \"logprob\": -0.5, \"bytes\": [114, 50], \"top_logprobs\": []}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"length\", \"logprobs\": {\"content\": []}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 4, \"total_tokens\": 7, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+   ],
+   "collect": "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": \"c1\", \"reasoning_content\": \"r1\"}, \"finish_reason\": \"length\", \"logprobs\": {\"content\": [{\"token\": \"c1\", \"logprob\": -0.5, \"bytes\": [99, 49], \"top_logprobs\": []}, {\"token\": \"c2\", \"logprob\": -0.5, \"bytes\": [99, 50], \"top_logprobs\": []}], \"reasoning_content\": [{\"token\": \"r1\", \"logprob\": -0.5, \"bytes\": [114, 49], \"top_logprobs\": []}, {\"token\": \"r2\", \"logprob\": -0.5, \"bytes\": [114, 50], \"top_logprobs\": []}]}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 4, \"total_tokens\": 7, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+  },
+  {
+   "name": "streamed_call",
+   "want_lp": true,
+   "thinking": false,
+   "stream": true,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": "<s>",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         115,
+         62
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_start",
+       "",
+       {
+        "id": "call_a",
+        "name": "read"
+       }
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": "{",
+        "logprob": -0.5,
+        "bytes": [
+         123
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_args",
+       "{\"path\": \"x\"}",
+       {
+        "id": "call_a"
+       }
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": "}",
+        "logprob": -0.5,
+        "bytes": [
+         125
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_call",
+       "",
+       {
+        "id": "call_a",
+        "name": "read",
+        "arguments": {
+         "path": "x"
+        }
+       }
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": "</s>",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         47,
+         115,
+         62
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [],
+     "final": true
+    }
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_a",
+       "name": "read",
+       "arguments": ""
+      }
+     ],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": "<s>",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         115,
+         62
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"path\": \"x\"}"
+      }
+     ],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": "{",
+        "logprob": -0.5,
+        "bytes": [
+         123
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": "}",
+        "logprob": -0.5,
+        "bytes": [
+         125
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": "</s>",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         47,
+         115,
+         62
+        ],
+        "top_logprobs": []
+       }
+      }
+     ],
+     "final": true
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 5
+   },
+   "chunks": [
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_a\", \"type\": \"function\", \"function\": {\"name\": \"read\", \"arguments\": \"\"}}]}, \"finish_reason\": null, \"logprobs\": {\"content\": [], \"tool_calls\": [{\"index\": 0, \"content\": [{\"token\": \"<s>\", \"logprob\": -0.5, \"bytes\": [60, 115, 62], \"top_logprobs\": []}]}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}}]}, \"finish_reason\": null, \"logprobs\": {\"content\": [], \"tool_calls\": [{\"index\": 0, \"content\": [{\"token\": \"{\", \"logprob\": -0.5, \"bytes\": [123], \"top_logprobs\": []}]}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": null, \"logprobs\": {\"content\": [], \"tool_calls\": [{\"index\": 0, \"content\": [{\"token\": \"}\", \"logprob\": -0.5, \"bytes\": [125], \"top_logprobs\": []}, {\"token\": \"</s>\", \"logprob\": -0.5, \"bytes\": [60, 47, 115, 62], \"top_logprobs\": []}]}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\", \"logprobs\": {\"content\": []}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 5, \"total_tokens\": 8, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+   ],
+   "collect": "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"id\": \"call_a\", \"type\": \"function\", \"function\": {\"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}}]}, \"finish_reason\": \"tool_calls\", \"logprobs\": {\"content\": [], \"tool_calls\": [{\"index\": 0, \"content\": [{\"token\": \"<s>\", \"logprob\": -0.5, \"bytes\": [60, 115, 62], \"top_logprobs\": []}, {\"token\": \"{\", \"logprob\": -0.5, \"bytes\": [123], \"top_logprobs\": []}, {\"token\": \"}\", \"logprob\": -0.5, \"bytes\": [125], \"top_logprobs\": []}, {\"token\": \"</s>\", \"logprob\": -0.5, \"bytes\": [60, 47, 115, 62], \"top_logprobs\": []}]}]}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 5, \"total_tokens\": 8, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+  },
+  {
+   "name": "reasoning_then_content_same_token",
+   "want_lp": true,
+   "thinking": true,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "reasoning",
+       null,
+       {
+        "token": "x",
+        "logprob": -0.5,
+        "bytes": [
+         120
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "reasoning",
+       "x",
+       null
+      ],
+      [
+       "content",
+       "y",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "z",
+        "logprob": -0.5,
+        "bytes": [
+         122
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "z",
+       null
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "y",
+     "reasoning": "x",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "reasoning",
+       "index": null,
+       "entry": {
+        "token": "x",
+        "logprob": -0.5,
+        "bytes": [
+         120
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "z",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "z",
+        "logprob": -0.5,
+        "bytes": [
+         122
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 2
+   },
+   "chunks": [
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"reasoning_content\": \"x\"}, \"finish_reason\": null, \"logprobs\": {\"content\": [], \"reasoning_content\": [{\"token\": \"x\", \"logprob\": -0.5, \"bytes\": [120], \"top_logprobs\": []}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"y\"}, \"finish_reason\": null, \"logprobs\": {\"content\": []}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"z\"}, \"finish_reason\": null, \"logprobs\": {\"content\": [{\"token\": \"z\", \"logprob\": -0.5, \"bytes\": [122], \"top_logprobs\": []}]}}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\", \"logprobs\": {\"content\": []}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 2, \"total_tokens\": 5, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+   ],
+   "collect": "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": \"yz\", \"reasoning_content\": \"x\"}, \"finish_reason\": \"stop\", \"logprobs\": {\"content\": [{\"token\": \"z\", \"logprob\": -0.5, \"bytes\": [122], \"top_logprobs\": []}], \"reasoning_content\": [{\"token\": \"x\", \"logprob\": -0.5, \"bytes\": [120], \"top_logprobs\": []}]}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 2, \"total_tokens\": 5, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+  },
+  {
+   "name": "no_tokens",
+   "want_lp": true,
+   "thinking": false,
+   "stream": false,
+   "tokens": [],
+   "deltas": [],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 0
+   },
+   "chunks": [
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}]}",
+    "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\", \"logprobs\": {\"content\": []}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 0, \"total_tokens\": 3, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+   ],
+   "collect": "{\"id\": \"chatcmpl-test\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"basalt\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": \"stop\", \"logprobs\": {\"content\": []}}], \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 0, \"total_tokens\": 3, \"prompt_tokens_details\": {\"cached_tokens\": 0}}}"
+  }
+ ]
+}
