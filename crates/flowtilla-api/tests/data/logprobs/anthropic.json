@@ -186,39 +186,7 @@
    "stream": false,
    "tokens": [
     {
-     "lp": [
-      [
-       "content",
-       null,
-       {
-        "token": "Hi",
-        "logprob": -0.25,
-        "bytes": [
-         72,
-         105
-        ],
-        "top_logprobs": [
-         {
-          "token": "Hi",
-          "logprob": -0.25,
-          "bytes": [
-           72,
-           105
-          ]
-         },
-         {
-          "token": "Hey",
-          "logprob": -1.5e-05,
-          "bytes": [
-           72,
-           101,
-           121
-          ]
-         }
-        ]
-       }
-      ]
-     ],
+     "lp": [],
      "steps": [
       [
        "content",
@@ -228,26 +196,7 @@
      ]
     },
     {
-     "lp": [
-      [
-       "content",
-       null,
-       {
-        "token": " thére",
-        "logprob": -2.0,
-        "bytes": [
-         32,
-         116,
-         104,
-         195,
-         169,
-         114,
-         101
-        ],
-        "top_logprobs": []
-       }
-      ]
-     ],
+     "lp": [],
      "steps": [
       [
        "content",
@@ -262,64 +211,13 @@
      "content": "Hi",
      "reasoning": "",
      "tool_calls": [],
-     "lp": [
-      {
-       "channel": "content",
-       "index": null,
-       "entry": {
-        "token": "Hi",
-        "logprob": -0.25,
-        "bytes": [
-         72,
-         105
-        ],
-        "top_logprobs": [
-         {
-          "token": "Hi",
-          "logprob": -0.25,
-          "bytes": [
-           72,
-           105
-          ]
-         },
-         {
-          "token": "Hey",
-          "logprob": -1.5e-05,
-          "bytes": [
-           72,
-           101,
-           121
-          ]
-         }
-        ]
-       }
-      }
-     ]
+     "lp": []
     },
     {
      "content": " thére",
      "reasoning": "",
      "tool_calls": [],
-     "lp": [
-      {
-       "channel": "content",
-       "index": null,
-       "entry": {
-        "token": " thére",
-        "logprob": -2.0,
-        "bytes": [
-         32,
-         116,
-         104,
-         195,
-         169,
-         114,
-         101
-        ],
-        "top_logprobs": []
-       }
-      }
-     ]
+     "lp": []
     }
    ],
    "done": {
@@ -692,21 +590,7 @@
    "stream": false,
    "tokens": [
     {
-     "lp": [
-      [
-       "reasoning",
-       null,
-       {
-        "token": "hm",
-        "logprob": -0.5,
-        "bytes": [
-         104,
-         109
-        ],
-        "top_logprobs": []
-       }
-      ]
-     ],
+     "lp": [],
      "steps": [
       [
        "reasoning",
@@ -716,21 +600,7 @@
      ]
     },
     {
-     "lp": [
-      [
-       "content",
-       null,
-       {
-        "token": "Hi",
-        "logprob": -0.5,
-        "bytes": [
-         72,
-         105
-        ],
-        "top_logprobs": []
-       }
-      ]
-     ],
+     "lp": [],
      "steps": [
       [
        "content",
@@ -740,41 +610,11 @@
      ]
     },
     {
-     "lp": [
-      [
-       "tool",
-       0,
-       {
-        "token": "<call",
-        "logprob": -0.5,
-        "bytes": [
-         60,
-         99,
-         97,
-         108,
-         108
-        ],
-        "top_logprobs": []
-       }
-      ]
-     ],
+     "lp": [],
      "steps": []
     },
     {
-     "lp": [
-      [
-       "tool",
-       0,
-       {
-        "token": ">",
-        "logprob": -2.0,
-        "bytes": [
-         62
-        ],
-        "top_logprobs": []
-       }
-      ]
-     ],
+     "lp": [],
      "steps": [
       [
        "tool_call",
@@ -790,24 +630,7 @@
      ]
     },
     {
-     "lp": [
-      [
-       "tool",
-       1,
-       {
-        "token": "<call",
-        "logprob": -0.5,
-        "bytes": [
-         60,
-         99,
-         97,
-         108,
-         108
-        ],
-        "top_logprobs": []
-       }
-      ]
-     ],
+     "lp": [],
      "steps": [
       [
        "tool_call",
@@ -828,64 +651,19 @@
      "content": "",
      "reasoning": "hm",
      "tool_calls": [],
-     "lp": [
-      {
-       "channel": "reasoning",
-       "index": null,
-       "entry": {
-        "token": "hm",
-        "logprob": -0.5,
-        "bytes": [
-         104,
-         109
-        ],
-        "top_logprobs": []
-       }
-      }
-     ]
+     "lp": []
     },
     {
      "content": "Hi",
      "reasoning": "",
      "tool_calls": [],
-     "lp": [
-      {
-       "channel": "content",
-       "index": null,
-       "entry": {
-        "token": "Hi",
-        "logprob": -0.5,
-        "bytes": [
-         72,
-         105
-        ],
-        "top_logprobs": []
-       }
-      }
-     ]
+     "lp": []
     },
     {
      "content": "",
      "reasoning": "",
      "tool_calls": [],
-     "lp": [
-      {
-       "channel": "tool",
-       "index": 0,
-       "entry": {
-        "token": "<call",
-        "logprob": -0.5,
-        "bytes": [
-         60,
-         99,
-         97,
-         108,
-         108
-        ],
-        "top_logprobs": []
-       }
-      }
-     ]
+     "lp": []
     },
     {
      "content": "",
@@ -898,20 +676,7 @@
        "arguments": "{\"path\": \"x\"}"
       }
      ],
-     "lp": [
-      {
-       "channel": "tool",
-       "index": 0,
-       "entry": {
-        "token": ">",
-        "logprob": -2.0,
-        "bytes": [
-         62
-        ],
-        "top_logprobs": []
-       }
-      }
-     ]
+     "lp": []
     },
     {
      "content": "",
@@ -924,24 +689,7 @@
        "arguments": "{\"cmd\": \"ls\"}"
       }
      ],
-     "lp": [
-      {
-       "channel": "tool",
-       "index": 1,
-       "entry": {
-        "token": "<call",
-        "logprob": -0.5,
-        "bytes": [
-         60,
-         99,
-         97,
-         108,
-         108
-        ],
-        "top_logprobs": []
-       }
-      }
-     ]
+     "lp": []
     }
    ],
    "done": {

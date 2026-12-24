@@ -501,6 +501,8 @@ def writer_goldens(run) -> dict:
         for want in (True, False):
             if not want and case["name"] not in ("answer_only", "think_answer_two_calls"):
                 continue
+            if not want:                                   # Service.run yields no logprobs items then (1743)
+                case = {**case, "tokens": [{**tok, "lp": []} for tok in case["tokens"]]}
             cases.append({"name": case["name"] + ("" if want else "_off"), "want_lp": want,
                           "thinking": case["thinking"], "stream": case.get("stream", False),
                           "tokens": case["tokens"], "deltas": deltas_of(case["tokens"]), "done": case["done"],
