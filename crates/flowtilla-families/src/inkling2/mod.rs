@@ -8,6 +8,12 @@ pub mod dialect;
 /// The block parser from `serve/models/inkling2.py::_Blocks`.
 pub mod blocks;
 
+/// The composite parser from `serve/models/inkling2.py::Inkling2Parser`.
+pub mod parser;
+
+/// The XML-written call parser from `serve/models/inkling2.py::_XmlCalls`.
+pub mod xml_calls;
+
 /// The engine renderer from `serve/models/inkling2.py::Inkling2.template`.
 pub mod engines;
 
