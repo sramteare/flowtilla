@@ -328,6 +328,27 @@ rust = [
   "crates/flowtilla-families/src/glm5next/engines/basalt.rs",
 ]
 
+[goldens.inkling2_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/inkling2/dialect_corpus.json",
+  "crates/flowtilla-families/tests/data/inkling2/render_corpus.json",
+]
+args = []
+family = "render"
+python = [
+  "serve/models/inkling2.py::Inkling2.effort_level",
+  "serve/models/inkling2.py::Inkling2.template_kwargs",
+  "serve/models/inkling2.py::Inkling2.forced_opening",
+  "serve/models/inkling2.py::Inkling2.literal_tags",
+  "serve/models/inkling2.py::_Renderer.render",
+  "serve/frontend.py::ChatTemplate.render",
+]
+rust = [
+  "crates/flowtilla-families/src/inkling2/dialect.rs",
+  "crates/flowtilla-families/src/inkling2/engines/basalt.rs",
+]
+
 [goldens.glm5next_tokenizer_fixtures]
 ref = "v0.10.0"
 outputs = [
