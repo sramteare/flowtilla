@@ -86,6 +86,21 @@ rust = [
   "crates/flowtilla-engine/src/basalt/backend/reader.rs",
 ]
 
+[goldens.kobold_fixtures]
+ref = "v0.7.1-70"
+outputs = ["crates/flowtilla-server/tests/data/kobold/answers.json"]
+args = []
+family = "routes"
+python = [
+  "serve/handler.py::make_handler",
+  "serve/config.py::checked_sampling",
+  "serve/config.py::more_samplers_on",
+]
+rust = [
+  "crates/flowtilla-server/src/routes/kobold.rs",
+  "crates/flowtilla-api/src/openai/kobold.rs",
+]
+
 [goldens.chat_defaults_fixtures]
 ref = "v0.7.1-70"
 outputs = [

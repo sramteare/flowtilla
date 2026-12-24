@@ -1,0 +1,2116 @@
+{
+ "cases": [
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upo"
+     }
+    ]
+   },
+   "body": {
+    "max_length": 8,
+    "prompt": "Tell me a story.",
+    "rep_pen": 1.1,
+    "rep_pen_range": 512,
+    "sampler_seed": 7,
+    "temperature": 0.7
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "penalty_last_n": 512,
+     "repetition_penalty": 1.1,
+     "seed": 7,
+     "temperature": 0.7
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_basic",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upo\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "rep_pen": 1.1,
+    "rep_pen_range": 0
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "penalty_last_n": 4096,
+     "repetition_penalty": 1.1
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_range0",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "rep_pen": 1.0,
+    "rep_pen_range": 0
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "penalty_last_n": 0,
+     "repetition_penalty": 1.0
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_range0_pen_one",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "rep_pen_range": 0
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "penalty_last_n": 0
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_range0_no_pen",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village "
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     "NO SUCH STRING",
+     "STOP BY THE WELL"
+    ]
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "stop": [
+      "NO SUCH STRING",
+      "STOP BY THE WELL"
+     ]
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_stop_default",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village \"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village "
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     "NO SUCH STRING",
+     "STOP BY THE WELL"
+    ],
+    "trim_stop": true
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "stop": [
+      "NO SUCH STRING",
+      "STOP BY THE WELL"
+     ]
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_stop_trim_true",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village \"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL"
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     "STOP BY THE WELL"
+    ],
+    "trim_stop": false
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "stop": [
+      "STOP BY THE WELL"
+     ]
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_stop_trim_false",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     "NO SUCH STRING"
+    ],
+    "trim_stop": false
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "stop": [
+      "NO SUCH STRING"
+     ]
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_trim_false_no_hit",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     "cat. The end"
+    ]
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "stop": [
+      "cat. The end"
+     ]
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_stop_partial",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": []
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_stop_empty",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": null
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_stop_null",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "stop_sequence: a list of strings",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": "STOP"
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_stop_string",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"stop_sequence: a list of strings\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "stop must be a string or a list of strings",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     5
+    ]
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_stop_int_item",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"stop must be a string or a list of strings\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "trim_stop: true or false",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "trim_stop": "yes"
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_trim_yes",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"trim_stop: true or false\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "trim_stop": null
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_trim_null",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "dynatemp_range": 0.3,
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "smoothing_curve": 1.5,
+    "smoothing_factor": 0.2,
+    "temperature": 0.7,
+    "tfs": 0.9,
+    "top_a": 0.2,
+    "top_k": 20,
+    "typical": 0.8,
+    "xtc_probability": 0.3,
+    "xtc_threshold": 0.1
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "dynatemp_max": 1.0,
+     "dynatemp_min": 0.39999999999999997,
+     "smoothing_curve": 1.5,
+     "smoothing_factor": 0.2,
+     "temperature": 0.7,
+     "tfs": 0.9,
+     "top_a": 0.2,
+     "top_k": 20,
+     "typical": 0.8,
+     "xtc_probability": 0.3,
+     "xtc_threshold": 0.1
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_horde",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "sampler_order": [
+     6,
+     0,
+     1,
+     3,
+     4,
+     2,
+     5
+    ]
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_order_enum",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "sampler_order": [
+     "rep_pen",
+     "top_k",
+     "top_a",
+     "tfs",
+     "typical",
+     "top_p",
+     "temp"
+    ]
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_order_names",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "samplers_order": [
+     6,
+     0,
+     1,
+     3,
+     4,
+     2,
+     5
+    ]
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_orders_enum",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "samplers_order": [
+     "rep_pen",
+     "top_k",
+     "top_a",
+     "tfs",
+     "typical",
+     "top_p",
+     "temp"
+    ]
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_orders_names",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "sampler_order": [
+     0,
+     6,
+     1,
+     3,
+     4,
+     2,
+     5
+    ]
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_order_bad_1",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "sampler_order": [
+     "top_k",
+     "rep_pen",
+     "top_a",
+     "tfs",
+     "typical",
+     "top_p",
+     "temp"
+    ]
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_order_bad_2",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "sampler_order": [
+     6,
+     0,
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_order_bad_3",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "sampler_order": [
+     6,
+     0
+    ]
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_order_bad_4",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "sampler_order": "6,0,1,3,4,2,5"
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_order_bad_5",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "sampler_order": [
+     6,
+     0
+    ],
+    "samplers_order": [
+     6,
+     0,
+     1,
+     3,
+     4,
+     2,
+     5
+    ]
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_order_both",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "mirostat: not supported (its state spans the reply, which the speculative windows cannot follow); use top_k/top_p/min_p or the horde list filters",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "mirostat": 1,
+    "prompt": "Tell me a story."
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_mirostat_1",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"mirostat: not supported (its state spans the reply, which the speculative windows cannot follow); use top_k/top_p/min_p or the horde list filters\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "mirostat: not supported (its state spans the reply, which the speculative windows cannot follow); use top_k/top_p/min_p or the horde list filters",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "mirostat": 2,
+    "prompt": "Tell me a story."
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_mirostat_2",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"mirostat: not supported (its state spans the reply, which the speculative windows cannot follow); use top_k/top_p/min_p or the horde list filters\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "mirostat": 0,
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_mirostat_0",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "dynatemp_min must not exceed dynatemp_max",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "dynatemp_max": 0.5,
+    "dynatemp_min": 1.5,
+    "max_length": 256,
+    "prompt": "Tell me a story."
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_dynatemp_crossed",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"dynatemp_min must not exceed dynatemp_max\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "temperature: expected a number >= 0 (0 = greedy), not -1",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "temperature": -1
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_temperature_bad",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"temperature: expected a number >= 0 (0 = greedy), not -1\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "repetition_penalty: expected a number > 0 (1 = off), not 0",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "rep_pen": 0
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_rep_pen_bad",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"repetition_penalty: expected a number > 0 (1 = off), not 0\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "penalty_last_n: expected an integer 0..4096 (the engine's penalty window), not 5000",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "rep_pen_range": 5000
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_rep_pen_range_bad",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"penalty_last_n: expected an integer 0..4096 (the engine's penalty window), not 5000\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "seed: expected an integer, not 'x'",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "sampler_seed": "x"
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_sampler_seed_bad",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"seed: expected an integer, not 'x'\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Onc"
+     }
+    ]
+   },
+   "body": {
+    "max_length": 3,
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_max_3",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Onc\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Onc"
+     }
+    ]
+   },
+   "body": {
+    "max_length": 3.9,
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_max_float",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Onc\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Onc"
+     }
+    ]
+   },
+   "body": {
+    "max_length": "3",
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_max_string",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Onc\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "invalid literal for int() with base 10: 'abc'",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": "abc",
+    "prompt": "Tell me a story."
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_max_word",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"invalid literal for int() with base 10: 'abc'\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "O"
+     }
+    ]
+   },
+   "body": {
+    "max_length": true,
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_max_true",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"O\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": -5,
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_max_negative",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": null,
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_max_null",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "grammar": "root ::= \"yes\"",
+    "max_length": 256,
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "_grammar": {
+      "bnf": "root ::= \"yes\"",
+      "kind": "gbnf",
+      "think": false
+     }
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_grammar",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "grammar_schema": {
+     "type": "object"
+    },
+    "max_length": 256,
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "_grammar": {
+      "kind": "json_schema",
+      "schema": {
+       "type": "object"
+      },
+      "think": false
+     }
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_grammar_schema",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "model": "nope",
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_model_other",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "prompt: a string",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 8
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_prompt_missing",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "prompt: a string",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 8,
+    "prompt": 5
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_prompt_int",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "prompt: a string",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 8,
+    "prompt": [
+     "Hi"
+    ]
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_prompt_list",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "tfs: start the server with --more-samplers on",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "tfs": 0.9
+   },
+   "engine": null,
+   "flags": {},
+   "name": "off_tfs",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"tfs: start the server with --more-samplers on\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "dynatemp_min: start the server with --more-samplers on",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "dynatemp_max": 1.5,
+    "dynatemp_min": 0.5,
+    "max_length": 256,
+    "prompt": "Tell me a story."
+   },
+   "engine": null,
+   "flags": {},
+   "name": "off_dynatemp",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"dynatemp_min: start the server with --more-samplers on\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "grammar, grammar_schema: start the server with --gbnf-grammar on",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "grammar": "root ::= \"yes\"",
+    "max_length": 256,
+    "prompt": "Tell me a story."
+   },
+   "engine": null,
+   "flags": {},
+   "name": "off_grammar",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"grammar, grammar_schema: start the server with --gbnf-grammar on\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "rep_pen": 1.1,
+    "temperature": 0.7
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "repetition_penalty": 1.1,
+     "temperature": 0.7
+    }
+   },
+   "flags": {},
+   "name": "off_plain",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "smoothing_factor": 0.0,
+    "tfs": 1.0,
+    "top_a": 0.0,
+    "typical": 1.0,
+    "xtc_probability": 0.0
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "smoothing_factor": 0.0,
+     "tfs": 1.0,
+     "top_a": 0.0,
+     "typical": 1.0,
+     "xtc_probability": 0.0
+    }
+   },
+   "flags": {},
+   "name": "off_neutral",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "status": 200
+  },
+  {
+   "answer": [
+    {
+     "token": "O"
+    },
+    {
+     "token": "n"
+    },
+    {
+     "token": "c"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "u"
+    },
+    {
+     "token": "p"
+    },
+    {
+     "token": "o"
+    },
+    {
+     "token": "n"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "t"
+    },
+    {
+     "token": "i"
+    },
+    {
+     "token": "m"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": ","
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "i"
+    },
+    {
+     "token": "n"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "v"
+    },
+    {
+     "token": "i"
+    },
+    {
+     "token": "l"
+    },
+    {
+     "token": "l"
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": "g"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "S"
+    },
+    {
+     "token": "T"
+    },
+    {
+     "token": "O"
+    },
+    {
+     "token": "P"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "B"
+    },
+    {
+     "token": "Y"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "T"
+    },
+    {
+     "token": "H"
+    },
+    {
+     "token": "E"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "W"
+    },
+    {
+     "token": "E"
+    },
+    {
+     "token": "L"
+    },
+    {
+     "token": "L"
+    },
+    {
+     "token": ","
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "t"
+    },
+    {
+     "token": "h"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": "r"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "l"
+    },
+    {
+     "token": "i"
+    },
+    {
+     "token": "v"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": "d"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "c"
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": "t"
+    },
+    {
+     "token": "."
+    },
+    {
+     "events": null,
+     "finish_reason": "stop",
+     "text": "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+    }
+   ],
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "s_plain",
+   "path": "/api/extra/generate/stream",
+   "raw": "data: {\"token\": \"O\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \"c\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"u\"}\n\ndata: {\"token\": \"p\"}\n\ndata: {\"token\": \"o\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"t\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"m\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \",\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"v\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \"g\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"S\"}\n\ndata: {\"token\": \"T\"}\n\ndata: {\"token\": \"O\"}\n\ndata: {\"token\": \"P\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"B\"}\n\ndata: {\"token\": \"Y\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"T\"}\n\ndata: {\"token\": \"H\"}\n\ndata: {\"token\": \"E\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"W\"}\n\ndata: {\"token\": \"E\"}\n\ndata: {\"token\": \"L\"}\n\ndata: {\"token\": \"L\"}\n\ndata: {\"token\": \",\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"t\"}\n\ndata: {\"token\": \"h\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \"r\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"v\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \"d\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"c\"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \"t\"}\n\ndata: {\"token\": \".\"}\n\ndata: {\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\", \"events\": null, \"finish_reason\": \"stop\"}\n\n",
+   "status": 200
+  },
+  {
+   "answer": [
+    {
+     "token": "O"
+    },
+    {
+     "token": "n"
+    },
+    {
+     "token": "c"
+    },
+    {
+     "events": null,
+     "finish_reason": "length",
+     "text": "Onc"
+    }
+   ],
+   "body": {
+    "max_length": 3,
+    "prompt": "Tell me a story."
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "s_max3",
+   "path": "/api/extra/generate/stream",
+   "raw": "data: {\"token\": \"O\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \"c\"}\n\ndata: {\"text\": \"Onc\", \"events\": null, \"finish_reason\": \"length\"}\n\n",
+   "status": 200
+  },
+  {
+   "answer": [
+    {
+     "token": "O"
+    },
+    {
+     "token": "n"
+    },
+    {
+     "token": "c"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "u"
+    },
+    {
+     "token": "p"
+    },
+    {
+     "token": "o"
+    },
+    {
+     "token": "n"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "t"
+    },
+    {
+     "token": "i"
+    },
+    {
+     "token": "m"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": ","
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "i"
+    },
+    {
+     "token": "n"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "v"
+    },
+    {
+     "token": "i"
+    },
+    {
+     "token": "l"
+    },
+    {
+     "token": "l"
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": "g"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": " "
+    },
+    {
+     "events": null,
+     "finish_reason": "stop",
+     "text": "Once upon a time, in a village "
+    }
+   ],
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     "STOP BY THE WELL"
+    ]
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "stop": [
+      "STOP BY THE WELL"
+     ]
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "s_stop",
+   "path": "/api/extra/generate/stream",
+   "raw": "data: {\"token\": \"O\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \"c\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"u\"}\n\ndata: {\"token\": \"p\"}\n\ndata: {\"token\": \"o\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"t\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"m\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \",\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"v\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \"g\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"text\": \"Once upon a time, in a village \", \"events\": null, \"finish_reason\": \"stop\"}\n\n",
+   "status": 200
+  },
+  {
+   "answer": [
+    {
+     "token": "O"
+    },
+    {
+     "token": "n"
+    },
+    {
+     "token": "c"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "u"
+    },
+    {
+     "token": "p"
+    },
+    {
+     "token": "o"
+    },
+    {
+     "token": "n"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "t"
+    },
+    {
+     "token": "i"
+    },
+    {
+     "token": "m"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": ","
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "i"
+    },
+    {
+     "token": "n"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "v"
+    },
+    {
+     "token": "i"
+    },
+    {
+     "token": "l"
+    },
+    {
+     "token": "l"
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": "g"
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": " "
+    },
+    {
+     "events": null,
+     "finish_reason": "stop",
+     "text": "Once upon a time, in a village STOP BY THE WELL"
+    }
+   ],
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     "STOP BY THE WELL"
+    ],
+    "trim_stop": false
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "stop": [
+      "STOP BY THE WELL"
+     ]
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "s_stop_trim_false",
+   "path": "/api/extra/generate/stream",
+   "raw": "data: {\"token\": \"O\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \"c\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"u\"}\n\ndata: {\"token\": \"p\"}\n\ndata: {\"token\": \"o\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"t\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"m\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \",\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"v\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \"g\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"text\": \"Once upon a time, in a village STOP BY THE WELL\", \"events\": null, \"finish_reason\": \"stop\"}\n\n",
+   "status": 200
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "trim_stop: true or false",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "trim_stop": "yes"
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "s_trim_yes",
+   "path": "/api/extra/generate/stream",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"trim_stop: true or false\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "prompt: a string",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 8
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "s_prompt_missing",
+   "path": "/api/extra/generate/stream",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "sampler_order": [
+     6,
+     0
+    ]
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "s_order_bad",
+   "path": "/api/extra/generate/stream",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "value": 16
+     }
+    ]
+   },
+   "body": {
+    "prompt": "Tell me a story."
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "t_prompt",
+   "path": "/api/extra/tokencount",
+   "raw": "{\"results\": [{\"value\": 16}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "value": 0
+     }
+    ]
+   },
+   "body": {
+    "prompt": ""
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "t_empty",
+   "path": "/api/extra/tokencount",
+   "raw": "{\"results\": [{\"value\": 0}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "prompt: a string",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {},
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "t_missing",
+   "path": "/api/extra/tokencount",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "error": {
+     "message": "prompt: a string",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "prompt": 5
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "t_int",
+   "path": "/api/extra/tokencount",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "value": 2
+     }
+    ]
+   },
+   "body": {
+    "model": "nope",
+    "prompt": "Hi"
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "t_model",
+   "path": "/api/extra/tokencount",
+   "raw": "{\"results\": [{\"value\": 2}]}",
+   "status": 200
+  }
+ ],
+ "constants": {
+  "PENALTY_WINDOW_MAX": 4096,
+  "SCRIPT": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
+  "STOP": "STOP BY THE WELL"
+ },
+ "header": {
+  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/kobold_fixtures.py",
+  "generated_by": "tools/kobold_fixtures.py"
+ },
+ "python_version": "3.14.4"
+}
