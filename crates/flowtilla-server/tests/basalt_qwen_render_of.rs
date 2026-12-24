@@ -295,18 +295,18 @@ fn a_qwen4_pack_keeps_the_qwen4_render() {
     );
 }
 
-/// (d) arch `inkling2`: known but not ported
-/// (`serve/models/__init__.py::dialect_for`) - no render. (e) An empty
+/// (d) arch `nope`: unknown; `serve/models/__init__.py::dialect_for` raises
+/// `ValueError(f"no dialect for architecture {arch!r}")` - no render. (e) An empty
 /// file: not a pack, `Pack::open` refuses - no render.
 #[test]
-fn an_unported_arch_pack_and_an_empty_file_get_no_render() {
-    let dir = scratch("inkling2_unported_and_empty");
+fn an_unknown_arch_pack_and_an_empty_file_get_no_render() {
+    let dir = scratch("nope_unknown_and_empty");
     let path = dir.join("model.basalt");
-    let meta = meta_json(json!({ "general.architecture": "inkling2" }));
+    let meta = meta_json(json!({ "general.architecture": "nope" }));
     write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
     assert!(
         render_of(&path, kit_tok()).is_none(),
-        "the unported arch gets no render (dialect_for refuses it)"
+        "the unknown arch gets no render (dialect_for refuses it)"
     );
     let empty = dir.join("empty.basalt");
     fs::write(&empty, b"").unwrap();

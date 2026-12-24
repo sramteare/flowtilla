@@ -314,22 +314,22 @@ fn a_pack_missing_merges_txt_is_refused_naming_the_model() {
     );
 }
 
-/// A pack of arch `inkling2` is refused naming the model, with the
-/// `PackError`'s text: Python has a dialect for `inkling2` but this build
-/// has not ported it yet (`serve/models/__init__.py::dialect_for`).
+/// A pack of unknown arch `nope` is refused naming the model, with the
+/// `PackError`'s text: `serve/models/__init__.py::dialect_for` raises
+/// `ValueError(f"no dialect for architecture {arch!r}")` for an unknown arch.
 #[test]
-fn a_pack_of_an_unported_architecture_is_refused_naming_the_model() {
-    let dir = support::scratch("inkling2");
+fn a_pack_of_an_unknown_architecture_is_refused_naming_the_model() {
+    let dir = support::scratch("nope");
     let spec = PackSpec {
-        arch: Some("inkling2"),
+        arch: Some("nope"),
         ..PackSpec::default()
     };
-    let (pack, _meta) = write_pack_at(&dir, "inkling2.basalt", &spec);
-    let (_home, code, err) = boot("inkling2", &pack, "inkling2", json!({}));
+    let (pack, _meta) = write_pack_at(&dir, "nope.basalt", &spec);
+    let (_home, code, err) = boot("nope", &pack, "nope", json!({}));
     assert_eq!(code, Some(2), "the refused start exits with the refusal code: {err}");
-    assert!(err.contains("model inkling2"), "the refusal names the model: {err}");
+    assert!(err.contains("model nope"), "the refusal names the model: {err}");
     assert!(
-        err.contains("architecture 'inkling2' is not ported yet"),
+        err.contains("no dialect for architecture 'nope'"),
         "the refusal carries the PackError's words: {err}"
     );
 }

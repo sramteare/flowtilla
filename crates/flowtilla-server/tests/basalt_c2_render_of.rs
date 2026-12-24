@@ -209,19 +209,19 @@ fn a_qwen_arch_pack_without_the_protocol_gets_no_render() {
     );
 }
 
-/// (d) arch `inkling2`: known but not ported
-/// (`serve/models/__init__.py::dialect_for`) - no render. (A
+/// (d) arch `nope`: unknown; `serve/models/__init__.py::dialect_for` raises
+/// `ValueError(f"no dialect for architecture {arch!r}")` - no render. (A
 /// ported-but-other dialect, `gemma4` included, also gets no render here:
 /// `qwen4_render_of` answers the Qwen4 one only.)
 #[test]
-fn an_unported_arch_pack_gets_no_render() {
-    let dir = scratch("inkling2_unported");
+fn an_unknown_arch_pack_gets_no_render() {
+    let dir = scratch("nope_unknown");
     let path = dir.join("model.basalt");
-    let meta = meta_json(json!({ "general.architecture": "inkling2" }));
+    let meta = meta_json(json!({ "general.architecture": "nope" }));
     write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
     assert!(
         qwen4_render_of(&path, kit_tok()).is_none(),
-        "the unported arch gets no render (dialect_for refuses it)"
+        "the unknown arch gets no render (dialect_for refuses it)"
     );
 }
 
