@@ -1,19 +1,18 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::inkling2::blocks::BlockState;
 use crate::inkling2::dialect;
 use crate::inkling2::parser::Inkling2Parser;
-use crate::kit::{stop_ids_of, template_of, tokenizer_of};
+use crate::kit::{self, template_of};
 use flowtilla_engine::basalt::render::RenderModel;
 use flowtilla_engine::basalt::vision::prompt::MediaDialect;
 use flowtilla_engine::family::{Claim, DialectSpec, Family, KitError, KitSettings, RenderInput, Rendered, Renderer};
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_engine::shaping::{PState, ShapeCaps, ShapeDialect, ShapeModel, ShapeParser};
+use flowtilla_engine::shaping::{PState, ShapeDialect, ShapeModel, ShapeParser};
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::effort::EffortInput;
 use flowtilla_models::jinja::ChatTemplate;
-use flowtilla_models::literals::control_literals;
 use flowtilla_models::parse::Event;
 use serde_json::{json, Map, Value};
 
@@ -49,19 +48,15 @@ impl Renderer for Inkling2Renderer {
 #[must_use]
 pub fn render_model(tok: &'static Bpe, source: &str) -> Option<RenderModel> {
     let template = ChatTemplate::new(source).ok()?;
-    let controls = control_literals(tok);
-    let refs: Vec<&str> = controls.iter().map(String::as_str).collect();
-    Some(RenderModel {
-        renderer: Arc::new(Inkling2Renderer { template }),
+    Some(kit::jinja_render_model(
         tok,
-        no_think_lead: String::new(),
-        forced_opening: dialect::forced_opening,
-        fit_max_tokens: false,
-        effort_level: effort_hook,
-        minimal_off: !super::super::SPEC.minimal_effort,
-        literal_tags: dialect::literal_tags(&refs),
-        caps: caps_json(),
-    })
+        Arc::new(Inkling2Renderer { template }),
+        dialect::forced_opening,
+        effort_hook,
+        super::super::SPEC.minimal_effort,
+        dialect::literal_tags,
+        caps_json(),
+    ))
 }
 
 /// The Inkling 2 shaping dialect over the spec and the stop ids.
@@ -81,23 +76,14 @@ pub fn shape_model(
     tokenizer: &BTreeMap<String, Vec<u8>>,
     settings: KitSettings,
 ) -> Result<ShapeModel<Bpe, Inkling2Parser>, KitError> {
-    let (tok, _pre) = tokenizer_of(tokenizer)?;
-    let stop_ids = stop_ids_of(tok, &INKLING2_STOP_TEXTS)?;
-    Ok(ShapeModel {
-        tok,
-        dialect: shape_dialect(stop_ids),
-        marks: HashMap::new(),
-        parser: Inkling2Parser::new,
-        forced_opening: dialect::forced_opening,
-        caps: ShapeCaps {
-            soft_stops: true,
-            ban_allowed: true,
-            has_grammar: false,
-        },
-        thinking_loop_tokens: settings.thinking_loop_tokens,
-        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
-        answer_room: settings.answer_room,
-    })
+    kit::soft_stop_shape_model(
+        tokenizer,
+        settings,
+        &INKLING2_STOP_TEXTS,
+        shape_dialect,
+        Inkling2Parser::new,
+        dialect::forced_opening,
+    )
 }
 
 /// The Inkling 2 family, as a [`Family`].
@@ -121,6 +107,18 @@ impl Family for Inkling2 {
         }
     }
 
+    fn video_text(times: &[f64], rows: usize) -> String {
+        flowtilla_engine::basalt::vision::prompt::no_video_text(times, rows)
+    }
+
+    fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
+        dialect::literal_tags(controls)
+    }
+
+    fn forced_opening(name: Option<&str>) -> String {
+        dialect::forced_opening(name)
+    }
+
     fn parser(thinking: bool, tools: Option<&Value>, stream_tools: bool) -> Self::Parser {
         Inkling2Parser::new(thinking, tools, stream_tools)
     }
@@ -140,18 +138,6 @@ impl Family for Inkling2 {
         settings: KitSettings,
     ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
         crate::inkling2::engines::basalt::shape_model(sections, settings)
-    }
-
-    fn forced_opening(name: Option<&str>) -> String {
-        dialect::forced_opening(name)
-    }
-
-    fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
-        dialect::literal_tags(controls)
-    }
-
-    fn video_text(times: &[f64], rows: usize) -> String {
-        flowtilla_engine::basalt::vision::prompt::no_video_text(times, rows)
     }
 }
 
@@ -246,7 +232,7 @@ pub fn name_results(messages: &Value) -> Value {
 /// Render through `serve/models/inkling2.py::Inkling2.template`.
 ///
 /// # Errors
-/// Maps template request failures to 400 and other template failures to 500.
+/// Maps the Inkling 2 template's request failures to 400 and other failures to 500.
 pub fn render(
     model: &RenderModel,
     template: &ChatTemplate,
@@ -256,9 +242,21 @@ pub fn render(
     effort: Option<&str>,
     preserve: Option<bool>,
 ) -> Result<Rendered, EngineError> {
+    let kwargs = render_kwargs(thinking, effort, preserve);
     let (render_messages, render_tools, changed) =
         flowtilla_engine::basalt::render::marked_messages(messages, tools, &model.literal_tags);
     let render_messages = name_results(&render_messages);
+    kit::jinja_render(
+        template,
+        &render_messages,
+        render_tools.as_ref(),
+        &kwargs,
+        changed,
+        &model.literal_tags,
+    )
+}
+
+fn render_kwargs(thinking: bool, effort: Option<&str>, preserve: Option<bool>) -> Map<String, Value> {
     let mut kwargs = Map::new();
     if !thinking {
         kwargs.insert("enable_thinking".to_string(), json!(false));
@@ -275,23 +273,7 @@ pub fn render(
     if let Some(preserve) = preserve {
         kwargs.insert("preserve_reasoning".to_string(), json!(preserve));
     }
-    let kwargs = dialect::template_kwargs(&kwargs);
-    let text = template
-        .render(&render_messages, render_tools.as_ref(), true, &kwargs)
-        .map_err(|e| match e {
-            flowtilla_models::jinja::TemplateError::Request(message) => {
-                flowtilla_engine::basalt::render::request_error(message)
-            }
-            flowtilla_models::jinja::TemplateError::Template(message) => {
-                flowtilla_engine::basalt::render::engine_error(message)
-            }
-        })?;
-    if changed {
-        let (body, plain) = flowtilla_models::literals::unmark_think_literals(&text, &model.literal_tags);
-        Ok((body, plain, Vec::new()))
-    } else {
-        Ok((text, Vec::new(), Vec::new()))
-    }
+    dialect::template_kwargs(&kwargs)
 }
 
 impl ShapeParser for Inkling2Parser {

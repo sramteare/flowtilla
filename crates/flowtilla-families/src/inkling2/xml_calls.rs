@@ -1,4 +1,4 @@
-//! XML-written tool calls in the answer text (Basalt `serve/models/inkling2.py` lines 284-545).
+//! XML-written tool calls in the answer text (`serve/models/inkling2.py::_XmlCalls`).
 
 use std::sync::OnceLock;
 
@@ -59,7 +59,7 @@ fn tag_match(captures: &Captures<'_>) -> Option<TagMatch> {
     Some(TagMatch { end, groups })
 }
 
-/// Python `_open_tag` (inkling2.py:291-298).
+/// Python `serve/models/inkling2.py::_open_tag`.
 fn open_tag(rest: &str, pattern: &Regex, head: &str) -> (Option<TagMatch>, Option<Wait>) {
     let captures = pattern.captures(rest).ok().flatten();
     if let Some(matched) = captures.as_ref().and_then(tag_match) {
@@ -72,7 +72,7 @@ fn open_tag(rest: &str, pattern: &Regex, head: &str) -> (Option<TagMatch>, Optio
     }
 }
 
-/// Python `_skip` (inkling2.py:301-303), with a byte offset.
+/// Python `serve/models/inkling2.py::_skip`, with a byte offset.
 fn skip(s: &str, pos: usize) -> usize {
     s.len() - py_lstrip(&s[pos..]).len()
 }
@@ -84,7 +84,7 @@ enum JsonWhole {
     No,
 }
 
-/// Python `_json_whole` (inkling2.py:306-314).
+/// Python `serve/models/inkling2.py::_json_whole`.
 fn json_whole(s: &str) -> JsonWhole {
     let mut stream = serde_json::Deserializer::from_str(s).into_iter::<Value>();
     match stream.next() {
@@ -99,7 +99,7 @@ fn json_whole(s: &str) -> JsonWhole {
     }
 }
 
-/// Python `_json_may_grow` (inkling2.py:317-334).
+/// Python `serve/models/inkling2.py::_json_may_grow`.
 fn json_may_grow(s: &str) -> bool {
     let mut depth = 0;
     let mut quote = false;
@@ -137,7 +137,7 @@ enum Parsed {
     No,
 }
 
-/// Python `_json_call` (inkling2.py:337-350).
+/// Python `serve/models/inkling2.py::_json_call`.
 fn json_call(s: &str, tools: &Map<String, Value>, final_: bool) -> Parsed {
     match json_whole(s) {
         JsonWhole::More => {
@@ -170,7 +170,7 @@ fn json_call(s: &str, tools: &Map<String, Value>, final_: bool) -> Parsed {
     }
 }
 
-/// Python `_function_wait` (inkling2.py:353-357).
+/// Python `serve/models/inkling2.py::_function_wait`.
 fn function_wait(rest: &str) -> Wait {
     if (rest.starts_with("<functions.") && !rest.contains('>') && rest.chars().count() < 400)
         || "<functions.".starts_with(rest)
@@ -188,7 +188,7 @@ enum ParamsResult {
     No,
 }
 
-/// Python `_params` (inkling2.py:360-387).
+/// Python `serve/models/inkling2.py::_params`.
 fn params(s: &str, mut pos: usize, close: &str, final_: bool) -> ParamsResult {
     let mut values = Vec::new();
     loop {
@@ -251,7 +251,7 @@ fn params(s: &str, mut pos: usize, close: &str, final_: bool) -> ParamsResult {
     }
 }
 
-/// Python's wrapper closing at `parse_xml` lines 446-453.
+/// Python's wrapper closing at `serve/models/inkling2.py::parse_xml`.
 fn close_wrappers(s: &str, mut pos: usize, wrap: &[&str], final_: bool) -> Result<usize, Parsed> {
     for tag in wrap.iter().rev() {
         let close = tag.replace('<', "</");
@@ -265,7 +265,7 @@ fn close_wrappers(s: &str, mut pos: usize, wrap: &[&str], final_: bool) -> Resul
     Ok(pos)
 }
 
-/// Python `parse_xml` (inkling2.py:390-454).
+/// Python `serve/models/inkling2.py::parse_xml`.
 fn parse_xml(s: &str, tools: &Map<String, Value>, final_: bool) -> Parsed {
     let mut pos = 0;
     let mut wrap = Vec::new();
@@ -373,7 +373,7 @@ struct XmlFlags {
     lead: bool,
 }
 
-/// Turns the XML-written calls in the answer text into call events (inkling2.py:457-545).
+/// Turns the XML-written calls in the answer text into call events (`serve/models/inkling2.py::_XmlCalls`).
 #[derive(Debug)]
 pub struct XmlCalls {
     tools: Map<String, Value>,
@@ -381,11 +381,13 @@ pub struct XmlCalls {
     buf: String,
     flags: XmlFlags,
     track: CodeTracker,
+    /// The block layer counts from 1, so the two layers of one `Inkling2Parser`
+    /// never share an id; ids stay `call_` + 24 hex digits.
     next_id: u64,
 }
 
 impl XmlCalls {
-    /// Python `_XmlCalls.__init__` (inkling2.py:460-467).
+    /// Python `serve/models/inkling2.py::_XmlCalls.__init__`.
     #[must_use]
     pub fn new(tools: Map<String, Value>, stream_tools: bool) -> Self {
         let mut track = CodeTracker::new();
@@ -396,11 +398,11 @@ impl XmlCalls {
             buf: String::new(),
             flags: XmlFlags::default(),
             track,
-            next_id: 0,
+            next_id: 1 << 63,
         }
     }
 
-    /// Python `_XmlCalls._call` (inkling2.py:469-489).
+    /// Python `serve/models/inkling2.py::_XmlCalls._call`.
     fn call(&mut self, name: &str, params: Params) -> Vec<Event> {
         let arguments = match params {
             Params::Json(args) => Value::Object(args),
@@ -460,7 +462,7 @@ impl XmlCalls {
         }
     }
 
-    /// Python `_XmlCalls.push` (inkling2.py:491-545).
+    /// Python `serve/models/inkling2.py::_XmlCalls.push`.
     pub fn push(&mut self, text: &str, final_: bool) -> Vec<Event> {
         if self.flags.pend && self.flags.wait_gt && !final_ && !text.contains('>') {
             self.buf.push_str(text);

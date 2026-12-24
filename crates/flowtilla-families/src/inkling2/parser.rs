@@ -1,4 +1,4 @@
-//! The composite Inkling 2 block and XML-call parser (`serve/models/inkling2.py` lines 548-580).
+//! The composite Inkling 2 block and XML-call parser (`serve/models/inkling2.py::Inkling2Parser`).
 
 use serde_json::{Map, Value};
 
@@ -15,7 +15,7 @@ pub struct Inkling2Parser {
 }
 
 impl Inkling2Parser {
-    /// Python `Inkling2Parser.__init__` (inkling2.py:553-556).
+    /// Python `serve/models/inkling2.py::Inkling2Parser.__init__`.
     #[must_use]
     pub fn new(thinking: bool, tools: Option<&Value>, stream_tools: bool) -> Self {
         let blocks = Blocks::new(thinking, tools, stream_tools);
@@ -53,7 +53,7 @@ impl Inkling2Parser {
         self.through(events, true)
     }
 
-    /// Python `Inkling2Parser._through` (inkling2.py:558-570).
+    /// Python `serve/models/inkling2.py::Inkling2Parser._through`.
     fn through(&mut self, events: Vec<Event>, final_: bool) -> Vec<Event> {
         let Some(xml) = self.xml.as_mut() else {
             return events;

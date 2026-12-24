@@ -2,7 +2,7 @@
 mod inkling2_corpus;
 
 use flowtilla_families::inkling2::parser::Inkling2Parser;
-use flowtilla_models::parse::Event;
+use flowtilla_models::parse::{Event, EventKind};
 use inkling2_corpus::{merged, parser_corpus, record, row_deltas, starts};
 use serde_json::{json, Value};
 
@@ -131,4 +131,22 @@ fn parser_stall_rows_match_python() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+#[test]
+fn xml_and_native_calls_get_distinct_ids() {
+    let tools = json!([{"name":"f"},{"name":"g"}]);
+    let mut parser = Inkling2Parser::new(true, Some(&tools), false);
+    let feed = r#"<|message_model|><|content_text|><invoke name="f"><parameter name="a">1</parameter></invoke><|end_message|><|message_model|>g<|content_invoke_tool_json|>{"name":"g","args":{}}<|end_message|>"#;
+    let mut events = parser.feed(feed);
+    events.extend(parser.finish());
+    let calls: Vec<_> = events
+        .into_iter()
+        .filter(|event| event.kind == EventKind::ToolCall)
+        .filter_map(|event| event.call)
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].name, "f");
+    assert_eq!(calls[1].name, "g");
+    assert_ne!(calls[0].id, calls[1].id);
 }

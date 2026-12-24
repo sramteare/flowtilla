@@ -39,7 +39,7 @@ pub enum PState {
     /// `"literal_call"`: the Inkling 2 block parser inside a call the request
     /// cannot make, passed on as text (`serve/models/inkling2.py::_Blocks`).
     /// Python's logprob channels read it with `"content"` when a block ends
-    /// (`serve/api/logprobs.py:111`); every other comparison sees it equal to
+    /// (`serve/api/logprobs.py::Channels.token`); every other comparison sees it equal to
     /// none of the other states.
     LiteralCall,
 }

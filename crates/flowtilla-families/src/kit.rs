@@ -1,9 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use flowtilla_engine::family::KitError;
+use flowtilla_engine::basalt::render::{engine_error, request_error, RenderModel, Rendered, Renderer};
+use flowtilla_engine::family::{KitError, KitSettings};
+use flowtilla_engine::outcome::EngineError;
+use flowtilla_engine::shaping::{ShapeCaps, ShapeDialect, ShapeModel, ShapeParser};
 use flowtilla_models::bpe::{Bpe, BpeError};
-use serde_json::Value;
+use flowtilla_models::jinja::{ChatTemplate, TemplateError};
+use flowtilla_models::literals::{control_literals, unmark_think_literals};
+use serde_json::{Map, Value};
 
 /// The tokenizer sections the kits must hold: Python's `TOKENIZER_NEEDED`
 /// (`basalt @ 0db0a4faa, serve/server.py 351`); `tokenizer.json` is not
@@ -105,4 +111,85 @@ pub fn stop_ids_of(tok: &Bpe, texts: &[&str]) -> Result<Vec<u32>, KitError> {
         stop_ids.extend(tok.encode(text, true, &[], &[]).map_err(KitError::Tokenizer)?);
     }
     Ok(stop_ids)
+}
+
+/// Shared Jinja render tail for the Inkling 2 Basalt engine.
+///
+/// # Errors
+/// Maps template request failures to 400 and other template failures to 500.
+pub fn jinja_render(
+    template: &ChatTemplate,
+    messages: &Value,
+    tools: Option<&Value>,
+    kwargs: &Map<String, Value>,
+    changed: bool,
+    literal_tags: &[(String, char)],
+) -> Result<Rendered, EngineError> {
+    let text = template.render(messages, tools, true, kwargs).map_err(|e| match e {
+        TemplateError::Request(message) => request_error(message),
+        TemplateError::Template(message) => engine_error(message),
+    })?;
+    if changed {
+        let (body, plain) = unmark_think_literals(&text, literal_tags);
+        Ok((body, plain, Vec::new()))
+    } else {
+        Ok((text, Vec::new(), Vec::new()))
+    }
+}
+
+/// Shared render-model construction for the Inkling 2 Basalt engine.
+#[must_use]
+pub fn jinja_render_model(
+    tok: &'static Bpe,
+    renderer: Arc<dyn Renderer>,
+    forced_opening: fn(Option<&str>) -> String,
+    effort_level: fn(&str) -> Result<String, String>,
+    minimal_effort: bool,
+    literal_tags: fn(&[&str]) -> Vec<(String, char)>,
+    caps: Map<String, Value>,
+) -> RenderModel {
+    let controls = control_literals(tok);
+    let refs: Vec<&str> = controls.iter().map(String::as_str).collect();
+    RenderModel {
+        renderer,
+        tok,
+        no_think_lead: String::new(),
+        forced_opening,
+        fit_max_tokens: false,
+        effort_level,
+        minimal_off: !minimal_effort,
+        literal_tags: literal_tags(&refs),
+        caps,
+    }
+}
+
+/// Shared soft-stop shaping-kit construction for the Inkling 2 Basalt engine.
+///
+/// # Errors
+/// Returns the tokenizer or stop-id refusal from `crate::kit`.
+pub fn soft_stop_shape_model<P: ShapeParser + Send + 'static>(
+    tokenizer: &BTreeMap<String, Vec<u8>>,
+    settings: KitSettings,
+    stop_texts: &[&str],
+    dialect: fn(Vec<u32>) -> ShapeDialect,
+    parser: fn(bool, Option<&Value>, bool) -> P,
+    forced_opening: fn(Option<&str>) -> String,
+) -> Result<ShapeModel<Bpe, P>, KitError> {
+    let (tok, _pre) = tokenizer_of(tokenizer)?;
+    let stop_ids = stop_ids_of(tok, stop_texts)?;
+    Ok(ShapeModel {
+        tok,
+        dialect: dialect(stop_ids),
+        marks: HashMap::new(),
+        parser,
+        forced_opening,
+        caps: ShapeCaps {
+            soft_stops: true,
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        thinking_loop_tokens: settings.thinking_loop_tokens,
+        reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
+        answer_room: settings.answer_room,
+    })
 }
