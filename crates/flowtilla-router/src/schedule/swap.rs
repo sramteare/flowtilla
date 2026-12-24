@@ -611,6 +611,14 @@ pub(crate) fn load_answered(
     match result {
         Ok(OpResult::Loaded { measured_mib }) => {
             let measured = ram::on_load_measured(core, replica, *measured_mib);
+            // R4.4 `_save_need` (P6.14): a measured load keeps its need in the ledger
+            // under the replica's key; an unkeyable replica saves nothing.
+            let mut measured = measured;
+            if measured_mib.is_some() {
+                if let Some((_, key)) = ram::need_keys(core, model).into_iter().find(|(r, _)| *r == replica) {
+                    measured.extend(ram::save_measured_need(core, replica, &key));
+                }
+            }
             // A model that has never been requested idles from its load time
             // (Python's `started_at` fallback, `serve/service.py` L864): the
             // load is the bound's base when no request has stamped one. The

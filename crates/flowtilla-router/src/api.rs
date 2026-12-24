@@ -345,6 +345,49 @@ impl Setup {
         }
     }
 
+    /// The RAM needs ledger key's inputs for `model` (R4.4's `_pack_of`, P6.14): the pack's real path,
+    /// its size in bytes (set on every replica of the model) and the engine's launch words. Without them
+    /// a model is unkeyable: nothing is saved for it and no saved need refuses it. Call before [`Setup::spawn`].
+    pub fn ram_key(&mut self, model: ModelId, pack: String, size_bytes: u64, flags: Vec<String>) {
+        if let Some(staged) = self.core.staged.get_mut(&model) {
+            staged.entry.pack = Some(pack);
+            staged.entry.flags = Some(flags);
+            for (_, replica) in &mut staged.replicas {
+                replica.size_bytes = Some(size_bytes);
+            }
+        } else if let Some(entry) = self.core.models.get_mut(&model) {
+            entry.pack = Some(pack);
+            entry.flags = Some(flags);
+            let replica_ids = entry.replicas.clone();
+            for id in replica_ids {
+                if let Some(replica) = self.core.replicas.get_mut(&id) {
+                    replica.size_bytes = Some(size_bytes);
+                }
+            }
+        }
+    }
+
+    /// What [`Setup::ram_key`] set for `model`: (pack, flags, each replica's size), or `None` when no
+    /// pack is set. For the start-up wiring's tests.
+    #[must_use]
+    pub fn ram_key_of(&self, model: ModelId) -> Option<(String, Vec<String>, Vec<Option<u64>>)> {
+        if let Some(staged) = self.core.staged.get(&model) {
+            let pack = staged.entry.pack.clone()?;
+            let flags = staged.entry.flags.clone()?;
+            let sizes = staged.replicas.iter().map(|(_, replica)| replica.size_bytes).collect();
+            return Some((pack, flags, sizes));
+        }
+        let entry = self.core.models.get(&model)?;
+        let pack = entry.pack.clone()?;
+        let flags = entry.flags.clone()?;
+        let sizes = entry
+            .replicas
+            .iter()
+            .map(|id| self.core.replicas.get(id).and_then(|replica| replica.size_bytes))
+            .collect();
+        Some((pack, flags, sizes))
+    }
+
     /// The model's accounted requests so far (TM10b-2a): the `requests` its
     /// totals file restored (basalt @ 0db0a4faa serve/service.py 310-311), the
     /// seed of [`Model::requests_done`](crate::core::state::Model::requests_done),
