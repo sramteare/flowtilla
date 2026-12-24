@@ -15,6 +15,8 @@ Writes, every value the Python's own output:
       `entries`: `serve.api.logprobs.entry(tok, t)` for a fake tokenizer: `vocab` maps an id to its bytes (as a list
       of ints); `with_bytes` true is a tokenizer that has `token_bytes`, false one that only decodes
       (`decode(errors="replace")`). Each case is (id, lp, alts) and `expected` is `json.dumps(entry)`.
+      `parts`: `logprobs_part(content, reasoning, tools)` (logprobs.py 66-73) over `entry()` dicts, `tools` keyed
+      by the call index as a string; `expected` is its json.dumps.
       `traces`: `serve.api.logprobs.Channels` fed token by token as `Service.run` feeds it (service.py 2017-2021,
       2231-2233, 2370-2374): each step is {"entry": <token text or null>, "state0", "state1", "events":
       [[kind, text], ...]} and `out` is what `Channels.token` returned, as [[channel, token, index], ...]; the
@@ -118,6 +120,22 @@ ENTRY_CASES = [
     (12, -1.0, [(7, -1.0), (8, -2.5)]),
     (11, 0.0, []),
 ]
+
+
+def parts() -> list:
+    """`logprobs_part` (logprobs.py 66-73) over entries made by `entry()`: `content`, `reasoning` and `tools`
+    ({index: [entries]}, keys as strings) as given, `expected` its json.dumps."""
+    tok = BytesTok()
+
+    def mk(tid, lp, alts=()):
+        t = logprobs.Token(tid)
+        t.lp = (lp, list(alts))
+        return logprobs.entry(tok, t)
+
+    a, b, c = mk(1, -0.5, [(1, -0.5), (2, -1.5e-05)]), mk(4, -0.0), mk(12, -12.345678901234567, [(9, -1e+16)])
+    cases = [([], [], {}), ([a], [], {}), ([a, b], [c], {}), ([], [], {1: [b], 0: [a, c]}), ([c], [a], {2: [b]})]
+    return [{"content": co, "reasoning": re, "tools": {str(k): v for k, v in to.items()},
+             "expected": dumps(logprobs.logprobs_part(co, re, to))} for co, re, to in cases]
 
 
 def entries() -> list:
@@ -493,7 +511,7 @@ def writer_goldens(run) -> dict:
 def main() -> int:
     check = "--check" in sys.argv[1:]
     outputs = {
-        OUT_CHANNELS: {"entries": entries(), "traces": HAND_TRACES + fuzz_traces(150)},
+        OUT_CHANNELS: {"entries": entries(), "parts": parts(), "traces": HAND_TRACES + fuzz_traces(150)},
         OUT_SERVICE: service_goldens(),
         OUT_CHAT: writer_goldens(chat_case),
         OUT_ANTHROPIC: writer_goldens(anthropic_case),
