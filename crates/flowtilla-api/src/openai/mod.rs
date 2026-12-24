@@ -32,6 +32,7 @@
 //! halves - `flowtilla_api::openai::request::...`, `::response::...`,
 //! `::sse::...` - which is what `routes/chat.rs` does.
 
+pub mod kobold;
 pub mod request;
 pub mod response;
 pub mod sse;

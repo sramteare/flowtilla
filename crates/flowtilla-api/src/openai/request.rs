@@ -1572,7 +1572,7 @@ fn route_grammar_of(
 /// `grammar, grammar_schema: start the server with --gbnf-grammar on`,
 /// `grammar: a GBNF string` and
 /// `grammar_schema: a JSON object, or a string holding one`.
-fn request_grammar(fields: &Map<String, Value>, gbnf_grammar: bool) -> Result<Option<Value>, String> {
+pub(crate) fn request_grammar(fields: &Map<String, Value>, gbnf_grammar: bool) -> Result<Option<Value>, String> {
     let text = fields.get("grammar");
     let schema = fields.get("grammar_schema");
     let text = text.filter(|v| !v.is_null());
@@ -1747,7 +1747,7 @@ fn strict_value(value: &Value) -> bool {
 /// (`serve/api/grammar.py` 67-72 `engine_key`': compact, no spaces). The
 /// engine wire's ASCII escaping and `\u0020` space folding is the adapter's
 /// (LA1/LA4); the API layer hands the spec as compact JSON.
-fn compact(spec: Option<Value>) -> Result<Option<String>, String> {
+pub(crate) fn compact(spec: Option<Value>) -> Result<Option<String>, String> {
     match spec {
         None => Ok(None),
         Some(spec) => serde_json::to_string(&spec)
@@ -1763,7 +1763,7 @@ fn compact(spec: Option<Value>) -> Result<Option<String>, String> {
 /// built: appended under the `preserve_order` feature (which the workspace
 /// enables through other crates, so the insert order is kept), and sorted after
 /// `bnf`, `kind` and `schema` without it.
-fn with_think_false(spec: &Value) -> Value {
+pub(crate) fn with_think_false(spec: &Value) -> Value {
     let mut map = spec.as_object().cloned().unwrap_or_default();
     map.insert("think".to_string(), Value::Bool(false));
     Value::Object(map)
@@ -1924,7 +1924,7 @@ fn seed_field(fields: &Map<String, Value>) -> Result<Option<i64>, String> {
 /// `18446744073709551615` through where Python's `_num` lets it through. It
 /// arrives as the `f64` it rounds to, the number Python's `float(v)`
 /// converters read of the same int.
-fn number(value: &Value) -> Option<f64> {
+pub(crate) fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Number(n) if n.is_i64() || n.is_u64() || n.is_f64() => {
             let num = n.as_f64()?;

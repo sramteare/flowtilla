@@ -193,6 +193,27 @@ const CASES: &[Case] = &[
         body: r#"{"model": "A", "prompt": "hi"}"#,
     },
     Case {
+        path: "/api/v1/generate",
+        probe: "/api/v1/generate",
+        gated: true,
+        reason: "starts a turn (gated_post! Completions)",
+        body: r#"{"model": "A", "prompt": "hi"}"#,
+    },
+    Case {
+        path: "/api/extra/generate/stream",
+        probe: "/api/extra/generate/stream",
+        gated: true,
+        reason: "starts a turn (gated_post! Completions)",
+        body: r#"{"model": "A", "prompt": "hi"}"#,
+    },
+    Case {
+        path: "/api/extra/tokencount",
+        probe: "/api/extra/tokencount",
+        gated: false,
+        reason: "tokenizer only, no model_text port here answers 503",
+        body: r#"{"model": "A", "prompt": "hi"}"#,
+    },
+    Case {
         path: "/v1/responses",
         probe: "/v1/responses",
         gated: true,

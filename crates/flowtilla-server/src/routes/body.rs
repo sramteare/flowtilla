@@ -109,6 +109,30 @@ fn stalled_body() -> Response {
 /// `flowtilla-api` one, reused, not a second writer beside it.
 pub(crate) use flowtilla_api::errors::py_string as q;
 
+/// Python's `json.dumps(..., ensure_ascii=True)` string writer, used by the
+/// Messages error frames and `KoboldCpp`'s stream frames.
+/// The Messages stream loop's error frames write `json.dumps(err)` with its
+/// default escaping (`serve/handler.py` 1634, 1637), so non-ASCII rides as
+/// `\uXXXX` - surrogate pairs past the BMP - while the content frames and
+/// `_stream_error` write the text raw (`ensure_ascii=False`, 424, 426,
+/// 1627-1628) and keep [`py_string`]'s words.
+pub(crate) fn json_ascii(text: &str) -> String {
+    // `py_string`'s words with the non-ASCII figures added: the escapes it
+    // writes are ASCII already, so a pass over the result touches only the
+    // characters Python would escape and never an escape itself.
+    py_string(text)
+        .chars()
+        .map(|c| match c {
+            c if (c as u32) < 0x7F => c.to_string(),
+            c if (c as u32) <= 0xFFFF => format!("\\u{:04x}", c as u32),
+            c => {
+                let v = c as u32 - 0x10000;
+                format!("\\u{:04x}\\u{:04x}", 0xD800 + (v >> 10), 0xDC00 + (v & 0x3FF))
+            }
+        })
+        .collect()
+}
+
 /// The OpenAI-shaped error body with a type, in the Python's key order: the
 /// `flowtilla-api` one, reused (closing task C3 deleted this file's and the
 /// chat route's copies of it), so the error body has one writer in the

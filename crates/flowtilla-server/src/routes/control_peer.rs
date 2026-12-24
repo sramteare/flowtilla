@@ -138,6 +138,9 @@ mod tests {
         ("/tokenize", "tokenizes text without generation"),
         ("/detokenize", "detokenizes tokens without generation"),
         ("/apply-template", "renders a template without generation"),
+        ("/api/v1/generate", "starts a KoboldCpp generation"),
+        ("/api/extra/generate/stream", "starts a streamed KoboldCpp generation"),
+        ("/api/extra/tokencount", "counts tokens without generation"),
     ];
 
     async fn ok() -> &'static str {
