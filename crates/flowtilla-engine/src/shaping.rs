@@ -44,6 +44,7 @@
 mod budget;
 mod close;
 mod detok;
+mod logprobs;
 mod parse_seam;
 mod shaper;
 mod shaper_end;
@@ -59,6 +60,7 @@ pub use budget::{
 };
 pub use close::{plan_close, CloseOutcome, DialectTexts, PassEnd, ShapeEncode};
 pub use detok::{Detokenizer, ShapeTok, Utf8Inc};
+pub use logprobs::{entry as logprob_entry, Channels as LogprobChannels};
 pub use parse_seam::{PState, ShapeParser};
 pub use shaper::{
     Action, BudgetFlags, DoneInfo, Next, OnceFlags, PassFlags, PassPlan, QuoteFlags, ReplyFlags, ShapeCaps,

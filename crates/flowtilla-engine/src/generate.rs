@@ -381,6 +381,38 @@ pub struct TokenLogprob {
     pub logprob: f32,
 }
 
+/// One alternative of a logprobs entry: `OpenAI`'s `top_logprobs` item (serve/api/logprobs.py 58-60 `one`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogprobAlt {
+    pub token: String,
+    pub logprob: f64,
+    pub bytes: Vec<u8>,
+}
+
+/// `OpenAI`'s logprobs entry for one generated token (serve/api/logprobs.py 56-63 `entry`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogprobEntry {
+    pub token: String,
+    pub logprob: f64,
+    pub bytes: Vec<u8>,
+    pub top_logprobs: Vec<LogprobAlt>,
+}
+
+/// Which text an entry belongs to (serve/api/logprobs.py 76-79): the thinking, the answer, or tool call `i`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LpChannel {
+    Reasoning,
+    Content,
+    Tool(u32),
+}
+
+/// One `("logprobs", (channel, entry, index))` item of Service.run (serve/service.py 1723-1725).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelEntry {
+    pub channel: LpChannel,
+    pub entry: LogprobEntry,
+}
+
 /// The sampling words of one request: everything the Python service forwards
 /// to the engine, carried whole (P0a round 3, lane-a's LA1 review).
 ///
