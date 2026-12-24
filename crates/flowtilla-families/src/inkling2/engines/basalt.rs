@@ -24,25 +24,33 @@ pub struct Inkling2Renderer {
 }
 
 impl Renderer for Inkling2Renderer {
-    fn media(&self) -> MediaDialect {
-        media()
+    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
+        render_input(model, &self.template, input)
     }
 
     fn source(&self) -> &str {
         self.template.source()
     }
 
-    fn render(&self, model: &RenderModel, input: &RenderInput<'_>) -> Result<Rendered, EngineError> {
-        let RenderInput {
-            messages,
-            tools,
-            thinking,
-            effort,
-            preserve,
-            ..
-        } = *input;
-        render(model, &self.template, messages, tools, thinking, effort, preserve)
+    fn media(&self) -> MediaDialect {
+        media()
     }
+}
+
+fn render_input(
+    model: &RenderModel,
+    template: &ChatTemplate,
+    input: &RenderInput<'_>,
+) -> Result<Rendered, EngineError> {
+    render(
+        model,
+        template,
+        input.messages,
+        input.tools,
+        input.thinking,
+        input.effort,
+        input.preserve,
+    )
 }
 
 #[must_use]
@@ -95,10 +103,6 @@ pub static INKLING2: Inkling2 = Inkling2;
 impl Family for Inkling2 {
     type Parser = Inkling2Parser;
 
-    fn spec(&self) -> &'static DialectSpec {
-        &super::super::SPEC
-    }
-
     fn claims(&self, arch: Option<&str>, _template: Option<&str>, _protocol: Option<&str>) -> Claim {
         if arch == Some("inkling2") {
             Claim::Named
@@ -107,29 +111,20 @@ impl Family for Inkling2 {
         }
     }
 
-    fn video_text(times: &[f64], rows: usize) -> String {
-        flowtilla_engine::basalt::vision::prompt::no_video_text(times, rows)
-    }
-
-    fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
-        dialect::literal_tags(controls)
-    }
-
-    fn forced_opening(name: Option<&str>) -> String {
-        dialect::forced_opening(name)
+    fn spec(&self) -> &'static DialectSpec {
+        &super::super::SPEC
     }
 
     fn parser(thinking: bool, tools: Option<&Value>, stream_tools: bool) -> Self::Parser {
         Inkling2Parser::new(thinking, tools, stream_tools)
     }
 
-    fn render_model(&self, tok: &'static Bpe, sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
-        let template = template_of(sections)?;
-        render_model(tok, template)
-    }
-
     fn effort_level(level: &str) -> Result<String, String> {
         effort_hook(level)
+    }
+
+    fn render_model(&self, tok: &'static Bpe, sections: &BTreeMap<String, Vec<u8>>) -> Option<RenderModel> {
+        template_of(sections).and_then(|source| render_model(tok, source))
     }
 
     fn shape_model(
@@ -137,8 +132,24 @@ impl Family for Inkling2 {
         sections: &BTreeMap<String, Vec<u8>>,
         settings: KitSettings,
     ) -> Result<ShapeModel<Bpe, Self::Parser>, KitError> {
-        crate::inkling2::engines::basalt::shape_model(sections, settings)
+        shape_model(sections, settings)
     }
+
+    fn video_text(times: &[f64], rows: usize) -> String {
+        flowtilla_engine::basalt::vision::prompt::no_video_text(times, rows)
+    }
+
+    fn literal_tags(controls: &[&str]) -> Vec<(String, char)> {
+        inkling2_literal_tags(controls)
+    }
+
+    fn forced_opening(name: Option<&str>) -> String {
+        dialect::forced_opening(name)
+    }
+}
+
+fn inkling2_literal_tags(controls: &[&str]) -> Vec<(String, char)> {
+    dialect::literal_tags(controls)
 }
 
 #[must_use]
