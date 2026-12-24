@@ -17,7 +17,7 @@ pub mod needs;
 pub mod room;
 
 pub use needs::{
-    estimate_need, load_cards, load_ledger, measured_need, need_keys, on_load_measured, on_snapshot,
+    estimate_need, load_cards, load_ledger, measured_need, need_keys, on_load_measured, on_snapshot, save_load_need,
     save_measured_need, saved_need,
 };
 pub use room::{check_load, floor_of, guard_once, make_room, on_tick, Room};

@@ -171,6 +171,20 @@ What it says:
 So the per-card budget is in place, but the live config keeps DeepSeek's split placement with its shrink to one card
 when NemoChonk is needed. Peer beside NemoChonk pays only when NemoChonk is idle most of the time DeepSeek works.
 
+The same runs with Muse Glimmer 1.5 on card 1 instead (2026-12-24, same build and method; Glimmer "busy" is 6
+parallel streams with reasoning off, Glimmer budget 48,000 MiB):
+
+| DeepSeek placement | 1 stream | 4 streams, total | Glimmer, 6 streams |
+| --- | ---: | ---: | ---: |
+| peer beside Glimmer, Glimmer idle | 128.8 | 153.3 | idle |
+| peer beside Glimmer, Glimmer busy | 41.1 | 97.5 | 469.9 |
+| one card, Glimmer busy | 94.2 | 130.0 | 538.7 |
+
+The picture is the same as beside NemoChonk. With Glimmer idle, one stream nearly matches split (129 against 134),
+but 4 streams stay far below split (153 against 242), only a little above one card (130). With Glimmer busy, DeepSeek drops to under half its one-card speed (41 against 94) and Glimmer loses
+about 13% (470 against 539). Glimmer's smaller budget leaves DeepSeek more of card 1, which shows in the better
+idle and busy figures than beside NemoChonk, but not enough to change the choice: split stays live.
+
 ## Engine flags each model needs
 
 | Model | Settings (model entry) |
