@@ -54,6 +54,8 @@ use super::turn::{
 };
 use super::{await_generation_name, shown_model, Shared};
 
+mod written;
+
 /// POST /v1/chat/completions. Python: `serve/handler.py` 1036-1083 `_openai`.
 pub(crate) async fn chat_completions(State(shared): State<Shared>, req: Request) -> Response {
     let (ask, include_usage, streamed) = match admit(&shared, req).await {
@@ -557,6 +559,13 @@ impl super::turn::AnswerWriter for ChatAnswer {
             ));
         }
         frames.push(super::turn::openai_done());
+        written::note_written(
+            &self.meta.model,
+            self.reasoning.chars().count(),
+            self.content.chars().count(),
+            self.calls.len(),
+            &end,
+        );
         self.end = end;
         frames
     }
