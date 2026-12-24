@@ -39,6 +39,7 @@ mod embeddings;
 mod error_map;
 pub mod events;
 mod gates;
+mod kobold;
 mod live;
 pub mod logs;
 mod media;
@@ -520,6 +521,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     .route("/tokenize", post(util::tokenize))
     .route("/detokenize", post(util::detokenize))
     .route("/apply-template", post(util::apply_template))
+    .route("/api/extra/tokencount", post(kobold::tokencount))
     // TM5b: the web router, merged before the edge layer (Python's
     // `parse_request` fronts the page); CSP from `trusted_origins`.
     .merge(web::router_with(&shared.cfg.trusted_origins).with_state(()));

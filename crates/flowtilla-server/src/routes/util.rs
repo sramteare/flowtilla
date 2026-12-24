@@ -632,7 +632,7 @@ fn port_not_loaded() -> Response {
 /// The order is Python's `do_POST` (795-812): the model resolves before the
 /// route reads its body field, so a bad model outranks the `content` / `tokens`
 /// / `messages` 400 the route itself raises (863-867).
-async fn text_front(
+pub(super) async fn text_front(
     shared: &Shared,
     req: Request,
 ) -> Result<(ModelId, Arc<dyn ModelText>, Map<String, Value>), Response> {
@@ -648,7 +648,7 @@ async fn text_front(
 
 /// The 400 `invalid_request_error` of `serve/handler.py:863-867` (`except
 /// ValueError`), which every refusal of the three text routes rides.
-fn text_error(message: &str) -> Response {
+pub(super) fn text_error(message: &str) -> Response {
     json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", message))
 }
 
