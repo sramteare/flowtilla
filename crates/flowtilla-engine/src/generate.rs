@@ -50,9 +50,11 @@ use crate::outcome::EngineError;
 /// 4096 events is about 10 s of a reader's lag at 400 tok/s. It was 64 (T4.5):
 /// at `NemoChonk`'s 300-400 tok/s that was about 0.2 s, a scheduling hiccup, and
 /// the too-slow cancel ended the reply as `Cancel`, which `OpenAI` writes as
-/// `finish_reason: "stop"`: reasoning, then no answer. A reader that is really
-/// gone is cut by the server's 60 s write bound; the channel allocates its blocks
-/// as they fill, so an idle bound costs nothing.
+/// `finish_reason: "stop"`: reasoning, then no answer. A reader more than about
+/// 10 s behind is still cancelled as too slow, and its reply ends with the
+/// cut-off error (`Producer::done_stopped`), never a clean finish; the server's
+/// 60 s write bound separately cuts a reader that stops reading. The channel
+/// allocates its blocks as they fill, so an idle bound costs nothing.
 pub const TOKEN_CHANNEL_CAPACITY: usize = 4096;
 
 /// How often the bounded waits look again.

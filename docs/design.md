@@ -136,7 +136,7 @@ whose reply cannot be delivered (the receiver is gone) is treated as that turn's
 Writes to the client have a deadline (60 s without progress, the Python's socket timeout, handler.py:158); a client
 that stops reading is cancelled like one that left. The engine session never awaits a per-request channel: each
 request's token channel has a fixed capacity, and a request whose channel is full is cancelled as too slow, so one
-stalled client can never stall the session, the stdout reader or the engine's pipe. The capacity is a length of time, not of text: one event per decoded token, 4096 events, about 10 s of lag at 400 tok/s (T4.5: 64 events cancelled readers that lagged 0.2 s, and the reply ended with "stop" and no answer).
+stalled client can never stall the session, the stdout reader or the engine's pipe. The capacity is a length of time, not of text: one event per decoded token, 4096 events, about 10 s of lag at 400 tok/s (T4.5: 64 events cancelled readers that lagged 0.2 s, and the reply ended with "stop" and no answer). A request cancelled as too slow ends with a 503 "cut off" error, not a finish, so the client knows the reply is incomplete; its request record then says "error" and keeps only the delivered count, because an error terminal carries no usage.
 
 ### 3.3 Supervision
 
