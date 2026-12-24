@@ -209,15 +209,15 @@ fn a_qwen_arch_pack_without_the_protocol_gets_no_render() {
     );
 }
 
-/// (d) arch `hy4flash`: known but not ported
+/// (d) arch `inkling2`: known but not ported
 /// (`serve/models/__init__.py::dialect_for`) - no render. (A
 /// ported-but-other dialect, `gemma4` included, also gets no render here:
 /// `qwen4_render_of` answers the Qwen4 one only.)
 #[test]
 fn an_unported_arch_pack_gets_no_render() {
-    let dir = scratch("hy4flash_unported");
+    let dir = scratch("inkling2_unported");
     let path = dir.join("model.basalt");
-    let meta = meta_json(json!({ "general.architecture": "hy4flash" }));
+    let meta = meta_json(json!({ "general.architecture": "inkling2" }));
     write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
     assert!(
         qwen4_render_of(&path, kit_tok()).is_none(),

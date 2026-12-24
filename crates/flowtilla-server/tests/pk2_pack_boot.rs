@@ -314,22 +314,22 @@ fn a_pack_missing_merges_txt_is_refused_naming_the_model() {
     );
 }
 
-/// A pack of arch `hy4flash` is refused naming the model, with the
-/// `PackError`'s text: Python has a dialect for `hy4flash` but this build
+/// A pack of arch `inkling2` is refused naming the model, with the
+/// `PackError`'s text: Python has a dialect for `inkling2` but this build
 /// has not ported it yet (`serve/models/__init__.py::dialect_for`).
 #[test]
 fn a_pack_of_an_unported_architecture_is_refused_naming_the_model() {
-    let dir = support::scratch("hy4flash");
+    let dir = support::scratch("inkling2");
     let spec = PackSpec {
-        arch: Some("hy4flash"),
+        arch: Some("inkling2"),
         ..PackSpec::default()
     };
-    let (pack, _meta) = write_pack_at(&dir, "hy4.basalt", &spec);
-    let (_home, code, err) = boot("hy4flash", &pack, "hy4", json!({}));
+    let (pack, _meta) = write_pack_at(&dir, "inkling2.basalt", &spec);
+    let (_home, code, err) = boot("inkling2", &pack, "inkling2", json!({}));
     assert_eq!(code, Some(2), "the refused start exits with the refusal code: {err}");
-    assert!(err.contains("model hy4"), "the refusal names the model: {err}");
+    assert!(err.contains("model inkling2"), "the refusal names the model: {err}");
     assert!(
-        err.contains("architecture 'hy4flash' is not ported yet"),
+        err.contains("architecture 'inkling2' is not ported yet"),
         "the refusal carries the PackError's words: {err}"
     );
 }

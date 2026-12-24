@@ -145,7 +145,7 @@ pub struct PreTokenizer {
     pub ignore_merges: bool,
 }
 
-/// The ported pre-tokenizers. Python also has `hy_v4` and gemma4
+/// The ported pre-tokenizers. Python also has gemma4
 /// (phase 4).
 ///
 /// `self._res = [regex.compile(p) for p in PRE_PATTERNS.get(pre,
@@ -183,6 +183,12 @@ pub const PRE_TOKENIZERS: &[PreTokenizer] = &[
     },
     PreTokenizer {
         name: "joyai-llm",
+        patterns: &JOYAI_PATTERNS,
+        ignore_merges: false,
+    },
+    // hy_v4 shares JOYAI_PATTERNS and is not in IGNORE_MERGES (tools/tokenizer.py:55,91,97).
+    PreTokenizer {
+        name: "hy_v4",
         patterns: &JOYAI_PATTERNS,
         ignore_merges: false,
     },
@@ -1093,6 +1099,7 @@ mod tests {
                 "qwen4",
                 "qwen35",
                 "joyai-llm",
+                "hy_v4",
                 "museglimmer",
                 "inkling2",
                 "mistral5",

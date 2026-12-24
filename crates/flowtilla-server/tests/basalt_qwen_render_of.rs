@@ -295,14 +295,14 @@ fn a_qwen4_pack_keeps_the_qwen4_render() {
     );
 }
 
-/// (d) arch `hy4flash`: known but not ported
+/// (d) arch `inkling2`: known but not ported
 /// (`serve/models/__init__.py::dialect_for`) - no render. (e) An empty
 /// file: not a pack, `Pack::open` refuses - no render.
 #[test]
 fn an_unported_arch_pack_and_an_empty_file_get_no_render() {
-    let dir = scratch("unported_and_empty");
+    let dir = scratch("inkling2_unported_and_empty");
     let path = dir.join("model.basalt");
-    let meta = meta_json(json!({ "general.architecture": "hy4flash" }));
+    let meta = meta_json(json!({ "general.architecture": "inkling2" }));
     write_pack(&path, &[("meta", &meta), ("tokenizer/vocab.json", b"{}")]);
     assert!(
         render_of(&path, kit_tok()).is_none(),
