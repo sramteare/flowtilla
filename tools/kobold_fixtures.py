@@ -98,7 +98,7 @@ def run_case(case):
             raw = error.read().decode("utf-8")
         if case["path"] == STREAM and status == 200:
             answer = [
-                json.loads(block[len("data: "):])
+                "[DONE]" if block[len("data: "):] == "[DONE]" else json.loads(block[len("data: "):])
                 for block in raw.split("\n\n")
                 if block.startswith("data: ")
             ]
@@ -151,6 +151,8 @@ CASES = [
     make_case("g_stop_null", GEN, ON, {"stop_sequence": None}),
     make_case("g_stop_string", GEN, ON, {"stop_sequence": "STOP"}),
     make_case("g_stop_int_item", GEN, ON, {"stop_sequence": [5]}),
+    make_case("g_stop_five", GEN, ON, {"stop_sequence": ["a", "b", "c", "d", "e"]}),
+    make_case("g_stop_empty_item", GEN, ON, {"stop_sequence": ["", STOP]}),
     make_case("g_trim_yes", GEN, ON, {"trim_stop": "yes"}),
     make_case("g_trim_null", GEN, ON, {"trim_stop": None}),
     make_case("g_horde", GEN, ON, {"top_a": 0.2, "tfs": 0.9, "typical": 0.8, "xtc_probability": 0.3, "xtc_threshold": 0.1, "top_k": 20, "temperature": 0.7, "dynatemp_range": 0.3, "smoothing_factor": 0.2, "smoothing_curve": 1.5}),
@@ -194,6 +196,8 @@ CASES = [
     make_case("s_max3", STREAM, ON, {"max_length": 3}),
     make_case("s_stop", STREAM, ON, {"stop_sequence": [STOP]}),
     make_case("s_stop_trim_false", STREAM, ON, {"stop_sequence": [STOP], "trim_stop": False}),
+    make_case("s_stop_int_item", STREAM, ON, {"stop_sequence": [5]}),
+    make_case("s_stop_five", STREAM, ON, {"stop_sequence": ["a", "b", "c", "d", "e"]}),
     make_case("s_trim_yes", STREAM, ON, {"trim_stop": "yes"}),
     make_case("s_prompt_missing", STREAM, ON, {"max_length": 8}, exact=True),
     make_case("s_order_bad", STREAM, ON, {"sampler_order": [6, 0]}),

@@ -390,6 +390,68 @@
   {
    "answer": {
     "error": {
+     "message": "stop takes at most 4 strings",
+     "type": "invalid_request_error"
+    }
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     "a",
+     "b",
+     "c",
+     "d",
+     "e"
+    ]
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_stop_five",
+   "path": "/api/v1/generate",
+   "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"stop takes at most 4 strings\"}}",
+   "status": 400
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Once upon a time, in a village "
+     }
+    ]
+   },
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     "",
+     "STOP BY THE WELL"
+    ]
+   },
+   "engine": {
+    "prompt": "Tell me a story.",
+    "sampling": {
+     "stop": [
+      "",
+      "STOP BY THE WELL"
+     ]
+    }
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_stop_empty_item",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village \"}]}",
+   "status": 200
+  },
+  {
+   "answer": {
+    "error": {
      "message": "trim_stop: true or false",
      "type": "invalid_request_error"
     }
@@ -1930,6 +1992,64 @@
    "name": "s_stop_trim_false",
    "path": "/api/extra/generate/stream",
    "raw": "data: {\"token\": \"O\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \"c\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"u\"}\n\ndata: {\"token\": \"p\"}\n\ndata: {\"token\": \"o\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"t\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"m\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \",\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"v\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \"g\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"text\": \"Once upon a time, in a village STOP BY THE WELL\", \"events\": null, \"finish_reason\": \"stop\"}\n\n",
+   "status": 200
+  },
+  {
+   "answer": [
+    {
+     "error": {
+      "message": "stop must be a string or a list of strings",
+      "type": "invalid_request_error"
+     }
+    },
+    "[DONE]"
+   ],
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     5
+    ]
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "s_stop_int_item",
+   "path": "/api/extra/generate/stream",
+   "raw": "data: {\"error\": {\"type\": \"invalid_request_error\", \"message\": \"stop must be a string or a list of strings\"}}\n\ndata: [DONE]\n\n",
+   "status": 200
+  },
+  {
+   "answer": [
+    {
+     "error": {
+      "message": "stop takes at most 4 strings",
+      "type": "invalid_request_error"
+     }
+    },
+    "[DONE]"
+   ],
+   "body": {
+    "max_length": 256,
+    "prompt": "Tell me a story.",
+    "stop_sequence": [
+     "a",
+     "b",
+     "c",
+     "d",
+     "e"
+    ]
+   },
+   "engine": null,
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "s_stop_five",
+   "path": "/api/extra/generate/stream",
+   "raw": "data: {\"error\": {\"type\": \"invalid_request_error\", \"message\": \"stop takes at most 4 strings\"}}\n\ndata: [DONE]\n\n",
    "status": 200
   },
   {
