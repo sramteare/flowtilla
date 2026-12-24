@@ -254,6 +254,8 @@ mod tests {
         let req = crate::generate::GenRequest::text(String::new(), 32);
         super::super::ShaperSink {
             inner: Some(super::super::Inner::Shaped(Box::new(super::super::ShapedSink {
+                lp: None,
+                held_lp: Vec::new(),
                 shaper,
                 opening,
                 opening_out: false,

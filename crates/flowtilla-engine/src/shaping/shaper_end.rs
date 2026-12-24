@@ -274,14 +274,14 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         Next::Done
     }
 
-    /// S2223-2237: the extras feed through parser and detokenizer like a
-    /// token - but they are not the model's: `tail`, `seg` and the loop
-    /// guard's run never see them. Returns the cut events the driver yields.
     /// Takes the per-extra-token parser states and cut events recorded by `feed_extras` (service.py 2223-2236).
     pub fn take_extra_steps(&mut self) -> Vec<(PState, PState, Vec<Event>)> {
         std::mem::take(&mut self.extra_steps)
     }
 
+    /// S2223-2237: the extras feed through parser and detokenizer like a
+    /// token - but they are not the model's: `tail`, `seg` and the loop
+    /// guard's run never see them. Returns the cut events the driver yields.
     fn feed_extras(&mut self, extra: &[u32]) -> Vec<Event> {
         self.extra_steps.clear();
         let mut events = Vec::new();

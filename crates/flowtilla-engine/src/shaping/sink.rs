@@ -31,14 +31,16 @@ use crate::basalt::backend::session_task::{
     PassStep, PassWords, PromptIdsCell, SinkEnd, SinkFacts, SinkMaker, TokenSink,
 };
 use crate::basalt::wire::Logprobs;
-use crate::generate::{AnswerNow, Delta, FinishReason, GenRequest};
+use crate::generate::{AnswerNow, ChannelEntry, Delta, FinishReason, GenRequest};
 use crate::shaping::close::ShapeEncode;
 use crate::shaping::detok::ShapeTok;
 use crate::shaping::parse_seam::{PState, ShapeParser};
 use crate::shaping::shaper::{Action, Next, PassPlan, Shaper, Step};
+use crate::shaping::LogprobChannels;
 
 mod config;
 mod deltas;
+mod lp;
 mod passes;
 mod raw;
 mod trace;
@@ -126,6 +128,10 @@ struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapePar
     /// An ended pass's extra events, held for the next Delta (S2236-2237: the driver yields
     /// them before its next request, S2254-2256 even when a stop hit ends the reply).
     held: Vec<Event>,
+    /// service.py 1743: the tracker exists only when the request asked for logprobs.
+    lp: Option<LogprobChannels>,
+    /// The ended pass's extras' entries, riding the next Delta ahead of its own, as `held` does.
+    held_lp: Vec<ChannelEntry>,
     recent: VecDeque<u32>,
     passes: u32,
     delivered: Delivered,
@@ -164,6 +170,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
             };
         }
         let RequestShape { cfg, tools } = request_shape(model, req, facts);
+        let thinking = cfg.thinking;
         // S1719: `Service.run`'s parser flag `stream_tools` defaults to True;
         // IR-9 carries the request's own word (S1719 default, the routes'
         // `bool(req.get("stream"))`: serve/api/openai.py 106, serve/api/anthropic.py 47).
@@ -196,6 +203,8 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 running: None,
                 ended: None,
                 held: Vec::new(),
+                lp: req.logprobs.map(|_| LogprobChannels::new(thinking)),
+                held_lp: Vec::new(),
                 recent: VecDeque::with_capacity(64),
                 passes: 1,
                 delivered: Delivered::default(),
@@ -234,10 +243,6 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
     for ShaperSink<T, P>
 {
     fn push(&mut self, id: u32, logprobs: Option<Logprobs>) -> Delta {
-        // The crate has no conversion from the wire's `Logprobs` (a `P` line:
-        // one id, its lp and the alternates) to `TokenLogprob`s, so the
-        // Delta's logprobs stay empty (the le1-r2 report says so).
-        let _ = logprobs;
         match self.inner.as_mut() {
             None => Delta::default(),
             Some(Inner::Shaped(s)) => {
@@ -250,8 +255,18 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                     s.shaper.answer_now();
                     s.soft.passed = true;
                 }
+                let is_stop = s.shaper.dialect.stop_ids.contains(&id);
                 remember_push(&mut s.recent, id);
                 let step = s.shaper.on_token(id).unwrap_or_else(|_| no_step());
+                let mut lp = std::mem::take(&mut s.held_lp);
+                lp.extend(lp::token_entries(
+                    s.lp.as_mut(),
+                    s.shaper.tok,
+                    id,
+                    logprobs,
+                    is_stop,
+                    &step,
+                ));
                 // S2258's `seg`, as the Shaper counts it: the stop id never enters
                 // (S2004-2005), so it never enters the next pass's prompt either.
                 if !s.shaper.dialect.stop_ids.contains(&id) {
@@ -273,6 +288,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 }
                 let mut delta = Delta::default();
                 s.calls.apply(events, &mut delta);
+                delta.lp = lp;
                 s.delivered.add(&delta);
                 delta
             }
@@ -337,6 +353,8 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
         };
         let (extras, next) = end_of_pass(&mut s.shaper, engine, s.stop_asked);
         s.held.extend(extras);
+        let steps = s.shaper.take_extra_steps();
+        s.held_lp.extend(lp::extra_entries(s.lp.as_mut(), steps));
         let words = match &next {
             // A text prompt: the session holds no ids to extend (LE4 brings the rendered
             // ones), so the reply ends here as the single-pass sink ends it.
@@ -449,6 +467,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                     Some(taken) => (Vec::new(), taken),
                     None => end_of_pass(&mut s.shaper, engine, s.stop_asked),
                 };
+                let extra_lp = lp::extra_entries(s.lp.as_mut(), s.shaper.take_extra_steps());
                 // The `Continue` of a pass this sink cannot continue - a text prompt, where
                 // the session holds no ids (LE4 brings them) - still closes at length
                 // (S2191-2192 / S2221-2222); one the session DID run ends on its last pass.
@@ -471,6 +490,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                         (facts, recent)
                     });
                 let (fin_events, done) = s.shaper.finish();
+                let fin_lp = lp::finish_entries(s.lp.as_mut(), &fin_events, done.stop_hit, done.parser_events);
                 let mut delta = Delta::default();
                 if !s.opening_out {
                     s.calls.apply(std::mem::take(&mut s.opening), &mut delta);
@@ -479,6 +499,10 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 s.calls.apply(std::mem::take(&mut s.held), &mut delta);
                 s.calls.apply(extras, &mut delta);
                 s.calls.apply(fin_events, &mut delta);
+                let mut delta_lp = std::mem::take(&mut s.held_lp);
+                delta_lp.extend(extra_lp);
+                delta_lp.extend(fin_lp);
+                delta.lp = delta_lp;
                 s.delivered.add(&delta);
                 let reason = if continue_gap {
                     // A pass the sink cannot run: Python's no-room close keeps the finish at
