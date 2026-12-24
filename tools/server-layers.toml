@@ -145,6 +145,8 @@ routes = [
   "routes::live",
   "routes::turn",
 ]
+# T4.5: the chat route's written-reply check reads the turn's `End` (and its tests the error map's `running`).
+"routes::chat::written" = ["routes::error_map", "routes::turn"]
 "routes::messages" = [
   "routes::body",
   "routes::error_map",

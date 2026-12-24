@@ -6,15 +6,17 @@
 use super::super::turn::End;
 use flowtilla_engine::generate::FinishReason;
 
-pub(super) fn written_empty(content_chars: usize, tool_calls: usize, end: &End) -> bool {
+/// Decides whether a written reply is empty, using counts only, never text.
+pub(super) fn written_empty(reasoning_chars: usize, content_chars: usize, tool_calls: usize, end: &End) -> bool {
     content_chars == 0
         && tool_calls == 0
-        && end.usage.completion_tokens > 0
+        && (end.usage.completion_tokens > 0 || reasoning_chars > 0)
         && matches!(end.finish_reason, FinishReason::Stop | FinishReason::Cancel)
 }
 
+/// Logs an empty written reply, using counts only, never text.
 pub(super) fn note_written(model: &str, reasoning_chars: usize, content_chars: usize, tool_calls: usize, end: &End) {
-    if written_empty(content_chars, tool_calls, end) {
+    if written_empty(reasoning_chars, content_chars, tool_calls, end) {
         tracing::info!(
             target: "flowtilla::empty_written",
             model = %model,
@@ -115,34 +117,39 @@ mod tests {
 
     #[test]
     fn stop_with_generated_tokens_and_no_content_is_empty() {
-        assert!(written_empty(0, 0, &end(FinishReason::Stop, 12)));
+        assert!(written_empty(0, 0, 0, &end(FinishReason::Stop, 12)));
     }
 
     #[test]
     fn cancel_with_generated_tokens_and_no_content_is_empty() {
-        assert!(written_empty(0, 0, &end(FinishReason::Cancel, 12)));
+        assert!(written_empty(0, 0, 0, &end(FinishReason::Cancel, 12)));
     }
 
     #[test]
     fn content_prevents_empty_classification() {
-        assert!(!written_empty(2, 0, &end(FinishReason::Stop, 12)));
+        assert!(!written_empty(0, 2, 0, &end(FinishReason::Stop, 12)));
     }
 
     #[test]
     fn tool_call_prevents_empty_classification() {
-        assert!(!written_empty(0, 1, &end(FinishReason::Stop, 12)));
+        assert!(!written_empty(0, 0, 1, &end(FinishReason::Stop, 12)));
     }
 
     #[test]
     fn other_finish_reasons_are_not_empty() {
         for finish_reason in [FinishReason::Length, FinishReason::ToolCalls, FinishReason::Error] {
-            assert!(!written_empty(0, 0, &end(finish_reason, 12)));
+            assert!(!written_empty(0, 0, 0, &end(finish_reason, 12)));
         }
     }
 
     #[test]
-    fn no_completion_tokens_is_not_empty() {
-        assert!(!written_empty(0, 0, &end(FinishReason::Stop, 0)));
+    fn zero_usage_with_reasoning_is_empty() {
+        assert!(written_empty(8, 0, 0, &end(FinishReason::Stop, 0)));
+    }
+
+    #[test]
+    fn zero_usage_without_reasoning_is_not_empty() {
+        assert!(!written_empty(0, 0, 0, &end(FinishReason::Cancel, 0)));
     }
 
     #[test]
