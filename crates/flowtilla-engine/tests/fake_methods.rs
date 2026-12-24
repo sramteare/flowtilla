@@ -268,12 +268,14 @@ async fn a_capped_generation_counts_the_tokens_it_sent() {
     assert_eq!(done.usage.completion_tokens, 2);
 }
 
-/// A request cancelled as too slow counts the tokens the channel kept: the
-/// producer stops at the channel's capacity and the `Done` reports what it
-/// sent (`docs/design.md` §3.2, `generate.rs`'s `Stopped::TooSlow`).
+/// A request cancelled as too slow ends with the cut-off error after the
+/// tokens the channel kept (T4.5): the producer stops at the channel's
+/// capacity (`docs/design.md` §3.2, `generate.rs`'s `Stopped::TooSlow`).
 #[tokio::test]
-async fn a_too_slow_request_counts_the_tokens_the_channel_kept() {
-    let reply: Vec<String> = (0..200).map(|n| format!("t{n}")).collect();
+async fn a_too_slow_request_ends_with_the_cut_off_error() {
+    let reply: Vec<String> = (0..flowtilla_engine::generate::TOKEN_CHANNEL_CAPACITY + 136)
+        .map(|n| format!("t{n}"))
+        .collect();
     let be = up(reply).await;
     let mut stream = be
         .generate(
@@ -287,7 +289,7 @@ async fn a_too_slow_request_counts_the_tokens_the_channel_kept() {
         .expect("the engine answers");
     // Read nothing: the channel fills to its capacity and the producer stops
     // there, cancelled as too slow. Wait for the engine to release the request
-    // (the `Done` rides the stream's tail by then), then read.
+    // (the terminal event rides the stream's tail by then), then read.
     for _ in 0..500 {
         if be.generating() == 0 {
             break;
@@ -295,17 +297,30 @@ async fn a_too_slow_request_counts_the_tokens_the_channel_kept() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert_eq!(be.generating(), 0, "the engine never released the request");
-    let (seen, done) = drain(&mut stream).await;
+    let mut seen = 0_usize;
+    let mut terminal = None;
+    while let Some(event) = stream.next().await {
+        match event {
+            GenEvent::Delta(_) => seen += 1,
+            GenEvent::Done { .. } => panic!("a too-slow request ended with a clean finish"),
+            GenEvent::Error(err) => {
+                terminal = Some(GenEvent::Error(err));
+                break;
+            }
+            GenEvent::Counted { .. } => {}
+        }
+    }
     assert_eq!(
-        seen.len(),
+        seen,
         flowtilla_engine::generate::TOKEN_CHANNEL_CAPACITY,
         "the full channel kept its tokens"
     );
-    assert_eq!(done.finish_reason, FinishReason::Cancel);
-    assert_eq!(
-        done.usage.completion_tokens,
-        u32::try_from(flowtilla_engine::generate::TOKEN_CHANNEL_CAPACITY).expect("the capacity fits"),
-        "the `Done` counts what the producer sent"
+    assert!(
+        matches!(
+            &terminal,
+            Some(GenEvent::Error(EngineError::Failed { status: Some(503), .. }))
+        ),
+        "the too-slow request ends with the cut-off error, got {terminal:?}"
     );
 }
 
