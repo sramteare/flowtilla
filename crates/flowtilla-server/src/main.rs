@@ -1826,6 +1826,9 @@ pub(crate) fn book_settings(
         if model_settings.is_some_and(|s| !s.grow_evict()) {
             setup.grow_evict_off(model);
         }
+        if spec.backend == BackendKind::Basalt {
+            setup.sizes_ram_to_free(model);
+        }
         let kind = model_settings.map_or(ModelKind::Chat, ModelSettings::kind);
         if kind != ModelKind::Chat {
             if !model_settings.is_some_and(|s| s.args.services) {

@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use flowtilla_hw::hardware::Snapshot;
 use flowtilla_router::bounds::GUARD_BEAT_S;
-use flowtilla_router::core::state::{Config, Model, Placement, Replica};
+use flowtilla_router::core::state::{Config, Model, Placement, RamSizing, Replica};
 use flowtilla_router::core::types::{
     Effect, Event, Load, LoadKind, ModelId, Need, Op, OpId, OpKind, OpResult, Outcome, PlacementId, RamNeedKey,
     ReplicaId, ReplicaState, TurnId, TurnState,
@@ -305,6 +305,14 @@ impl Rig {
     fn measured(&mut self, name: &'static str, need_mib: u64) {
         let replica = self.replica(name);
         self.measured_on(replica, need_mib);
+    }
+
+    /// Mark `name`'s engine as one that sizes its RAM to what is free (P6.13).
+    fn sizes_ram_to_free(&mut self, name: &'static str) {
+        let model = self.model(name);
+        if let Some(entry) = self.driver.core_mut().models.get_mut(&model) {
+            entry.ram_sizing = RamSizing::ToFree;
+        }
     }
 
     fn measured_on(&mut self, replica: ReplicaId, need_mib: u64) {
@@ -1109,6 +1117,96 @@ fn a_load_that_cannot_fit_is_refused_without_a_cache() {
         Vec::<&'static str>::new(),
         "with the cache off nothing is parked"
     );
+}
+
+/// A model that sizes its RAM to free loads without its full measured need (P6.13, no Python counterpart).
+#[test]
+fn a_model_that_sizes_its_ram_loads_when_its_full_need_cannot_fit() {
+    let mut rig = Rig::new(0, 3072, &["A", "B"]);
+    rig.resident("A");
+    rig.claim_weights("B");
+    rig.measured("B", 60_000);
+    rig.sizes_ram_to_free("B");
+
+    assert!(matches!(rig.make_room("B", &[], 0, Some(40_000)), ram::Room::Go));
+    assert_eq!(rig.engine_ops(), 0);
+    assert!(rig
+        .log()
+        .contains("B loads with 40000 MiB available (floor 3072 MiB) although it measured up to 60000 MiB"));
+}
+
+/// A model that sizes its RAM to free is still refused under the floor (P6.13, no Python counterpart).
+#[test]
+fn a_model_that_sizes_its_ram_is_still_refused_under_the_floor() {
+    let mut rig = Rig::new(0, 3072, &["A", "B"]);
+    rig.resident("A");
+    rig.claim_weights("B");
+    rig.measured("B", 60_000);
+    rig.sizes_ram_to_free("B");
+
+    let error = match rig.make_room("B", &[], 0, Some(2_000)) {
+        ram::Room::Refuse { error } => error,
+        other @ (ram::Room::Go | ram::Room::Evict { .. }) => panic!("expected a refusal, got {other:?}"),
+    };
+    assert_eq!(
+        error.to_string(),
+        "B needs 60000 MiB of RAM, 2000 MiB available (floor 3072 MiB): not loaded"
+    );
+}
+
+/// A model that sizes its RAM to free still ends parked models that fit its need (P6.13, no Python counterpart).
+#[test]
+fn a_model_that_sizes_its_ram_still_ends_parked_models_that_fit_its_need() {
+    let mut rig = Rig::new(100_000, 3072, &["A", "B", "D"]);
+    rig.resident("A");
+    rig.park("A", 30_000);
+    rig.resident("B");
+    rig.park("B", 30_000);
+    rig.claim_weights("D");
+    rig.measured("D", 60_000);
+    rig.sizes_ram_to_free("D");
+
+    assert!(matches!(
+        rig.make_room("D", &[], 0, Some(40_000)),
+        ram::Room::Evict { .. }
+    ));
+    assert_eq!(rig.evicted(), vec!["A"]);
+}
+
+/// A model that sizes its RAM to free loads without ending parked models that could not fit its whole need (P6.13, no Python counterpart).
+#[test]
+fn a_model_that_sizes_its_ram_loads_without_ending_parked_models_that_cannot_fit() {
+    let mut rig = Rig::new(100_000, 3072, &["A", "D"]);
+    rig.resident("A");
+    rig.park("A", 10_000);
+    rig.claim_weights("D");
+    rig.measured("D", 60_000);
+    rig.sizes_ram_to_free("D");
+
+    assert!(matches!(rig.make_room("D", &[], 0, Some(40_000)), ram::Room::Go));
+    assert_eq!(rig.evicted(), Vec::<&'static str>::new());
+    assert!(rig
+        .log()
+        .contains("D loads with 40000 MiB available (floor 3072 MiB) although it measured up to 60000 MiB"));
+}
+
+/// A model that sizes its RAM to free counts the RAM this load's wakes free toward the floor, the floor itself included (P6.13, no Python counterpart).
+#[test]
+fn a_model_that_sizes_its_ram_counts_the_ram_its_wake_frees() {
+    let mut rig = Rig::new(0, 3072, &["A", "B"]);
+    rig.resident("A");
+    rig.claim_weights("B");
+    rig.measured("B", 60_000);
+    rig.sizes_ram_to_free("B");
+
+    assert!(matches!(rig.make_room("B", &[], 2_000, Some(2_000)), ram::Room::Go));
+    assert!(matches!(rig.make_room("B", &[], 1_072, Some(2_000)), ram::Room::Go));
+    match rig.make_room("B", &[], 1_000, Some(2_000)) {
+        ram::Room::Refuse { .. } => {}
+        other @ (ram::Room::Go | ram::Room::Evict { .. }) => {
+            panic!("expected a refusal, got {other:?}")
+        }
+    }
 }
 
 /// Python: adapted: rule R4.6 step 2's order: the in-memory need wins over the saved
