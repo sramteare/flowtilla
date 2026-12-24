@@ -127,7 +127,7 @@ class UpgradeCanaryTest(unittest.TestCase):
                 "never_ready": False, "usage_chunk": True,
                 "props_missing": False, "no_modalities": False, "no_finish": False,
                  "perf_no_usage": False, "perf_fail_first": False,
-                 "spawn_stubborn_child": False, "hang_health": False, "no_wire_tap": False}
+                 "spawn_stubborn_child": False, "hang_health": False, "no_wire_tap": False, "tool_thinks": 0}
         if fast:
             data.update({"ttft_ms": 100, "decode_tok_s": 400})
         data.update(kw)
@@ -201,6 +201,23 @@ class UpgradeCanaryTest(unittest.TestCase):
         proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, drop_tool_call=True))
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assert_check("tool", "FAIL")
+
+    def test_a_thinking_model_calls_the_tool_within_the_tool_budget(self):
+        # DeepSeek reasons about 57 tokens before its get_weather call: the tool probe's own budget
+        # (512) covers it, where the old 32 ended at `length` with no call.
+        proc = self.run_canary(self.knobs("cur.json", fast=True, tool_thinks=57),
+                               self.knobs("cand.json", fast=True, tool_thinks=57))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assert_check("tool", "PASS")
+    def test_a_tool_probe_length_stop_names_the_finish_reason(self):
+        proc = self.run_canary(self.knobs("cur.json", fast=True),
+                               self.knobs("cand.json", fast=True, tool_thinks=1000))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assert_check("tool", "FAIL")
+        self.assertIn("finish_reason length: the reply used all 512 max_tokens before any tool call",
+                      proc.stdout)
+        detail = self.report_json()
+        self.assertIn("finish_reason", json.dumps(detail))
     def test_finish_stop_where_current_length_fails(self):
         proc = self.run_canary(self.knobs("cur.json", fast=True), self.knobs("cand.json", fast=True, finish="stop"))
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)

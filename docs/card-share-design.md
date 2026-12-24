@@ -80,13 +80,14 @@ backed by the fallback and over-budget lines' counts.
 Two models may share a card when ALL of these hold; otherwise S6 applies unchanged:
 
 1. the server option `card-share` is on (default off), which requires `co-resident` (refused at start otherwise);
-2. both models declare `vram-budget-mib`, and both have known cards (unknown still conflicts with everything);
+2. both models declare `vram-budget-mib` for that card (a per-card budget that leaves the card out never shares it), and
+   both have known cards (unknown still conflicts with everything);
 3. on every card they share, no third model is resident or queued ahead on that card: at most two models per card
    in this version (N-way sharing needs a sum over residents that the pairwise `conflicts` cannot give; later);
-4. on every card they share, `budget(a) + budget(b) + vram-reserve-mib <= the card's total MiB` (NVML total; an
+4. on every card they share, `budget(a, card) + budget(b, card) + vram-reserve-mib <= the card's total MiB` (NVML total; an
    unreadable total means no share);
 5. when exactly one of the two is not loaded yet, the card's live free MiB (the router's existing R1.3 reading) is at
-   least that model's budget. This is what turns "the resident grew past its budget" into a swap instead of a failed
+   least that model's budget on that card. This is what turns "the resident grew past its budget" into a swap instead of a failed
    start.
 
 Holds keep whole cards: a `CardHold` still clashes with any model on its cards (rule 2 is false for a hold).
@@ -94,8 +95,12 @@ Holds keep whole cards: a `CardHold` still clashes with any model on its cards (
 ## Config keys
 
 - `server."card-share"`: switch, default off. A server option like `co-resident`.
-- model entry `"vram-budget-mib"`: integer MiB, the most VRAM the model may hold on each of its cards, the weights,
-  its KV and its CUDA context together. Router-only: never passed to the engine. A model without it never shares.
+- model entry `"vram-budget-mib"`: the most VRAM the model may hold on its cards, the weights, its KV and its CUDA
+  context together. Either an integer MiB for every card, or an object of card numbers to MiB for one figure per card
+  (`{"0": 94000, "1": 40000}`; keys are card numbers as `"gpu"` numbers them, digits with no leading zero; on the
+  command line `--vram-budget-mib 0:94000,1:40000`). A card a per-card budget leaves out is never shared. Router-only:
+  never passed to the engine. A model without it never shares. The over-budget lines and the `/v1/cards` `usage`
+  rows read the budget of each card.
 - No new engine keys. Each model's floor uses the engine's `--kv-pool N`. The config schema used to read `kv-pool`
   as a 0.7-era switch, and `false` rendered `--kv-pool off`, which Basalt 0.8+ refuses. It now takes `true` (sent as
   `on`), `"full"` or a token count (`1000000`, `"300k"`, `"1M"`), and refuses `false`, `"off"` and `--no-kv-pool`.
@@ -133,6 +138,38 @@ One new reading, `choice::shares(core, a, b) -> bool` (rules 1-5), and `conflict
   logs a "back within its budget" line. While the option is on, every `/v1/cards` row carries
   `"over_budget": [model, ...]` and `"usage": [{"model", "budget_mib", "used_mib"}, ...]` (every resident on the card, its budget and what its pids hold there, null when unknown); with it off the rows are unchanged. The router does not end an engine mid-turn: the
   next load that needs the room swaps per rule 5.
+
+## Sharing one card of a two-card model (P6.15)
+
+A per-card budget lets a model that spans two cards share only one of them. The case that prompted it: DeepSeek in
+peer mode (card 0 runs everything, card 1 holds experts) beside NemoChonk on card 1, so a NemoChonk request never
+shrinks DeepSeek to one card. Basalt's `peer-reserve-mib` is the VRAM card 1 keeps free beyond what is already in use
+when DeepSeek starts, so with NemoChonk loaded first it is a small margin (2,000 MiB), not NemoChonk's size; DeepSeek's
+card-1 budget is what that start leaves it (about 37 GB here, beside NemoChonk's 56-58 GB).
+
+Measured 2026-12-24 on Basalt 0.10.0 (the live build), DeepSeek V4.1 Flash UD-Q2_K_XL, `max-running 4`, vision off,
+512-token answers, Basalt's own server, one run each (3 single-stream rounds, 4 rounds of 4 streams); NemoChonk
+"busy" is 6 parallel 768-token streams on the live router for the whole run. Tokens per second:
+
+| DeepSeek placement | 1 stream | 4 streams, total | NemoChonk, 6 streams |
+| --- | ---: | ---: | ---: |
+| split, both cards | 133.6 | 242.1 | not loaded |
+| peer, both cards | 131.7 | 188.3 | not loaded |
+| peer beside NemoChonk, NemoChonk idle | 120.1 | 168.4 | idle |
+| peer beside NemoChonk, NemoChonk busy | 30.7 | 78.5 | 527.9 |
+| one card, NemoChonk idle | 94.7 | 130.8 | idle |
+| one card, NemoChonk busy | 93.7 | 127.8 | 585.0 |
+
+What it says:
+
+- Split is the fastest two-card placement under load (242 against peer's 188 with 4 streams); one stream is even.
+- Peer beside an idle NemoChonk keeps most of peer's speed (120 against 132 for one stream, 27% above one card).
+- While NemoChonk is busy, both lose: DeepSeek falls to a third of its one-card speed (31 against 94), because its
+  card-1 experts wait for card 1's compute, and NemoChonk loses about 10% (528 against 585).
+- One card beside NemoChonk costs nothing either way: busy and idle are the same within the run's noise.
+
+So the per-card budget is in place, but the live config keeps DeepSeek's split placement with its shrink to one card
+when NemoChonk is needed. Peer beside NemoChonk pays only when NemoChonk is idle most of the time DeepSeek works.
 
 ## Engine flags each model needs
 

@@ -79,9 +79,15 @@ fn scratch(name: &str) -> PathBuf {
 /// socat dies with it instead of being reparented and outliving the test.
 fn proxied_argv(argv: &[&str]) -> Vec<String> {
     if argv.len() >= 3 && argv[0] == "sh" && argv[1] == "-c" && argv[2].contains("sleep") {
+        // A trailing foreground `sleep 600` is a child of `sh` here (dash does not exec it
+        // behind a background job), so it gets its own parent-death signal too; background
+        // member sleeps stay as written, for the tests of the stop's group kill.
+        let body = match argv[2].strip_suffix("sleep 600") {
+            Some(head) => format!("{head}setpriv --pdeathsig KILL sleep 600"),
+            None => argv[2].to_string(),
+        };
         let script = format!(
-            "setpriv --pdeathsig KILL socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{{free_vram_mib}} & {}",
-            argv[2]
+            "setpriv --pdeathsig KILL socat TCP-LISTEN:{{port}},bind=127.0.0.1,reuseaddr,fork TCP:127.0.0.1:{{free_vram_mib}} & {body}"
         );
         let mut out = vec![argv[0].to_string(), argv[1].to_string(), script];
         out.extend(argv[3..].iter().map(std::string::ToString::to_string));
@@ -924,6 +930,16 @@ fn socat_children(pid: u32) -> Vec<u32> {
         .collect()
 }
 
+/// The pids of `pid`'s direct children whose comm is `sleep`, from
+/// `/proc/<pid>/task/<pid>/children`; empty once `pid` is gone.
+fn sleep_children(pid: u32) -> Vec<u32> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+    text.split_whitespace()
+        .filter_map(|word| word.parse::<u32>().ok())
+        .filter(|kid| std::fs::read_to_string(format!("/proc/{kid}/comm")).is_ok_and(|comm| comm.trim() == "sleep"))
+        .collect()
+}
+
 /// A test that panics while its child runs leaves no loopback proxy behind:
 /// the unwind's `KillGuard` ends the child's root `sh`, and the socat its
 /// script forked is gone after the unwind too.
@@ -1004,8 +1020,21 @@ async fn proxy_helper_holds_a_child_until_killed() {
         1,
         "the child's script runs exactly one socat proxy: {proxies:?}"
     );
+    let wait_sleep = std::time::Instant::now() + Duration::from_secs(5);
+    let sleeps = loop {
+        let sleeps = sleep_children(root);
+        if !sleeps.is_empty() || std::time::Instant::now() >= wait_sleep {
+            break sleeps;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        sleeps.len(),
+        1,
+        "the child's script runs exactly one foreground sleep: {sleeps:?}"
+    );
     let partial = format!("{out}.part");
-    std::fs::write(&partial, format!("{root} {}", proxies[0])).expect("the helper records its pids");
+    std::fs::write(&partial, format!("{root} {} {}", proxies[0], sleeps[0])).expect("the helper records its pids");
     std::fs::rename(&partial, &out).expect("the helper publishes its pids");
     tokio::time::sleep(WAIT).await;
     drop(backend);
@@ -1016,6 +1045,7 @@ async fn proxy_helper_holds_a_child_until_killed() {
 /// PDEATHSIG, and the socat proxy must die with that `sh` instead of being
 /// reparented to the user's systemd (`setpriv --pdeathsig KILL` in
 /// [`proxied_argv`]).
+/// The script's foreground `sleep 600` (a child of `sh` behind the proxy) must die with it too.
 #[test]
 fn a_killed_test_process_leaves_no_proxy_behind() {
     let dir = scratch("killed_proxy");
@@ -1047,15 +1077,16 @@ fn a_killed_test_process_leaves_no_proxy_behind() {
         .split_whitespace()
         .map(|word| word.parse().expect("a recorded pid is a number"))
         .collect();
-    assert_eq!(pids.len(), 2, "the helper records `<root> <proxy>`: {text:?}");
-    let (root, proxy) = (pids[0], pids[1]);
+    assert_eq!(pids.len(), 3, "the helper records `<root> <proxy> <sleep>`: {text:?}");
+    let (root, proxy, sleep) = (pids[0], pids[1], pids[2]);
     // Ends what the kill leaves should the fix regress, so a red run leaks nothing.
     let _root_guard = KillGuard::if_alive(root);
     let _proxy_guard = KillGuard::if_alive(proxy);
+    let _sleep_guard = KillGuard::if_alive(sleep);
     helper.kill().expect("the helper test process is SIGKILLed");
     let _ = helper.wait();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while (alive(root) || alive(proxy)) && std::time::Instant::now() < deadline {
+    while (alive(root) || alive(proxy) || alive(sleep)) && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(
@@ -1065,6 +1096,10 @@ fn a_killed_test_process_leaves_no_proxy_behind() {
     assert!(
         !alive(proxy),
         "the socat proxy {proxy} outlived its killed test process"
+    );
+    assert!(
+        !alive(sleep),
+        "the fake engine's sleep {sleep} outlived its killed test process"
     );
 }
 

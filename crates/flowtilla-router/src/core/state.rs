@@ -186,6 +186,16 @@ pub struct Placement {
     pub gpu_mode: Option<GpuMode>,
 }
 
+/// How a model's engine sizes its RAM when it starts (P6.13, no Python counterpart).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RamSizing {
+    /// It takes a fixed amount: a load is refused unless its measured need fits (rule R4.6).
+    #[default]
+    Fixed,
+    /// It sizes its RAM to what is free (Basalt's expert tier): only RAM under the floor refuses it.
+    ToFree,
+}
+
 /// A model: what the queue, the residents and the round-robin are keyed by
 /// (T1, T12, P1).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,9 +251,9 @@ pub struct Model {
     /// where the row no longer says `loaded` (2026-12-19, the shrink that ended
     /// the model 0.1 ms after the load).
     pub loads_done: u64,
-    /// The most VRAM this model may hold on each of its cards, in MiB
-    /// (docs/card-share-design.md); `None` never shares a card.
-    pub vram_budget_mib: Option<u64>,
+    /// The most VRAM this model may hold on its cards, in MiB (docs/card-share-design.md): one figure for every card or
+    /// one per card; a card it names no budget for is never shared. `None` never shares a card.
+    pub vram_budget: Option<flowtilla_config::sampling::VramBudget>,
     /// What this model serves (P6.10 slice 2a): read only when `Config::services` is on.
     pub kind: flowtilla_config::schema::ModelKind,
     /// Whether this model takes part in a grow-evict (P6.7 extension, no
@@ -251,6 +261,10 @@ pub struct Model {
     /// residents and from being evicted by another's grow. `true` by default;
     /// read only when `Config::grow_evict_idle` is on.
     pub grow_evict: bool,
+    /// Whether this model's engine sizes its RAM to what is free when it starts (Basalt's expert tier
+    /// does), so a load may start with less RAM than its measured need (P6.13, no Python counterpart:
+    /// the Python refuses such a load). `RamSizing::Fixed` by default; the start-up sets it for Basalt models.
+    pub ram_sizing: RamSizing,
 }
 
 /// One model's totals reset in flight (TM10b-2a M2, [`Core::totals_resets`]).
@@ -297,9 +311,10 @@ impl Model {
             flags: None,
             requests_done: 0,
             loads_done: 0,
-            vram_budget_mib: None,
+            vram_budget: None,
             kind: flowtilla_config::schema::ModelKind::Chat,
             grow_evict: true,
+            ram_sizing: RamSizing::Fixed,
         }
     }
 }
