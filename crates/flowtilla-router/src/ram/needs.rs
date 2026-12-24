@@ -224,6 +224,26 @@ pub fn save_measured_need(core: &mut Core, replica: ReplicaId, key: &RamNeedKey)
     }
 }
 
+/// The save half of a measured load (rule R4.3's `_measure` calling R4.4's `_save_need`, P6.14):
+/// the need `replica` just measured goes into the ledger under its key. Nothing is saved when the
+/// replica cannot be keyed, or when the placement it loaded on is not the model's active one: the
+/// key's cards are the active placement's (`load_cards`), so the need would be filed under cards it
+/// was not measured on.
+///
+/// Owned by task 10a (`docs/plan.md` §6).
+pub fn save_load_need(core: &mut Core, model: ModelId, replica: ReplicaId) -> Vec<Effect> {
+    let loaded_on = core.replicas.get(&replica).and_then(|r| state_placement(&r.state));
+    let active = core.models.get(&model).and_then(|m| m.active);
+    if loaded_on.is_some() && loaded_on != active {
+        return Vec::new();
+    }
+    if let Some((_, key)) = need_keys(core, model).into_iter().find(|(r, _)| *r == replica) {
+        save_measured_need(core, replica, &key)
+    } else {
+        Vec::new()
+    }
+}
+
 /// The ledger file's text, read at start by the actor, fills the ledger's
 /// slots (rule R4.4's read at init: a corrupt file is ignored with one warning
 /// line and every model starts unmeasured; an empty or missing file says

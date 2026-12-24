@@ -1866,6 +1866,14 @@ pub(crate) fn book_settings(
             model_settings.is_some_and(ModelSettings::lazy),
             multi,
         );
+        // P6.14 (R4.4 `_pack_of`): the RAM ledger key of a pack that is on disk; a path that does not
+        // resolve leaves the model unkeyable, as the Python's OSError does.
+        if let Ok(real) = std::fs::canonicalize(&wide.model_path) {
+            if let Ok(meta) = std::fs::metadata(&real) {
+                let words: Vec<String> = wide.flags.iter().chain(wide.engine_words.iter()).cloned().collect();
+                setup.ram_key(model, real.display().to_string(), meta.len(), words);
+            }
+        }
         setup.launch_spec(model, wide);
         book_placement_specs(setup, model, spec, model_settings, &placement_ids, multi);
         cfg.models.push((model, spec.name.clone()));
@@ -6200,6 +6208,43 @@ mod tests {
         // One slot short of the books: the mismatch is the whole start's.
         let answer = startup_registry(&mut setup, &booked, &settings[..1]);
         assert!(answer.is_none(), "a count mismatch gives up on the whole start");
+        Ok(())
+    }
+
+    /// P6.14: booking names the RAM ledger key of a pack that exists on disk.
+    #[test]
+    fn booking_names_the_ram_key_of_a_pack_on_disk() -> Result<(), String> {
+        let pack = efp3a_pack("p614_key")?;
+        let text = format!(r#"{{"models": [{{"model": "{pack}", "backend": "basalt"}}]}}"#);
+        let (loaded, path) = write_config(&text, "p614_key.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        let Some((p, _, sizes)) = setup.ram_key_of(booked[0].model) else {
+            panic!("booking did not name the RAM key");
+        };
+        let real = std::fs::canonicalize(&pack).map_err(|error| error.to_string())?;
+        assert_eq!(p, real.display().to_string());
+        let size = std::fs::metadata(&pack).map_err(|error| error.to_string())?.len();
+        assert_eq!(sizes, vec![Some(size)]);
+        Ok(())
+    }
+
+    /// P6.14: booking leaves a model whose pack is missing unkeyed.
+    #[test]
+    fn booking_leaves_a_missing_pack_unkeyed() -> Result<(), String> {
+        let text = r#"{"models": [{"model": "packs/missing.basalt", "backend": "basalt"}]}"#;
+        let (loaded, path) = write_config(text, "p614_missing.json")?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let booked = book_settings(&mut setup, &mut cfg, &loaded, &settings)?;
+        assert!(setup.ram_key_of(booked[0].model).is_none());
         Ok(())
     }
 
