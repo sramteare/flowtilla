@@ -94,7 +94,8 @@ fn check_entry(expected: &Value, actual: &LogprobEntry, context: &str) {
 fn state0(state: &str) -> PState {
     match state {
         "reasoning" => PState::Reasoning,
-        "content" | "literal_call" => PState::Content,
+        "content" => PState::Content,
+        "literal_call" => PState::LiteralCall,
         "call" => PState::Call,
         "between" => PState::Between,
         "header" => PState::Header,
@@ -106,7 +107,8 @@ fn state1(state: &str) -> PState {
     match state {
         "reasoning" => PState::Reasoning,
         "content" => PState::Content,
-        "call" | "literal_call" => PState::Call,
+        "call" => PState::Call,
+        "literal_call" => PState::LiteralCall,
         "between" => PState::Between,
         "header" => PState::Header,
         _ => panic!("unknown state1 {state}"),
@@ -206,7 +208,7 @@ fn entries_match_python() {
 fn channels_match_python_traces() {
     let golden = golden();
     let traces = required(golden["traces"].as_array());
-    assert_eq!(traces.len(), 172);
+    assert_eq!(traces.len(), 173);
     for trace in traces {
         let name = required(trace["name"].as_str());
         let mut channels = LogprobChannels::new(required(trace["thinking"].as_bool()));

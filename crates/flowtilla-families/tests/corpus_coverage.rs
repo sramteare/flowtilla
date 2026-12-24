@@ -118,6 +118,18 @@ const ROWS: &[Row] = &[
         ),
     },
     Row {
+        name: "inkling2",
+        render: present(
+            "crates/flowtilla-families/tests/data/inkling2/render_corpus.json",
+            "flowtilla-families --test inkling2_render",
+        ),
+        parser: present(
+            "crates/flowtilla-families/tests/data/inkling2/parser_corpus.json",
+            "flowtilla-families --test inkling2_parser",
+        ),
+        tokenizer: gap("no Inkling 2 pack on this machine (its download is not approved); the inkling2 pre-tokenizer split is pinned by flowtilla-models tests/inkling2_split.rs"),
+    },
+    Row {
         name: "mistral5",
         render: present(
             "crates/flowtilla-families/tests/data/mistral5/render_corpus.json",
