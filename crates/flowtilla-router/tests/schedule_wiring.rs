@@ -271,6 +271,43 @@ fn a_load_of_a_model_with_no_pack_saves_nothing() {
     assert_eq!(ram::measured_need(driver.core(), replica), Some(3000));
 }
 
+/// P6.14: a load whose placement differs from the model's active one saves nothing.
+#[test]
+fn a_load_whose_placement_is_not_the_active_one_saves_nothing() {
+    let mut driver = Driver::new(Config::default());
+    let (c, replica, placements) = placed(&mut driver, "C", &[&[0], &[1]]);
+    driver.core_mut().models.get_mut(&c).unwrap().pack = Some("/packs/C.basalt".into());
+    driver.core_mut().models.get_mut(&c).unwrap().flags = Some(vec!["--resident-experts".into()]);
+    driver.core_mut().replicas.get_mut(&replica).unwrap().size_bytes = Some(190_000 << 20);
+    sample(&mut driver, &[(0, FREE_MIB, &[]), (1, FREE_MIB, &[])]);
+    driver.join(c);
+    let (op, _load_replica) = load_op(driver.effects()).expect("the swap opened a load");
+    if let ReplicaState::Loading { placement, .. } = &mut driver.core_mut().replicas.get_mut(&replica).unwrap().state {
+        *placement = Some(placements[0]);
+    }
+    assert!(matches!(
+        driver.core().replicas.get(&replica).map(|r| &r.state),
+        Some(ReplicaState::Loading { placement: Some(_), .. })
+    ));
+    driver.core_mut().models.get_mut(&c).unwrap().active = Some(placements[1]);
+    let effects = driver.complete_op(
+        op,
+        Ok(OpResult::Loaded {
+            measured_mib: Some(3000),
+        }),
+    );
+    assert!(!effects.iter().any(|e| matches!(e, Effect::PersistRamNeeds)));
+    for cards in [BTreeSet::from([0]), BTreeSet::from([1])] {
+        let key = ram_store::ledger_key(
+            "/packs/C.basalt",
+            190_000 << 20,
+            &cards,
+            &["--resident-experts".to_string()],
+        );
+        assert_eq!(ram::saved_need(driver.core(), &key), None);
+    }
+}
+
 /// Python: adapted: rule F11 / R1.9 - a stop drops every pick: the queued turns
 /// are over, so no choice may outlive them (`serve/router.py` L767-768). The rest
 /// of the stop - the holds released, the queued turns failed, the queue cleared,
