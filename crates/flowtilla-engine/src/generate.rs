@@ -45,11 +45,17 @@ use crate::outcome::EngineError;
 /// The fixed capacity of one request's token channel.
 ///
 /// Flowtilla choice: `docs/design.md` §3.2 names the bound's kind but not its
-/// number. 64 tokens is one SSE frame per token with a whole paragraph of
-/// slack: a client that reads every frame never fills it, and one that stops
-/// reading fills it inside a paragraph and is cancelled as too slow rather
-/// than allowed to grow the session's memory.
-pub const TOKEN_CHANNEL_CAPACITY: usize = 64;
+/// number. The engine sends one event per decoded token (a buffering shaper's
+/// empty deltas and the keepalives included), so the bound is a length of time:
+/// 4096 events is about 10 s of a reader's lag at 400 tok/s. It was 64 (T4.5):
+/// at `NemoChonk`'s 300-400 tok/s that was about 0.2 s, a scheduling hiccup, and
+/// the too-slow cancel ended the reply as `Cancel`, which `OpenAI` writes as
+/// `finish_reason: "stop"`: reasoning, then no answer. A reader more than about
+/// 10 s behind is still cancelled as too slow, and its reply ends with the
+/// cut-off error (`Producer::done_stopped`), never a clean finish; the server's
+/// 60 s write bound separately cuts a reader that stops reading. The channel
+/// allocates its blocks as they fill, so an idle bound costs nothing.
+pub const TOKEN_CHANNEL_CAPACITY: usize = 4096;
 
 /// How often the bounded waits look again.
 ///
@@ -890,6 +896,20 @@ pub struct GenState {
     /// and whether a `Delta` did. Both atomics - the workspace bans locks.
     counted_sent: AtomicBool,
     delta_sent: AtomicBool,
+    /// Whether the producer found the token channel full and cancelled the request as too slow (T4.5): the end it reports is then the cut-off error, never a clean finish.
+    too_slow: AtomicBool,
+}
+
+/// The error a request cancelled as too slow ends with (T4.5): the reply was cut off,
+/// and the client must see that, not a clean finish. Counts only.
+fn too_slow_error() -> EngineError {
+    EngineError::Failed {
+        status: Some(503),
+        kind: "server_error".to_string(),
+        message: format!(
+            "the reply was cut off: the client fell {TOKEN_CHANNEL_CAPACITY} events behind and the request was cancelled as too slow"
+        ),
+    }
 }
 
 impl GenState {
@@ -924,6 +944,12 @@ impl GenState {
     #[must_use]
     pub fn consumer_left(&self) -> bool {
         self.stopped.load(Ordering::SeqCst) & STOP_LEFT != 0
+    }
+
+    /// Whether the request was cancelled as too slow: its token channel filled (T4.5).
+    #[must_use]
+    pub fn too_slow(&self) -> bool {
+        self.too_slow.load(Ordering::SeqCst)
     }
 
     /// A notification waited for when the request was stopped or ended.
@@ -1162,6 +1188,12 @@ impl Producer {
                 Ok(())
             }
             Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!(
+                    target: "flowtilla::too_slow",
+                    capacity = TOKEN_CHANNEL_CAPACITY,
+                    "request cancelled as too slow: its token channel is full"
+                );
+                self.state.too_slow.store(true, Ordering::SeqCst);
                 self.state.cancel();
                 Err(Stopped::TooSlow)
             }
@@ -1197,6 +1229,7 @@ impl Producer {
     /// sink's `stop_sequence`, `None` when something else ended it.
     ///
     /// Carried like [`Self::done`]: the slot first, the channel after.
+    /// A request cancelled as too slow ends with the cut-off error instead (T4.5).
     pub fn done_stopped(
         &self,
         finish_reason: FinishReason,
@@ -1204,11 +1237,15 @@ impl Producer {
         timings: Timings,
         stop_sequence: Option<String>,
     ) {
-        let event = GenEvent::Done {
-            finish_reason,
-            usage,
-            timings,
-            stop_sequence,
+        let event = if self.state.too_slow() {
+            GenEvent::Error(too_slow_error())
+        } else {
+            GenEvent::Done {
+                finish_reason,
+                usage,
+                timings,
+                stop_sequence,
+            }
         };
         let _ = self.state.terminal.set(event.clone());
         let _ = self.tx.try_send(event);

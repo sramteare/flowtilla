@@ -256,14 +256,17 @@ async fn a_hundred_token_reply_is_whole_when_collected() {
 /// Python: adapted: `serve/handler.py` 1070-1083 - the Python writes
 /// `data: [DONE]` after the chunks of every stream that ran (`docs` review
 /// item 2): a client that lets the reply pile up behind it still gets the
-/// finish chunk and `[DONE]`, never a stream that just stops at a token.
+/// cut-off error and `[DONE]`, never a clean finish or a stream that just
+/// stops at a token.
 #[tokio::test]
-async fn a_stream_with_a_slow_reader_ends_with_a_finish_and_done() {
+async fn a_stream_with_a_slow_reader_ends_with_a_cut_off_error_and_done() {
     // Longer than the two buffers between the engine and a reader that is not
-    // reading: the 64-slot token channel and the 64-slot frame channel. The
-    // producer runs out of room, the request is cancelled as too slow, and
-    // the end it reports is the one event that may not be lost on the way.
-    let tokens: Vec<String> = (0..200).map(|n| format!("t{n}")).collect();
+    // reading: the TOKEN_CHANNEL_CAPACITY-slot token channel and the frame
+    // channel. The producer runs out of room, the request is cancelled as too
+    // slow, and the cut-off error is the terminal event that must not be lost.
+    let tokens: Vec<String> = (0..flowtilla_engine::generate::TOKEN_CHANNEL_CAPACITY + 200)
+        .map(|n| format!("t{n}"))
+        .collect();
     let backend = Arc::new(FakeBackend::builder("A").reply(tokens).build());
     let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
     let mut request = chat("A");
@@ -283,8 +286,14 @@ async fn a_stream_with_a_slow_reader_ends_with_a_finish_and_done() {
     let text = String::from_utf8_lossy(&bytes).to_string();
     let frames: Vec<&str> = text.split("\n\n").filter(|frame| !frame.is_empty()).collect();
     assert!(
-        frames.iter().any(|frame| frame.contains(r#""finish_reason": ""#)),
-        "the stream carries its finish chunk: {text}"
+        !frames.iter().any(|frame| frame.contains(r#""finish_reason": "stop""#)),
+        "a too-slow reply must not end with a clean finish: {text}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.contains("cut off") && frame.contains("server_error")),
+        "the stream carries the cut-off error: {text}"
     );
     assert_eq!(
         frames.last().copied(),
