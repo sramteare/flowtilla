@@ -60,6 +60,7 @@ mod tests {
     fn chat() -> ChatFormat {
         ChatFormat {
             include_usage: false,
+            want_lp: false,
             stopping: running(),
         }
     }
