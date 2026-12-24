@@ -22,6 +22,18 @@ Writes, every value the Python's own output:
       whose return is `finish_out`. The entry dicts are `lp(text)` (logprob -0.5, bytes of the text, no
       alternatives): `Channels` reads only `entry["token"]`.
 
+  crates/flowtilla-engine/tests/data/logprobs/service.json
+      The REAL `Service.run` (ByteTokenizer, serve/chat_template.jinja: the Qwen dialect the Rust sink tests use,
+      crates/flowtilla-engine/tests/data/shaping_le1/sink_units.rs) over a mock engine that yields each scripted id
+      as a `logprobs.Token` carrying the P line `(-0.25, [((t + j) % 256, -0.25 - 2 * j) for j in range(top)])`
+      (j = 0 is the pick itself), or as a plain int for the indices in `plain` (process.py's `token()` for a P line
+      that names another id) and for every id when the request asks no logprobs. A case is {"name", "script",
+      "ids" (the scripted ids, the end token last), "thinking", "max_new", "sampling", "tools" (null or the LA7
+      tools), "stream_tools", "plain", "top", "items"}: `items` is every `logprobs` and `event` item Service.run
+      yielded, in order, each tagged with `k`, the index of the engine token it came with (null: after the
+      engine's last token, the finish), as {"k", "kind": "logprobs", "channel", "index", "entry": <json.dumps>}
+      or {"k", "kind": "event", "event": <kind>, "text"}; then `done` (finish and completion_tokens).
+
   crates/flowtilla-server/tests/data/logprobs/chat.json
       `serve.api.openai.openai_chunks` over a scripted `Service.run`, then `openai_collect` of those chunks.
 
@@ -70,6 +82,7 @@ OUT_CHANNELS = HERE / "crates/flowtilla-engine/tests/data/logprobs/channels.json
 OUT_CHAT = HERE / "crates/flowtilla-server/tests/data/logprobs/chat.json"
 OUT_ANTHROPIC = HERE / "crates/flowtilla-api/tests/data/logprobs/anthropic.json"
 OUT_RESPONSES = HERE / "crates/flowtilla-api/tests/data/logprobs/responses.json"
+OUT_SERVICE = HERE / "crates/flowtilla-engine/tests/data/logprobs/service.json"
 
 
 def dumps(x) -> str:
@@ -221,6 +234,84 @@ def fuzz_traces(n: int) -> list:
         fin = [rng.choice(FUZZ_EVENTS) for _ in range(rng.choice((0, 0, 1, 2)))]
         out.append(trace(f"fuzz_{k:03d}", thinking, steps, fin, stop_hit=rng.random() < 0.15))
     return out
+
+
+# ------------------------------------------------------------------------------------------------ Service.run
+LA7_TOOLS = [
+    {"type": "function", "function": {"name": "search", "description": "search the web",
+                                      "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}},
+    {"type": "function", "function": {"name": "done", "parameters": {"type": "object", "properties": {}}}},
+]
+GT = ">"
+CALL = "<tool_call>\n<function=search>\n<parameter=q>\n2+2\n</parameter" + GT + "\n</function" + GT + "\n</tool_call" + GT
+
+SERVICE_CASES = [
+    {"name": "plain_top3", "script": "ok, done.", "thinking": False, "max_new": 64, "sampling": {}, "top": 3},
+    {"name": "not_asked", "script": "ok, done.", "thinking": False, "max_new": 64, "sampling": {}, "top": None},
+    {"name": "thinking_then_answer", "script": "hmm, ok\n</think>\n\nok, done.", "thinking": True, "max_new": 64,
+     "sampling": {}, "top": 0},
+    {"name": "stop_string", "script": "ok, done.", "thinking": False, "max_new": 64, "sampling": {"stop": [" done"]},
+     "top": 0},
+    {"name": "plain_mismatched_lines", "script": "ok, done.", "thinking": False, "max_new": 64, "sampling": {},
+     "top": 1, "plain": [1, 4]},
+    {"name": "cut_by_max_new", "script": "hmm, a long thought here", "thinking": True, "max_new": 6, "sampling": {},
+     "top": 0},
+    {"name": "tool_call_streamed", "script": "Let me check.\n" + CALL, "thinking": False, "max_new": 128,
+     "sampling": {}, "top": 0, "tools": True, "stream_tools": True},
+    {"name": "tool_call_whole", "script": CALL, "thinking": False, "max_new": 128, "sampling": {}, "top": 2,
+     "tools": True, "stream_tools": False},
+    {"name": "multibyte_answer", "script": "café 日本", "thinking": False, "max_new": 64, "sampling": {}, "top": 1},
+]
+
+
+def service_goldens() -> dict:
+    from serve.engine.mock import MockEngine
+    from serve.frontend import ChatTemplate
+    from serve.service import Service
+    from serve.util.text import ByteTokenizer
+
+    class LpEngine(MockEngine):
+        def __init__(self, tok, script, plain):
+            super().__init__(tok, script)
+            self.plain, self.k = set(plain), None
+
+        def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None):
+            top = (sampling or {}).get(logprobs.REQUEST_KEY)
+            for i, t in enumerate(self.script[:max_new]):
+                self.k = i
+                if top is None or i in self.plain:
+                    yield t
+                    continue
+                tk = logprobs.Token(t)
+                tk.lp = (-0.25, [((t + j) % 256, -0.25 - 2 * j) for j in range(top)])
+                yield tk
+            self.k = None
+
+    tok = ByteTokenizer()
+    tmpl = ChatTemplate.from_file(ROOT / "serve/chat_template.jinja")
+    out = []
+    for case in SERVICE_CASES:
+        engine = LpEngine(tok, case["script"], case.get("plain", []))
+        svc = Service(engine, tok, tmpl)
+        sampling = dict(case["sampling"])
+        if case["top"] is not None:
+            sampling[logprobs.REQUEST_KEY] = case["top"]
+        tools = list(LA7_TOOLS) if case.get("tools") else None
+        items, done = [], None
+        for kind, x in svc.run(tok.encode("hi"), case["thinking"], tools, case["max_new"], sampling,
+                               __import__("threading").Event(), stream_tools=case.get("stream_tools", True)):
+            if kind == "logprobs":
+                ch, e, i = x
+                items.append({"k": engine.k, "kind": "logprobs", "channel": ch, "index": i, "entry": dumps(e)})
+            elif kind == "event":
+                items.append({"k": engine.k, "kind": "event", "event": x.kind, "text": x.text})
+            elif kind == "done":
+                done = {"finish": x["finish"], "completion_tokens": x["completion_tokens"]}
+        out.append({"name": case["name"], "script": case["script"], "ids": list(engine.script),
+                    "thinking": case["thinking"], "max_new": case["max_new"], "sampling": case["sampling"],
+                    "tools": tools is not None, "stream_tools": case.get("stream_tools", True),
+                    "plain": case.get("plain", []), "top": case["top"], "items": items, "done": done})
+    return {"cases": out}
 
 
 # ------------------------------------------------------------------------------------------------ writers
@@ -403,6 +494,7 @@ def main() -> int:
     check = "--check" in sys.argv[1:]
     outputs = {
         OUT_CHANNELS: {"entries": entries(), "traces": HAND_TRACES + fuzz_traces(150)},
+        OUT_SERVICE: service_goldens(),
         OUT_CHAT: writer_goldens(chat_case),
         OUT_ANTHROPIC: writer_goldens(anthropic_case),
         OUT_RESPONSES: writer_goldens(responses_case),

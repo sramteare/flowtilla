@@ -1457,6 +1457,7 @@ rust = [
 ref = "v0.7.1-70"
 outputs = [
   "crates/flowtilla-engine/tests/data/logprobs/channels.json",
+  "crates/flowtilla-engine/tests/data/logprobs/service.json",
   "crates/flowtilla-server/tests/data/logprobs/chat.json",
   "crates/flowtilla-api/tests/data/logprobs/anthropic.json",
   "crates/flowtilla-api/tests/data/logprobs/responses.json",
@@ -1474,9 +1475,11 @@ python = [
   "serve/api/responses.py::Assembler",
   "serve/api/responses.py::Assembler.logprob",
   "serve/api/responses.py::collect",
+  "serve/service.py::Service.run",
 ]
 rust = [
   "crates/flowtilla-engine/src/shaping/logprobs.rs",
+  "crates/flowtilla-engine/src/shaping/sink.rs",
   "crates/flowtilla-server/src/routes/chat.rs",
   "crates/flowtilla-api/src/anthropic/events.rs",
   "crates/flowtilla-api/src/anthropic/collect.rs",
