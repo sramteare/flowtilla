@@ -333,10 +333,15 @@ ref = "v0.10.0"
 outputs = [
   "crates/flowtilla-families/tests/data/inkling2/dialect_corpus.json",
   "crates/flowtilla-families/tests/data/inkling2/render_corpus.json",
+  "crates/flowtilla-families/tests/data/inkling2/parser_corpus.json",
 ]
 args = []
 family = "render"
 python = [
+  "serve/models/inkling2.py::_Blocks.feed",
+  "serve/models/inkling2.py::_Blocks.finish",
+  "serve/models/inkling2.py::Inkling2Parser.feed",
+  "serve/models/inkling2.py::Inkling2Parser.finish",
   "serve/models/inkling2.py::Inkling2.effort_level",
   "serve/models/inkling2.py::Inkling2.template_kwargs",
   "serve/models/inkling2.py::Inkling2.forced_opening",
