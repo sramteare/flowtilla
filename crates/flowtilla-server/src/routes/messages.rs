@@ -90,6 +90,7 @@ pub(crate) async fn messages(State(shared): State<Shared>, req: Request) -> Resp
     let handle = shared.handle.clone();
     let format: Arc<dyn Format> = Arc::new(MessagesFormat {
         input_tokens,
+        want_lp: ask.gen_request.logprobs.is_some(),
         stopping: Arc::new(move || handle.stopping()),
     });
     if streamed {
@@ -399,6 +400,8 @@ struct MessagesFormat {
     /// The prompt's count for `message_start`, None where the server has no
     /// text port for the model (IR-4) or is not streaming.
     input_tokens: Option<u32>,
+    /// Whether Basalt's logprobs ride on the answer (`serve/api/anthropic.py::anthropic_events`'s `want_lp`).
+    want_lp: bool,
     /// Whether the router is stopping, for `_died`'s words.
     stopping: error_map::Stopping,
 }
@@ -414,7 +417,7 @@ impl Format for MessagesFormat {
     /// One writer per answer: the frames belong to the answer alone.
     fn writer(&self, meta: Meta) -> Box<dyn super::turn::AnswerWriter> {
         Box::new(MessagesAnswer {
-            writer: EventWriter::new(meta.id, meta.model, self.input_tokens),
+            writer: EventWriter::new(meta.id, meta.model, self.input_tokens).with_logprobs(self.want_lp),
             started: false,
             opened: false,
             stopping: Arc::clone(&self.stopping),
@@ -637,28 +640,7 @@ impl super::turn::AnswerWriter for MessagesAnswer {
     }
 }
 
-/// One string as Python's `json.dumps(..., ensure_ascii=True)` quotes it: the
-/// Messages stream loop's error frames write `json.dumps(err)` with its
-/// default escaping (`serve/handler.py` 1634, 1637), so non-ASCII rides as
-/// `\uXXXX` - surrogate pairs past the BMP - while the content frames and
-/// `_stream_error` write the text raw (`ensure_ascii=False`, 424, 426,
-/// 1627-1628) and keep [`py_string`]'s words.
-fn json_ascii(text: &str) -> String {
-    // `py_string`'s words with the non-ASCII figures added: the escapes it
-    // writes are ASCII already, so a pass over the result touches only the
-    // characters Python would escape and never an escape itself.
-    py_string(text)
-        .chars()
-        .map(|c| match c {
-            c if (c as u32) < 0x7F => c.to_string(),
-            c if (c as u32) <= 0xFFFF => format!("\\u{:04x}", c as u32),
-            c => {
-                let v = c as u32 - 0x10000;
-                format!("\\u{:04x}\\u{:04x}", 0xD800 + (v >> 10), 0xDC00 + (v & 0x3FF))
-            }
-        })
-        .collect()
-}
+use super::body::json_ascii;
 
 #[cfg(test)]
 mod tests {
@@ -673,6 +655,7 @@ mod tests {
     fn the_refusal_head_is_the_table_s_not_the_error_s() {
         let format = MessagesFormat {
             input_tokens: None,
+            want_lp: false,
             stopping: super::super::error_map::running(),
         };
         super::super::error_map::assert_refusal_heads(&format);
@@ -688,6 +671,7 @@ mod tests {
     fn the_start_table_holds_no_value_error() {
         let format = MessagesFormat {
             input_tokens: None,
+            want_lp: false,
             stopping: super::super::error_map::running(),
         };
         super::super::error_map::assert_start_refuses_value_errors(|error| super::Format::start_error(&format, error));
@@ -697,6 +681,7 @@ mod tests {
         use flowtilla_router::api::TurnId;
         let format = MessagesFormat {
             input_tokens: None,
+            want_lp: false,
             stopping: super::super::error_map::running(),
         };
         assert_eq!(
@@ -716,6 +701,7 @@ mod tests {
         super::super::error_map::assert_died_words(&|stopping| {
             Box::new(MessagesFormat {
                 input_tokens: None,
+                want_lp: false,
                 stopping,
             })
         });
@@ -735,6 +721,7 @@ mod tests {
         for (stopping, want) in [(false, hinted), (true, "the server is stopping")] {
             let format = MessagesFormat {
                 input_tokens: None,
+                want_lp: false,
                 stopping: std::sync::Arc::new(move || stopping),
             };
             let body = format.error_body_cause(

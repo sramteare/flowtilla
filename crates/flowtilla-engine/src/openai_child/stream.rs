@@ -704,9 +704,10 @@ fn tool_json(t: &ToolSpec) -> Result<Value, EngineError> {
 /// `"required"` with only that tool in `tools` (and is refused when the request
 /// does not offer it).
 ///
-/// `grammar`, `reasoning` and `session` are engine extensions, not `OpenAI`
-/// protocol, and are NOT sent here: the per-engine profiles add them (task
-/// LB1).
+/// `response_format` is forwarded; the caps gate has already refused it on a
+/// profile without structured output. `grammar`, `reasoning` and `session`
+/// are engine extensions, not `OpenAI` protocol, and are NOT sent here: the
+/// per-engine profiles add them (task LB1).
 ///
 /// # Errors
 ///
@@ -755,6 +756,9 @@ pub fn child_chat_body(model: &str, req: &GenRequest) -> Result<(&'static str, S
             put(&mut body, "logprobs", json!(n));
         }
     }
+    if let Some(format) = &req.response_format {
+        put(&mut body, "response_format", forwarded_response_format(format));
+    }
     // A named tool cannot be asked for by name: llama.cpp understands only the
     // words "auto", "none" and "required" and throws on any other string
     // (`common/chat.cpp` L322-334), whose callers then fall back to auto, so
@@ -796,6 +800,16 @@ pub fn child_chat_body(model: &str, req: &GenRequest) -> Result<(&'static str, S
         "/v1/completions"
     };
     Ok((path, Value::Object(body).to_string()))
+}
+
+fn forwarded_response_format(format: &Value) -> Value {
+    let mut format = format.clone();
+    if format.get("type").and_then(Value::as_str) == Some("json_schema") {
+        if let Some(schema) = format.get_mut("json_schema").and_then(Value::as_object_mut) {
+            schema.entry("name").or_insert_with(|| json!("response"));
+        }
+    }
+    format
 }
 
 // ---------------------------------------------------------------- forward

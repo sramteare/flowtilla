@@ -194,6 +194,7 @@ async fn answer_turn(
         fields,
         &ask.names,
         ask.encrypted,
+        ask.gen.logprobs.is_some(),
         Arc::new(move || handle.stopping()),
     ));
     let ask = Ask {
@@ -363,6 +364,8 @@ struct ResponsesFormat {
     names: Vec<(String, CallName)>,
     /// The request asked for `reasoning.encrypted_content`.
     encrypted: bool,
+    /// The request asked for logprobs.
+    want_lp: bool,
     /// Whether the router is stopping, for `_died`'s words.
     stopping: error_map::Stopping,
     /// The response's id, drawn once: the live entry and the answer must name
@@ -376,6 +379,7 @@ impl ResponsesFormat {
         fields: Map<String, Value>,
         names: &[(String, flowtilla_api::responses::request::ToolName)],
         encrypted: bool,
+        want_lp: bool,
         stopping: error_map::Stopping,
     ) -> Self {
         // LD3's tool names to LD4's: the same `(namespace, name, kind)`
@@ -401,6 +405,7 @@ impl ResponsesFormat {
             fields: Arc::new(fields),
             names,
             encrypted,
+            want_lp,
             stopping,
             id: OnceLock::new(),
         }
@@ -427,6 +432,7 @@ impl Format for ResponsesFormat {
                 prompt_tokens: 0,
                 names: self.names.clone(),
                 encrypted: self.encrypted,
+                want_lp: self.want_lp,
                 id: meta.id,
                 created_at: meta.created,
             },
@@ -613,6 +619,7 @@ impl ResponsesAnswer {
                     prompt_tokens: 0,
                     names: Vec::new(),
                     encrypted: false,
+                    want_lp: false,
                     id: String::from("resp_test"),
                     created_at: 0,
                 },
@@ -766,7 +773,7 @@ mod tests {
 
     #[test]
     fn the_id_is_drawn_once_and_stable() {
-        let format = ResponsesFormat::new(Map::new(), &[], false, super::super::error_map::running());
+        let format = ResponsesFormat::new(Map::new(), &[], false, false, super::super::error_map::running());
         let first = Format::id(&format, super::TurnId(7));
         assert!(first.starts_with("resp_"), "{first}");
         assert_eq!(Format::id(&format, super::TurnId(7)), first);
@@ -784,7 +791,7 @@ mod tests {
     /// this pins that the seam is not needed on this route's own words.
     #[test]
     fn the_start_table_holds_no_value_error() {
-        let format = ResponsesFormat::new(Map::new(), &[], false, super::super::error_map::running());
+        let format = ResponsesFormat::new(Map::new(), &[], false, false, super::super::error_map::running());
         super::super::error_map::assert_start_refuses_value_errors(|error| Format::start_error(&format, error));
     }
     /// Python's idle beat (`serve/handler.py` 1206-1219) as the writer
@@ -866,7 +873,7 @@ mod tests {
     /// status is the shared table's, not this function's.
     #[test]
     fn the_cause_picks_the_body_by_the_python_arm() {
-        let format = ResponsesFormat::new(Map::new(), &[], false, super::super::error_map::running());
+        let format = ResponsesFormat::new(Map::new(), &[], false, false, super::super::error_map::running());
         // The busy refusal: the Responses body with the `model_busy` code
         // (1144-1146).
         assert_eq!(
@@ -1111,7 +1118,7 @@ mod tests {
     /// / 1175-1177 for a start-time engine error).
     #[test]
     fn the_refusal_head_is_the_table_s_not_the_error_s() {
-        let format = ResponsesFormat::new(Map::new(), &[], false, super::super::error_map::running());
+        let format = ResponsesFormat::new(Map::new(), &[], false, false, super::super::error_map::running());
         super::super::error_map::assert_refusal_heads(&format);
     }
 
@@ -1120,7 +1127,7 @@ mod tests {
     #[test]
     fn a_death_s_words_follow_the_router_stopping() {
         super::super::error_map::assert_died_words(&|stopping| {
-            Box::new(ResponsesFormat::new(Map::new(), &[], false, stopping))
+            Box::new(ResponsesFormat::new(Map::new(), &[], false, false, stopping))
         });
     }
 
@@ -1130,7 +1137,7 @@ mod tests {
     /// status (1186-1188).
     #[test]
     fn the_collect_status_is_the_python_arm_s() {
-        let format = ResponsesFormat::new(Map::new(), &[], false, super::super::error_map::running());
+        let format = ResponsesFormat::new(Map::new(), &[], false, false, super::super::error_map::running());
         let error = |status: StatusCode, cause: Cause| Error {
             status,
             kind: "server_error".to_owned(),

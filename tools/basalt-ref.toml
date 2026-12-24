@@ -86,6 +86,21 @@ rust = [
   "crates/flowtilla-engine/src/basalt/backend/reader.rs",
 ]
 
+[goldens.kobold_fixtures]
+ref = "v0.7.1-70"
+outputs = ["crates/flowtilla-server/tests/data/kobold/answers.json"]
+args = []
+family = "routes"
+python = [
+  "serve/handler.py::make_handler",
+  "serve/config.py::checked_sampling",
+  "serve/config.py::more_samplers_on",
+]
+rust = [
+  "crates/flowtilla-server/src/routes/kobold.rs",
+  "crates/flowtilla-api/src/openai/kobold.rs",
+]
+
 [goldens.chat_defaults_fixtures]
 ref = "v0.7.1-70"
 outputs = [
@@ -1451,4 +1466,37 @@ python = [
 rust = [
   "crates/flowtilla-server/src/telemetry/totals.rs",
   "crates/flowtilla-server/src/telemetry/live_input.rs",
+]
+
+[goldens.logprobs_fixtures]
+ref = "v0.7.1-70"
+outputs = [
+  "crates/flowtilla-engine/tests/data/logprobs/channels.json",
+  "crates/flowtilla-engine/tests/data/logprobs/service.json",
+  "crates/flowtilla-server/tests/data/logprobs/chat.json",
+  "crates/flowtilla-api/tests/data/logprobs/anthropic.json",
+  "crates/flowtilla-api/tests/data/logprobs/responses.json",
+]
+args = []
+family = "api"
+python = [
+  "serve/api/logprobs.py::Channels",
+  "serve/api/logprobs.py::entry",
+  "serve/api/logprobs.py::logprobs_part",
+  "serve/api/openai.py::openai_chunks",
+  "serve/api/openai.py::openai_collect",
+  "serve/api/anthropic.py::anthropic_events",
+  "serve/api/anthropic.py::anthropic_collect",
+  "serve/api/responses.py::Assembler",
+  "serve/api/responses.py::Assembler.logprob",
+  "serve/api/responses.py::collect",
+  "serve/service.py::Service.run",
+]
+rust = [
+  "crates/flowtilla-engine/src/shaping/logprobs.rs",
+  "crates/flowtilla-engine/src/shaping/sink.rs",
+  "crates/flowtilla-server/src/routes/chat.rs",
+  "crates/flowtilla-api/src/anthropic/events.rs",
+  "crates/flowtilla-api/src/anthropic/collect.rs",
+  "crates/flowtilla-api/src/responses/assembler.rs",
 ]

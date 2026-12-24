@@ -1,0 +1,2620 @@
+{
+ "cases": [
+  {
+   "name": "plain_top3",
+   "script": "ok, done.",
+   "ids": [
+    111,
+    107,
+    44,
+    32,
+    100,
+    111,
+    110,
+    101,
+    46,
+    257
+   ],
+   "thinking": false,
+   "max_new": 64,
+   "sampling": {},
+   "tools": false,
+   "stream_tools": true,
+   "plain": [],
+   "top": 3,
+   "items": [
+    {
+     "k": 0,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": [{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111]}, {\"token\": \"p\", \"logprob\": -2.25, \"bytes\": [112]}, {\"token\": \"q\", \"logprob\": -4.25, \"bytes\": [113]}]}"
+    },
+    {
+     "k": 0,
+     "kind": "event",
+     "event": "content",
+     "text": "o"
+    },
+    {
+     "k": 1,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"k\", \"logprob\": -0.25, \"bytes\": [107], \"top_logprobs\": [{\"token\": \"k\", \"logprob\": -0.25, \"bytes\": [107]}, {\"token\": \"l\", \"logprob\": -2.25, \"bytes\": [108]}, {\"token\": \"m\", \"logprob\": -4.25, \"bytes\": [109]}]}"
+    },
+    {
+     "k": 1,
+     "kind": "event",
+     "event": "content",
+     "text": "k"
+    },
+    {
+     "k": 2,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \",\", \"logprob\": -0.25, \"bytes\": [44], \"top_logprobs\": [{\"token\": \",\", \"logprob\": -0.25, \"bytes\": [44]}, {\"token\": \"-\", \"logprob\": -2.25, \"bytes\": [45]}, {\"token\": \".\", \"logprob\": -4.25, \"bytes\": [46]}]}"
+    },
+    {
+     "k": 2,
+     "kind": "event",
+     "event": "content",
+     "text": ","
+    },
+    {
+     "k": 3,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \" \", \"logprob\": -0.25, \"bytes\": [32], \"top_logprobs\": [{\"token\": \" \", \"logprob\": -0.25, \"bytes\": [32]}, {\"token\": \"!\", \"logprob\": -2.25, \"bytes\": [33]}, {\"token\": \"\\\"\", \"logprob\": -4.25, \"bytes\": [34]}]}"
+    },
+    {
+     "k": 3,
+     "kind": "event",
+     "event": "content",
+     "text": " "
+    },
+    {
+     "k": 4,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"d\", \"logprob\": -0.25, \"bytes\": [100], \"top_logprobs\": [{\"token\": \"d\", \"logprob\": -0.25, \"bytes\": [100]}, {\"token\": \"e\", \"logprob\": -2.25, \"bytes\": [101]}, {\"token\": \"f\", \"logprob\": -4.25, \"bytes\": [102]}]}"
+    },
+    {
+     "k": 4,
+     "kind": "event",
+     "event": "content",
+     "text": "d"
+    },
+    {
+     "k": 5,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": [{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111]}, {\"token\": \"p\", \"logprob\": -2.25, \"bytes\": [112]}, {\"token\": \"q\", \"logprob\": -4.25, \"bytes\": [113]}]}"
+    },
+    {
+     "k": 5,
+     "kind": "event",
+     "event": "content",
+     "text": "o"
+    },
+    {
+     "k": 6,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110], \"top_logprobs\": [{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110]}, {\"token\": \"o\", \"logprob\": -2.25, \"bytes\": [111]}, {\"token\": \"p\", \"logprob\": -4.25, \"bytes\": [112]}]}"
+    },
+    {
+     "k": 6,
+     "kind": "event",
+     "event": "content",
+     "text": "n"
+    },
+    {
+     "k": 7,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": [{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101]}, {\"token\": \"f\", \"logprob\": -2.25, \"bytes\": [102]}, {\"token\": \"g\", \"logprob\": -4.25, \"bytes\": [103]}]}"
+    },
+    {
+     "k": 7,
+     "kind": "event",
+     "event": "content",
+     "text": "e"
+    },
+    {
+     "k": 8,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \".\", \"logprob\": -0.25, \"bytes\": [46], \"top_logprobs\": [{\"token\": \".\", \"logprob\": -0.25, \"bytes\": [46]}, {\"token\": \"/\", \"logprob\": -2.25, \"bytes\": [47]}, {\"token\": \"0\", \"logprob\": -4.25, \"bytes\": [48]}]}"
+    },
+    {
+     "k": 8,
+     "kind": "event",
+     "event": "content",
+     "text": "."
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 10
+   }
+  },
+  {
+   "name": "not_asked",
+   "script": "ok, done.",
+   "ids": [
+    111,
+    107,
+    44,
+    32,
+    100,
+    111,
+    110,
+    101,
+    46,
+    257
+   ],
+   "thinking": false,
+   "max_new": 64,
+   "sampling": {},
+   "tools": false,
+   "stream_tools": true,
+   "plain": [],
+   "top": null,
+   "items": [
+    {
+     "k": 0,
+     "kind": "event",
+     "event": "content",
+     "text": "o"
+    },
+    {
+     "k": 1,
+     "kind": "event",
+     "event": "content",
+     "text": "k"
+    },
+    {
+     "k": 2,
+     "kind": "event",
+     "event": "content",
+     "text": ","
+    },
+    {
+     "k": 3,
+     "kind": "event",
+     "event": "content",
+     "text": " "
+    },
+    {
+     "k": 4,
+     "kind": "event",
+     "event": "content",
+     "text": "d"
+    },
+    {
+     "k": 5,
+     "kind": "event",
+     "event": "content",
+     "text": "o"
+    },
+    {
+     "k": 6,
+     "kind": "event",
+     "event": "content",
+     "text": "n"
+    },
+    {
+     "k": 7,
+     "kind": "event",
+     "event": "content",
+     "text": "e"
+    },
+    {
+     "k": 8,
+     "kind": "event",
+     "event": "content",
+     "text": "."
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 10
+   }
+  },
+  {
+   "name": "thinking_then_answer",
+   "script": "hmm, ok\n</think>\n\nok, done.",
+   "ids": [
+    104,
+    109,
+    109,
+    44,
+    32,
+    111,
+    107,
+    10,
+    60,
+    47,
+    116,
+    104,
+    105,
+    110,
+    107,
+    62,
+    10,
+    10,
+    111,
+    107,
+    44,
+    32,
+    100,
+    111,
+    110,
+    101,
+    46,
+    257
+   ],
+   "thinking": true,
+   "max_new": 64,
+   "sampling": {},
+   "tools": false,
+   "stream_tools": true,
+   "plain": [],
+   "top": 0,
+   "items": [
+    {
+     "k": 0,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \"h\", \"logprob\": -0.25, \"bytes\": [104], \"top_logprobs\": []}"
+    },
+    {
+     "k": 0,
+     "kind": "event",
+     "event": "reasoning",
+     "text": "h"
+    },
+    {
+     "k": 1,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \"m\", \"logprob\": -0.25, \"bytes\": [109], \"top_logprobs\": []}"
+    },
+    {
+     "k": 1,
+     "kind": "event",
+     "event": "reasoning",
+     "text": "m"
+    },
+    {
+     "k": 2,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \"m\", \"logprob\": -0.25, \"bytes\": [109], \"top_logprobs\": []}"
+    },
+    {
+     "k": 2,
+     "kind": "event",
+     "event": "reasoning",
+     "text": "m"
+    },
+    {
+     "k": 3,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \",\", \"logprob\": -0.25, \"bytes\": [44], \"top_logprobs\": []}"
+    },
+    {
+     "k": 3,
+     "kind": "event",
+     "event": "reasoning",
+     "text": ","
+    },
+    {
+     "k": 4,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \" \", \"logprob\": -0.25, \"bytes\": [32], \"top_logprobs\": []}"
+    },
+    {
+     "k": 4,
+     "kind": "event",
+     "event": "reasoning",
+     "text": " "
+    },
+    {
+     "k": 5,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": []}"
+    },
+    {
+     "k": 5,
+     "kind": "event",
+     "event": "reasoning",
+     "text": "o"
+    },
+    {
+     "k": 6,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \"k\", \"logprob\": -0.25, \"bytes\": [107], \"top_logprobs\": []}"
+    },
+    {
+     "k": 6,
+     "kind": "event",
+     "event": "reasoning",
+     "text": "k"
+    },
+    {
+     "k": 7,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": []}"
+    },
+    {
+     "k": 7,
+     "kind": "event",
+     "event": "reasoning",
+     "text": "\n"
+    },
+    {
+     "k": 18,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": []}"
+    },
+    {
+     "k": 18,
+     "kind": "event",
+     "event": "content",
+     "text": "o"
+    },
+    {
+     "k": 19,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"k\", \"logprob\": -0.25, \"bytes\": [107], \"top_logprobs\": []}"
+    },
+    {
+     "k": 19,
+     "kind": "event",
+     "event": "content",
+     "text": "k"
+    },
+    {
+     "k": 20,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \",\", \"logprob\": -0.25, \"bytes\": [44], \"top_logprobs\": []}"
+    },
+    {
+     "k": 20,
+     "kind": "event",
+     "event": "content",
+     "text": ","
+    },
+    {
+     "k": 21,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \" \", \"logprob\": -0.25, \"bytes\": [32], \"top_logprobs\": []}"
+    },
+    {
+     "k": 21,
+     "kind": "event",
+     "event": "content",
+     "text": " "
+    },
+    {
+     "k": 22,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"d\", \"logprob\": -0.25, \"bytes\": [100], \"top_logprobs\": []}"
+    },
+    {
+     "k": 22,
+     "kind": "event",
+     "event": "content",
+     "text": "d"
+    },
+    {
+     "k": 23,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": []}"
+    },
+    {
+     "k": 23,
+     "kind": "event",
+     "event": "content",
+     "text": "o"
+    },
+    {
+     "k": 24,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110], \"top_logprobs\": []}"
+    },
+    {
+     "k": 24,
+     "kind": "event",
+     "event": "content",
+     "text": "n"
+    },
+    {
+     "k": 25,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": []}"
+    },
+    {
+     "k": 25,
+     "kind": "event",
+     "event": "content",
+     "text": "e"
+    },
+    {
+     "k": 26,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \".\", \"logprob\": -0.25, \"bytes\": [46], \"top_logprobs\": []}"
+    },
+    {
+     "k": 26,
+     "kind": "event",
+     "event": "content",
+     "text": "."
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 28
+   }
+  },
+  {
+   "name": "stop_string",
+   "script": "ok, done.",
+   "ids": [
+    111,
+    107,
+    44,
+    32,
+    100,
+    111,
+    110,
+    101,
+    46,
+    257
+   ],
+   "thinking": false,
+   "max_new": 64,
+   "sampling": {
+    "stop": [
+     " done"
+    ]
+   },
+   "tools": false,
+   "stream_tools": true,
+   "plain": [],
+   "top": 0,
+   "items": [
+    {
+     "k": 0,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": []}"
+    },
+    {
+     "k": 0,
+     "kind": "event",
+     "event": "content",
+     "text": "o"
+    },
+    {
+     "k": 1,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"k\", \"logprob\": -0.25, \"bytes\": [107], \"top_logprobs\": []}"
+    },
+    {
+     "k": 1,
+     "kind": "event",
+     "event": "content",
+     "text": "k"
+    },
+    {
+     "k": 2,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \",\", \"logprob\": -0.25, \"bytes\": [44], \"top_logprobs\": []}"
+    },
+    {
+     "k": 2,
+     "kind": "event",
+     "event": "content",
+     "text": ","
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 8
+   }
+  },
+  {
+   "name": "plain_mismatched_lines",
+   "script": "ok, done.",
+   "ids": [
+    111,
+    107,
+    44,
+    32,
+    100,
+    111,
+    110,
+    101,
+    46,
+    257
+   ],
+   "thinking": false,
+   "max_new": 64,
+   "sampling": {},
+   "tools": false,
+   "stream_tools": true,
+   "plain": [
+    1,
+    4
+   ],
+   "top": 1,
+   "items": [
+    {
+     "k": 0,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": [{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111]}]}"
+    },
+    {
+     "k": 0,
+     "kind": "event",
+     "event": "content",
+     "text": "o"
+    },
+    {
+     "k": 1,
+     "kind": "event",
+     "event": "content",
+     "text": "k"
+    },
+    {
+     "k": 2,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \",\", \"logprob\": -0.25, \"bytes\": [44], \"top_logprobs\": [{\"token\": \",\", \"logprob\": -0.25, \"bytes\": [44]}]}"
+    },
+    {
+     "k": 2,
+     "kind": "event",
+     "event": "content",
+     "text": ","
+    },
+    {
+     "k": 3,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \" \", \"logprob\": -0.25, \"bytes\": [32], \"top_logprobs\": [{\"token\": \" \", \"logprob\": -0.25, \"bytes\": [32]}]}"
+    },
+    {
+     "k": 3,
+     "kind": "event",
+     "event": "content",
+     "text": " "
+    },
+    {
+     "k": 4,
+     "kind": "event",
+     "event": "content",
+     "text": "d"
+    },
+    {
+     "k": 5,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": [{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111]}]}"
+    },
+    {
+     "k": 5,
+     "kind": "event",
+     "event": "content",
+     "text": "o"
+    },
+    {
+     "k": 6,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110], \"top_logprobs\": [{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110]}]}"
+    },
+    {
+     "k": 6,
+     "kind": "event",
+     "event": "content",
+     "text": "n"
+    },
+    {
+     "k": 7,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": [{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101]}]}"
+    },
+    {
+     "k": 7,
+     "kind": "event",
+     "event": "content",
+     "text": "e"
+    },
+    {
+     "k": 8,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \".\", \"logprob\": -0.25, \"bytes\": [46], \"top_logprobs\": [{\"token\": \".\", \"logprob\": -0.25, \"bytes\": [46]}]}"
+    },
+    {
+     "k": 8,
+     "kind": "event",
+     "event": "content",
+     "text": "."
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 10
+   }
+  },
+  {
+   "name": "cut_by_max_new",
+   "script": "hmm, a long thought here",
+   "ids": [
+    104,
+    109,
+    109,
+    44,
+    32,
+    97,
+    32,
+    108,
+    111,
+    110,
+    103,
+    32,
+    116,
+    104,
+    111,
+    117,
+    103,
+    104,
+    116,
+    32,
+    104,
+    101,
+    114,
+    101,
+    257
+   ],
+   "thinking": true,
+   "max_new": 6,
+   "sampling": {},
+   "tools": false,
+   "stream_tools": true,
+   "plain": [],
+   "top": 0,
+   "items": [
+    {
+     "k": 0,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \"h\", \"logprob\": -0.25, \"bytes\": [104], \"top_logprobs\": []}"
+    },
+    {
+     "k": 0,
+     "kind": "event",
+     "event": "reasoning",
+     "text": "h"
+    },
+    {
+     "k": 1,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \"m\", \"logprob\": -0.25, \"bytes\": [109], \"top_logprobs\": []}"
+    },
+    {
+     "k": 1,
+     "kind": "event",
+     "event": "reasoning",
+     "text": "m"
+    },
+    {
+     "k": 2,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \"m\", \"logprob\": -0.25, \"bytes\": [109], \"top_logprobs\": []}"
+    },
+    {
+     "k": 2,
+     "kind": "event",
+     "event": "reasoning",
+     "text": "m"
+    },
+    {
+     "k": 3,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \",\", \"logprob\": -0.25, \"bytes\": [44], \"top_logprobs\": []}"
+    },
+    {
+     "k": 3,
+     "kind": "event",
+     "event": "reasoning",
+     "text": ","
+    },
+    {
+     "k": 4,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \" \", \"logprob\": -0.25, \"bytes\": [32], \"top_logprobs\": []}"
+    },
+    {
+     "k": 4,
+     "kind": "event",
+     "event": "reasoning",
+     "text": " "
+    },
+    {
+     "k": 5,
+     "kind": "logprobs",
+     "channel": "reasoning",
+     "index": null,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": []}"
+    },
+    {
+     "k": 5,
+     "kind": "event",
+     "event": "reasoning",
+     "text": "a"
+    }
+   ],
+   "done": {
+    "finish": "length",
+    "completion_tokens": 6
+   }
+  },
+  {
+   "name": "tool_call_streamed",
+   "script": "Let me check.\n<tool_call>\n<function=search>\n<parameter=q>\n2+2\n</parameter>\n</function>\n</tool_call>",
+   "ids": [
+    76,
+    101,
+    116,
+    32,
+    109,
+    101,
+    32,
+    99,
+    104,
+    101,
+    99,
+    107,
+    46,
+    10,
+    60,
+    116,
+    111,
+    111,
+    108,
+    95,
+    99,
+    97,
+    108,
+    108,
+    62,
+    10,
+    60,
+    102,
+    117,
+    110,
+    99,
+    116,
+    105,
+    111,
+    110,
+    61,
+    115,
+    101,
+    97,
+    114,
+    99,
+    104,
+    62,
+    10,
+    60,
+    112,
+    97,
+    114,
+    97,
+    109,
+    101,
+    116,
+    101,
+    114,
+    61,
+    113,
+    62,
+    10,
+    50,
+    43,
+    50,
+    10,
+    60,
+    47,
+    112,
+    97,
+    114,
+    97,
+    109,
+    101,
+    116,
+    101,
+    114,
+    62,
+    10,
+    60,
+    47,
+    102,
+    117,
+    110,
+    99,
+    116,
+    105,
+    111,
+    110,
+    62,
+    10,
+    60,
+    47,
+    116,
+    111,
+    111,
+    108,
+    95,
+    99,
+    97,
+    108,
+    108,
+    62,
+    257
+   ],
+   "thinking": false,
+   "max_new": 128,
+   "sampling": {},
+   "tools": true,
+   "stream_tools": true,
+   "plain": [],
+   "top": 0,
+   "items": [
+    {
+     "k": 0,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"L\", \"logprob\": -0.25, \"bytes\": [76], \"top_logprobs\": []}"
+    },
+    {
+     "k": 0,
+     "kind": "event",
+     "event": "content",
+     "text": "L"
+    },
+    {
+     "k": 1,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": []}"
+    },
+    {
+     "k": 1,
+     "kind": "event",
+     "event": "content",
+     "text": "e"
+    },
+    {
+     "k": 2,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": []}"
+    },
+    {
+     "k": 2,
+     "kind": "event",
+     "event": "content",
+     "text": "t"
+    },
+    {
+     "k": 3,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \" \", \"logprob\": -0.25, \"bytes\": [32], \"top_logprobs\": []}"
+    },
+    {
+     "k": 3,
+     "kind": "event",
+     "event": "content",
+     "text": " "
+    },
+    {
+     "k": 4,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"m\", \"logprob\": -0.25, \"bytes\": [109], \"top_logprobs\": []}"
+    },
+    {
+     "k": 4,
+     "kind": "event",
+     "event": "content",
+     "text": "m"
+    },
+    {
+     "k": 5,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": []}"
+    },
+    {
+     "k": 5,
+     "kind": "event",
+     "event": "content",
+     "text": "e"
+    },
+    {
+     "k": 6,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \" \", \"logprob\": -0.25, \"bytes\": [32], \"top_logprobs\": []}"
+    },
+    {
+     "k": 6,
+     "kind": "event",
+     "event": "content",
+     "text": " "
+    },
+    {
+     "k": 7,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": []}"
+    },
+    {
+     "k": 7,
+     "kind": "event",
+     "event": "content",
+     "text": "c"
+    },
+    {
+     "k": 8,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"h\", \"logprob\": -0.25, \"bytes\": [104], \"top_logprobs\": []}"
+    },
+    {
+     "k": 8,
+     "kind": "event",
+     "event": "content",
+     "text": "h"
+    },
+    {
+     "k": 9,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": []}"
+    },
+    {
+     "k": 9,
+     "kind": "event",
+     "event": "content",
+     "text": "e"
+    },
+    {
+     "k": 10,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": []}"
+    },
+    {
+     "k": 10,
+     "kind": "event",
+     "event": "content",
+     "text": "c"
+    },
+    {
+     "k": 11,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"k\", \"logprob\": -0.25, \"bytes\": [107], \"top_logprobs\": []}"
+    },
+    {
+     "k": 11,
+     "kind": "event",
+     "event": "content",
+     "text": "k"
+    },
+    {
+     "k": 12,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \".\", \"logprob\": -0.25, \"bytes\": [46], \"top_logprobs\": []}"
+    },
+    {
+     "k": 12,
+     "kind": "event",
+     "event": "content",
+     "text": "."
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"_\", \"logprob\": -0.25, \"bytes\": [95], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"f\", \"logprob\": -0.25, \"bytes\": [102], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"u\", \"logprob\": -0.25, \"bytes\": [117], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"i\", \"logprob\": -0.25, \"bytes\": [105], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"=\", \"logprob\": -0.25, \"bytes\": [61], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"s\", \"logprob\": -0.25, \"bytes\": [115], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"h\", \"logprob\": -0.25, \"bytes\": [104], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": []}"
+    },
+    {
+     "k": 42,
+     "kind": "event",
+     "event": "tool_start",
+     "text": ""
+    },
+    {
+     "k": 42,
+     "kind": "event",
+     "event": "tool_args",
+     "text": "{"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"p\", \"logprob\": -0.25, \"bytes\": [112], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"m\", \"logprob\": -0.25, \"bytes\": [109], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"=\", \"logprob\": -0.25, \"bytes\": [61], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"q\", \"logprob\": -0.25, \"bytes\": [113], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": []}"
+    },
+    {
+     "k": 56,
+     "kind": "event",
+     "event": "tool_args",
+     "text": "\"q\":"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"2\", \"logprob\": -0.25, \"bytes\": [50], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"+\", \"logprob\": -0.25, \"bytes\": [43], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"2\", \"logprob\": -0.25, \"bytes\": [50], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"/\", \"logprob\": -0.25, \"bytes\": [47], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"p\", \"logprob\": -0.25, \"bytes\": [112], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"m\", \"logprob\": -0.25, \"bytes\": [109], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"/\", \"logprob\": -0.25, \"bytes\": [47], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"f\", \"logprob\": -0.25, \"bytes\": [102], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"u\", \"logprob\": -0.25, \"bytes\": [117], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"i\", \"logprob\": -0.25, \"bytes\": [105], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"/\", \"logprob\": -0.25, \"bytes\": [47], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"_\", \"logprob\": -0.25, \"bytes\": [95], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": []}"
+    },
+    {
+     "k": 99,
+     "kind": "event",
+     "event": "tool_args",
+     "text": "\"2+2\""
+    },
+    {
+     "k": 99,
+     "kind": "event",
+     "event": "tool_args",
+     "text": "}"
+    },
+    {
+     "k": 99,
+     "kind": "event",
+     "event": "tool_call",
+     "text": ""
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 100
+   }
+  },
+  {
+   "name": "tool_call_whole",
+   "script": "<tool_call>\n<function=search>\n<parameter=q>\n2+2\n</parameter>\n</function>\n</tool_call>",
+   "ids": [
+    60,
+    116,
+    111,
+    111,
+    108,
+    95,
+    99,
+    97,
+    108,
+    108,
+    62,
+    10,
+    60,
+    102,
+    117,
+    110,
+    99,
+    116,
+    105,
+    111,
+    110,
+    61,
+    115,
+    101,
+    97,
+    114,
+    99,
+    104,
+    62,
+    10,
+    60,
+    112,
+    97,
+    114,
+    97,
+    109,
+    101,
+    116,
+    101,
+    114,
+    61,
+    113,
+    62,
+    10,
+    50,
+    43,
+    50,
+    10,
+    60,
+    47,
+    112,
+    97,
+    114,
+    97,
+    109,
+    101,
+    116,
+    101,
+    114,
+    62,
+    10,
+    60,
+    47,
+    102,
+    117,
+    110,
+    99,
+    116,
+    105,
+    111,
+    110,
+    62,
+    10,
+    60,
+    47,
+    116,
+    111,
+    111,
+    108,
+    95,
+    99,
+    97,
+    108,
+    108,
+    62,
+    257
+   ],
+   "thinking": false,
+   "max_new": 128,
+   "sampling": {},
+   "tools": true,
+   "stream_tools": false,
+   "plain": [],
+   "top": 2,
+   "items": [
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": [{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60]}, {\"token\": \"=\", \"logprob\": -2.25, \"bytes\": [61]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": [{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116]}, {\"token\": \"u\", \"logprob\": -2.25, \"bytes\": [117]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": [{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111]}, {\"token\": \"p\", \"logprob\": -2.25, \"bytes\": [112]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": [{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111]}, {\"token\": \"p\", \"logprob\": -2.25, \"bytes\": [112]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": [{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108]}, {\"token\": \"m\", \"logprob\": -2.25, \"bytes\": [109]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"_\", \"logprob\": -0.25, \"bytes\": [95], \"top_logprobs\": [{\"token\": \"_\", \"logprob\": -0.25, \"bytes\": [95]}, {\"token\": \"`\", \"logprob\": -2.25, \"bytes\": [96]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": [{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99]}, {\"token\": \"d\", \"logprob\": -2.25, \"bytes\": [100]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": [{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97]}, {\"token\": \"b\", \"logprob\": -2.25, \"bytes\": [98]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": [{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108]}, {\"token\": \"m\", \"logprob\": -2.25, \"bytes\": [109]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": [{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108]}, {\"token\": \"m\", \"logprob\": -2.25, \"bytes\": [109]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": [{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62]}, {\"token\": \"?\", \"logprob\": -2.25, \"bytes\": [63]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": [{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10]}, {\"token\": \"\\u000b\", \"logprob\": -2.25, \"bytes\": [11]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": [{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60]}, {\"token\": \"=\", \"logprob\": -2.25, \"bytes\": [61]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"f\", \"logprob\": -0.25, \"bytes\": [102], \"top_logprobs\": [{\"token\": \"f\", \"logprob\": -0.25, \"bytes\": [102]}, {\"token\": \"g\", \"logprob\": -2.25, \"bytes\": [103]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"u\", \"logprob\": -0.25, \"bytes\": [117], \"top_logprobs\": [{\"token\": \"u\", \"logprob\": -0.25, \"bytes\": [117]}, {\"token\": \"v\", \"logprob\": -2.25, \"bytes\": [118]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110], \"top_logprobs\": [{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110]}, {\"token\": \"o\", \"logprob\": -2.25, \"bytes\": [111]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": [{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99]}, {\"token\": \"d\", \"logprob\": -2.25, \"bytes\": [100]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": [{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116]}, {\"token\": \"u\", \"logprob\": -2.25, \"bytes\": [117]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"i\", \"logprob\": -0.25, \"bytes\": [105], \"top_logprobs\": [{\"token\": \"i\", \"logprob\": -0.25, \"bytes\": [105]}, {\"token\": \"j\", \"logprob\": -2.25, \"bytes\": [106]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": [{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111]}, {\"token\": \"p\", \"logprob\": -2.25, \"bytes\": [112]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110], \"top_logprobs\": [{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110]}, {\"token\": \"o\", \"logprob\": -2.25, \"bytes\": [111]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"=\", \"logprob\": -0.25, \"bytes\": [61], \"top_logprobs\": [{\"token\": \"=\", \"logprob\": -0.25, \"bytes\": [61]}, {\"token\": \">\", \"logprob\": -2.25, \"bytes\": [62]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"s\", \"logprob\": -0.25, \"bytes\": [115], \"top_logprobs\": [{\"token\": \"s\", \"logprob\": -0.25, \"bytes\": [115]}, {\"token\": \"t\", \"logprob\": -2.25, \"bytes\": [116]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": [{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101]}, {\"token\": \"f\", \"logprob\": -2.25, \"bytes\": [102]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": [{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97]}, {\"token\": \"b\", \"logprob\": -2.25, \"bytes\": [98]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114], \"top_logprobs\": [{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114]}, {\"token\": \"s\", \"logprob\": -2.25, \"bytes\": [115]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": [{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99]}, {\"token\": \"d\", \"logprob\": -2.25, \"bytes\": [100]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"h\", \"logprob\": -0.25, \"bytes\": [104], \"top_logprobs\": [{\"token\": \"h\", \"logprob\": -0.25, \"bytes\": [104]}, {\"token\": \"i\", \"logprob\": -2.25, \"bytes\": [105]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": [{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62]}, {\"token\": \"?\", \"logprob\": -2.25, \"bytes\": [63]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": [{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10]}, {\"token\": \"\\u000b\", \"logprob\": -2.25, \"bytes\": [11]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": [{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60]}, {\"token\": \"=\", \"logprob\": -2.25, \"bytes\": [61]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"p\", \"logprob\": -0.25, \"bytes\": [112], \"top_logprobs\": [{\"token\": \"p\", \"logprob\": -0.25, \"bytes\": [112]}, {\"token\": \"q\", \"logprob\": -2.25, \"bytes\": [113]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": [{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97]}, {\"token\": \"b\", \"logprob\": -2.25, \"bytes\": [98]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114], \"top_logprobs\": [{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114]}, {\"token\": \"s\", \"logprob\": -2.25, \"bytes\": [115]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": [{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97]}, {\"token\": \"b\", \"logprob\": -2.25, \"bytes\": [98]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"m\", \"logprob\": -0.25, \"bytes\": [109], \"top_logprobs\": [{\"token\": \"m\", \"logprob\": -0.25, \"bytes\": [109]}, {\"token\": \"n\", \"logprob\": -2.25, \"bytes\": [110]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": [{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101]}, {\"token\": \"f\", \"logprob\": -2.25, \"bytes\": [102]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": [{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116]}, {\"token\": \"u\", \"logprob\": -2.25, \"bytes\": [117]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": [{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101]}, {\"token\": \"f\", \"logprob\": -2.25, \"bytes\": [102]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114], \"top_logprobs\": [{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114]}, {\"token\": \"s\", \"logprob\": -2.25, \"bytes\": [115]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"=\", \"logprob\": -0.25, \"bytes\": [61], \"top_logprobs\": [{\"token\": \"=\", \"logprob\": -0.25, \"bytes\": [61]}, {\"token\": \">\", \"logprob\": -2.25, \"bytes\": [62]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"q\", \"logprob\": -0.25, \"bytes\": [113], \"top_logprobs\": [{\"token\": \"q\", \"logprob\": -0.25, \"bytes\": [113]}, {\"token\": \"r\", \"logprob\": -2.25, \"bytes\": [114]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": [{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62]}, {\"token\": \"?\", \"logprob\": -2.25, \"bytes\": [63]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": [{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10]}, {\"token\": \"\\u000b\", \"logprob\": -2.25, \"bytes\": [11]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"2\", \"logprob\": -0.25, \"bytes\": [50], \"top_logprobs\": [{\"token\": \"2\", \"logprob\": -0.25, \"bytes\": [50]}, {\"token\": \"3\", \"logprob\": -2.25, \"bytes\": [51]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"+\", \"logprob\": -0.25, \"bytes\": [43], \"top_logprobs\": [{\"token\": \"+\", \"logprob\": -0.25, \"bytes\": [43]}, {\"token\": \",\", \"logprob\": -2.25, \"bytes\": [44]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"2\", \"logprob\": -0.25, \"bytes\": [50], \"top_logprobs\": [{\"token\": \"2\", \"logprob\": -0.25, \"bytes\": [50]}, {\"token\": \"3\", \"logprob\": -2.25, \"bytes\": [51]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": [{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10]}, {\"token\": \"\\u000b\", \"logprob\": -2.25, \"bytes\": [11]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": [{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60]}, {\"token\": \"=\", \"logprob\": -2.25, \"bytes\": [61]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"/\", \"logprob\": -0.25, \"bytes\": [47], \"top_logprobs\": [{\"token\": \"/\", \"logprob\": -0.25, \"bytes\": [47]}, {\"token\": \"0\", \"logprob\": -2.25, \"bytes\": [48]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"p\", \"logprob\": -0.25, \"bytes\": [112], \"top_logprobs\": [{\"token\": \"p\", \"logprob\": -0.25, \"bytes\": [112]}, {\"token\": \"q\", \"logprob\": -2.25, \"bytes\": [113]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": [{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97]}, {\"token\": \"b\", \"logprob\": -2.25, \"bytes\": [98]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114], \"top_logprobs\": [{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114]}, {\"token\": \"s\", \"logprob\": -2.25, \"bytes\": [115]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": [{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97]}, {\"token\": \"b\", \"logprob\": -2.25, \"bytes\": [98]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"m\", \"logprob\": -0.25, \"bytes\": [109], \"top_logprobs\": [{\"token\": \"m\", \"logprob\": -0.25, \"bytes\": [109]}, {\"token\": \"n\", \"logprob\": -2.25, \"bytes\": [110]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": [{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101]}, {\"token\": \"f\", \"logprob\": -2.25, \"bytes\": [102]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": [{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116]}, {\"token\": \"u\", \"logprob\": -2.25, \"bytes\": [117]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101], \"top_logprobs\": [{\"token\": \"e\", \"logprob\": -0.25, \"bytes\": [101]}, {\"token\": \"f\", \"logprob\": -2.25, \"bytes\": [102]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114], \"top_logprobs\": [{\"token\": \"r\", \"logprob\": -0.25, \"bytes\": [114]}, {\"token\": \"s\", \"logprob\": -2.25, \"bytes\": [115]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": [{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62]}, {\"token\": \"?\", \"logprob\": -2.25, \"bytes\": [63]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": [{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10]}, {\"token\": \"\\u000b\", \"logprob\": -2.25, \"bytes\": [11]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": [{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60]}, {\"token\": \"=\", \"logprob\": -2.25, \"bytes\": [61]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"/\", \"logprob\": -0.25, \"bytes\": [47], \"top_logprobs\": [{\"token\": \"/\", \"logprob\": -0.25, \"bytes\": [47]}, {\"token\": \"0\", \"logprob\": -2.25, \"bytes\": [48]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"f\", \"logprob\": -0.25, \"bytes\": [102], \"top_logprobs\": [{\"token\": \"f\", \"logprob\": -0.25, \"bytes\": [102]}, {\"token\": \"g\", \"logprob\": -2.25, \"bytes\": [103]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"u\", \"logprob\": -0.25, \"bytes\": [117], \"top_logprobs\": [{\"token\": \"u\", \"logprob\": -0.25, \"bytes\": [117]}, {\"token\": \"v\", \"logprob\": -2.25, \"bytes\": [118]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110], \"top_logprobs\": [{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110]}, {\"token\": \"o\", \"logprob\": -2.25, \"bytes\": [111]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": [{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99]}, {\"token\": \"d\", \"logprob\": -2.25, \"bytes\": [100]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": [{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116]}, {\"token\": \"u\", \"logprob\": -2.25, \"bytes\": [117]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"i\", \"logprob\": -0.25, \"bytes\": [105], \"top_logprobs\": [{\"token\": \"i\", \"logprob\": -0.25, \"bytes\": [105]}, {\"token\": \"j\", \"logprob\": -2.25, \"bytes\": [106]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": [{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111]}, {\"token\": \"p\", \"logprob\": -2.25, \"bytes\": [112]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110], \"top_logprobs\": [{\"token\": \"n\", \"logprob\": -0.25, \"bytes\": [110]}, {\"token\": \"o\", \"logprob\": -2.25, \"bytes\": [111]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": [{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62]}, {\"token\": \"?\", \"logprob\": -2.25, \"bytes\": [63]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10], \"top_logprobs\": [{\"token\": \"\\n\", \"logprob\": -0.25, \"bytes\": [10]}, {\"token\": \"\\u000b\", \"logprob\": -2.25, \"bytes\": [11]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60], \"top_logprobs\": [{\"token\": \"<\", \"logprob\": -0.25, \"bytes\": [60]}, {\"token\": \"=\", \"logprob\": -2.25, \"bytes\": [61]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"/\", \"logprob\": -0.25, \"bytes\": [47], \"top_logprobs\": [{\"token\": \"/\", \"logprob\": -0.25, \"bytes\": [47]}, {\"token\": \"0\", \"logprob\": -2.25, \"bytes\": [48]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116], \"top_logprobs\": [{\"token\": \"t\", \"logprob\": -0.25, \"bytes\": [116]}, {\"token\": \"u\", \"logprob\": -2.25, \"bytes\": [117]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": [{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111]}, {\"token\": \"p\", \"logprob\": -2.25, \"bytes\": [112]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111], \"top_logprobs\": [{\"token\": \"o\", \"logprob\": -0.25, \"bytes\": [111]}, {\"token\": \"p\", \"logprob\": -2.25, \"bytes\": [112]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": [{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108]}, {\"token\": \"m\", \"logprob\": -2.25, \"bytes\": [109]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"_\", \"logprob\": -0.25, \"bytes\": [95], \"top_logprobs\": [{\"token\": \"_\", \"logprob\": -0.25, \"bytes\": [95]}, {\"token\": \"`\", \"logprob\": -2.25, \"bytes\": [96]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": [{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99]}, {\"token\": \"d\", \"logprob\": -2.25, \"bytes\": [100]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": [{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97]}, {\"token\": \"b\", \"logprob\": -2.25, \"bytes\": [98]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": [{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108]}, {\"token\": \"m\", \"logprob\": -2.25, \"bytes\": [109]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108], \"top_logprobs\": [{\"token\": \"l\", \"logprob\": -0.25, \"bytes\": [108]}, {\"token\": \"m\", \"logprob\": -2.25, \"bytes\": [109]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "logprobs",
+     "channel": "tool",
+     "index": 0,
+     "entry": "{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62], \"top_logprobs\": [{\"token\": \">\", \"logprob\": -0.25, \"bytes\": [62]}, {\"token\": \"?\", \"logprob\": -2.25, \"bytes\": [63]}]}"
+    },
+    {
+     "k": 85,
+     "kind": "event",
+     "event": "tool_call",
+     "text": ""
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 86
+   }
+  },
+  {
+   "name": "multibyte_answer",
+   "script": "café 日本",
+   "ids": [
+    99,
+    97,
+    102,
+    195,
+    169,
+    32,
+    230,
+    151,
+    165,
+    230,
+    156,
+    172,
+    257
+   ],
+   "thinking": false,
+   "max_new": 64,
+   "sampling": {},
+   "tools": false,
+   "stream_tools": true,
+   "plain": [],
+   "top": 1,
+   "items": [
+    {
+     "k": 0,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99], \"top_logprobs\": [{\"token\": \"c\", \"logprob\": -0.25, \"bytes\": [99]}]}"
+    },
+    {
+     "k": 0,
+     "kind": "event",
+     "event": "content",
+     "text": "c"
+    },
+    {
+     "k": 1,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97], \"top_logprobs\": [{\"token\": \"a\", \"logprob\": -0.25, \"bytes\": [97]}]}"
+    },
+    {
+     "k": 1,
+     "kind": "event",
+     "event": "content",
+     "text": "a"
+    },
+    {
+     "k": 2,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"f\", \"logprob\": -0.25, \"bytes\": [102], \"top_logprobs\": [{\"token\": \"f\", \"logprob\": -0.25, \"bytes\": [102]}]}"
+    },
+    {
+     "k": 2,
+     "kind": "event",
+     "event": "content",
+     "text": "f"
+    },
+    {
+     "k": 4,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189], \"top_logprobs\": [{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189]}]}"
+    },
+    {
+     "k": 4,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189], \"top_logprobs\": [{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189]}]}"
+    },
+    {
+     "k": 4,
+     "kind": "event",
+     "event": "content",
+     "text": "é"
+    },
+    {
+     "k": 5,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \" \", \"logprob\": -0.25, \"bytes\": [32], \"top_logprobs\": [{\"token\": \" \", \"logprob\": -0.25, \"bytes\": [32]}]}"
+    },
+    {
+     "k": 5,
+     "kind": "event",
+     "event": "content",
+     "text": " "
+    },
+    {
+     "k": 8,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189], \"top_logprobs\": [{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189]}]}"
+    },
+    {
+     "k": 8,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189], \"top_logprobs\": [{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189]}]}"
+    },
+    {
+     "k": 8,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189], \"top_logprobs\": [{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189]}]}"
+    },
+    {
+     "k": 8,
+     "kind": "event",
+     "event": "content",
+     "text": "日"
+    },
+    {
+     "k": 11,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189], \"top_logprobs\": [{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189]}]}"
+    },
+    {
+     "k": 11,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189], \"top_logprobs\": [{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189]}]}"
+    },
+    {
+     "k": 11,
+     "kind": "logprobs",
+     "channel": "content",
+     "index": null,
+     "entry": "{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189], \"top_logprobs\": [{\"token\": \"�\", \"logprob\": -0.25, \"bytes\": [239, 191, 189]}]}"
+    },
+    {
+     "k": 11,
+     "kind": "event",
+     "event": "content",
+     "text": "本"
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 13
+   }
+  }
+ ]
+}

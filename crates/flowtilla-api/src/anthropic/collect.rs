@@ -15,12 +15,13 @@
 //! (168-169), and frames with no `message_start` collect into the empty message
 //! the Python builds (155-157 and 165-167).
 //!
-//! Basalt's logprobs - the `lps`, `lps_reasoning` and `lps_tools` accumulations
-//! and the `logprobs` part of the message - have no counterpart here: the
-//! Messages API has none, and a request that asks for them is a followup.
-//!
-//! logprobs: followup (lane D)
+//! Basalt's logprobs are folded from every frame that carries them and appended
+//! to the collected message as its last key, after `timings`.
 
+use std::collections::BTreeMap;
+
+use flowtilla_engine::generate::{LogprobAlt, LogprobEntry};
+use flowtilla_engine::logprob_json::part_json;
 use serde_json::Value;
 
 use crate::anthropic::events::{py_value, Frame};
@@ -56,11 +57,39 @@ pub fn collect(frames: &[Frame]) -> String {
     let mut output_tokens = 0_u64;
     let mut cache_read_input_tokens = 0_u64;
     let mut timings: Option<Value> = None;
+    let mut lps: Option<Vec<LogprobEntry>> = None;
+    let mut lps_reasoning = Vec::new();
+    let mut lps_tools: BTreeMap<u32, Vec<LogprobEntry>> = BTreeMap::new();
+    let mut tool_n = -1_i64;
     for frame in frames {
         // A frame whose data is not JSON is no frame: the writer writes none.
         let Ok(event) = serde_json::from_str::<Value>(&frame.data) else {
             continue;
         };
+        if frame.event == "content_block_start" && event["content_block"]["type"].as_str() == Some("tool_use") {
+            tool_n += 1;
+        }
+        if event.get("logprobs").is_some() {
+            let content = lps.get_or_insert_with(Vec::new);
+            if frame.event == "message_delta" {
+                let part = &event["logprobs"];
+                content.extend(entries(&part["content"]));
+                lps_reasoning.extend(entries(&part["reasoning_content"]));
+                for call in part["tool_calls"].as_array().into_iter().flatten() {
+                    let index = u32::try_from(call["index"].as_u64().unwrap_or_default()).unwrap_or_default();
+                    lps_tools.entry(index).or_default().extend(entries(&call["content"]));
+                }
+            } else {
+                match event["delta"]["type"].as_str() {
+                    Some("text_delta") => content.extend(entries(&event["logprobs"])),
+                    Some("thinking_delta") => lps_reasoning.extend(entries(&event["logprobs"])),
+                    _ => {
+                        let index = u32::try_from(tool_n).unwrap_or_default();
+                        lps_tools.entry(index).or_default().extend(entries(&event["logprobs"]));
+                    }
+                }
+            }
+        }
         match frame.event {
             "message_start" => {
                 let message = &event["message"];
@@ -97,6 +126,10 @@ pub fn collect(frames: &[Frame]) -> String {
         Some(timings) => format!(", \"timings\": {}", py_value(&timings)),
         None => String::new(),
     };
+    let logprobs_text = match lps {
+        Some(content) => format!(", \"logprobs\": {}", part_json(&content, &lps_reasoning, &lps_tools)),
+        None => String::new(),
+    };
     let stop_sequence_text = match stop_sequence {
         Some(text) => py_string(&text),
         None => "null".to_owned(),
@@ -115,8 +148,48 @@ pub fn collect(frames: &[Frame]) -> String {
         stop_sequence_text,
     );
     body.push_str(&timings_text);
+    body.push_str(&logprobs_text);
     body.push('}');
     body
+}
+
+fn entries(value: &Value) -> Vec<LogprobEntry> {
+    value
+        .as_array()
+        .map(|items| items.iter().map(entry).collect())
+        .unwrap_or_default()
+}
+
+fn entry(value: &Value) -> LogprobEntry {
+    LogprobEntry {
+        token: value["token"].as_str().unwrap_or_default().to_owned(),
+        logprob: value["logprob"].as_f64().unwrap_or_default(),
+        bytes: bytes(&value["bytes"]),
+        top_logprobs: value["top_logprobs"]
+            .as_array()
+            .map(|items| items.iter().map(alt).collect())
+            .unwrap_or_default(),
+    }
+}
+
+fn alt(value: &Value) -> LogprobAlt {
+    LogprobAlt {
+        token: value["token"].as_str().unwrap_or_default().to_owned(),
+        logprob: value["logprob"].as_f64().unwrap_or_default(),
+        bytes: bytes(&value["bytes"]),
+    }
+}
+
+fn bytes(value: &Value) -> Vec<u8> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| u8::try_from(item.as_u64().unwrap_or_default()).unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// One `content_block_start`'s block, empty as the stream opens it

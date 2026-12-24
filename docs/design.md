@@ -136,7 +136,7 @@ whose reply cannot be delivered (the receiver is gone) is treated as that turn's
 Writes to the client have a deadline (60 s without progress, the Python's socket timeout, handler.py:158); a client
 that stops reading is cancelled like one that left. The engine session never awaits a per-request channel: each
 request's token channel has a fixed capacity, and a request whose channel is full is cancelled as too slow, so one
-stalled client can never stall the session, the stdout reader or the engine's pipe.
+stalled client can never stall the session, the stdout reader or the engine's pipe. The capacity is a length of time, not of text: one event per decoded token, 4096 events, about 10 s of lag at 400 tok/s (T4.5: 64 events cancelled readers that lagged 0.2 s, and the reply ended with "stop" and no answer). A request cancelled as too slow ends with a 503 "cut off" error, not a finish, so the client knows the reply is incomplete; its request record then says "error" and keeps only the delivered count, because an error terminal carries no usage.
 
 ### 3.3 Supervision
 
@@ -417,6 +417,22 @@ names, and a refusal names the profile by its place in the list (`profiles[0].ar
 P0b: "Basalt v2 config files unchanged").
 
 **Built-in profiles.** A model entry may name one of the four built-in profiles — `llama_server`, `vllm`, `sglang`, `maya` (`flowtilla-config`'s `profiles/*.json`) — without writing a `"profiles"` section. The file's own profile wins when it carries the same name, so a built-in is overridden by redefining it. Flowtilla only: Basalt reads no `"profiles"` section, so there is no Python behaviour to match.
+
+**Capability gate (P3).** Flowtilla only: Python ships no generic child profiles, so there is no Python behaviour to match. A request that asks an `openai_child` engine for a capability its profile's `caps` do not offer is refused before it is forwarded, the same way as a request that names a tool it does not offer (`openai_child::caps::caps_refusal`; a 400 `invalid_request_error`). The checks run in this order:
+- `tools` without `caps.tools`; `tool_choice: "none"` is exempt, since it sends no tools;
+- `response_format` without `caps.grammar`;
+- a request's own GBNF `grammar` or `grammar_schema`, on every child profile, because the OpenAI body has no field for one (the message points to `response_format`). A json_schema grammar counts as the format's own only when the format is json_schema with the same schema;
+- `logprobs` without `caps.logprobs`;
+- image or video parts without `caps.vision`.
+
+The message names the profile, e.g. `tools: the vllm engine profile serving this model does not support tool calls`. A `response_format` the profile can serve is forwarded as OpenAI's own field; a json_schema format gets `"name": "response"` when it has none, since vLLM requires one. The built-in caps are:
+
+| profile | tools | grammar | logprobs | vision |
+| --- | --- | --- | --- | --- |
+| llama_server | yes | yes | yes | no |
+| vllm | no | yes | yes | yes |
+| sglang | yes | yes | yes | yes |
+| maya | yes | no | yes | yes |
 
 **Conversation save (P6.11).** Flowtilla only: Python drives Basalt alone.
 An `openai_child` profile may carry `save` with `save_path` and `restore_path`, both required to start with `/`, contain `{slot}` and carry no other `{...}` placeholder; `bound_s` is 1 to 3600 (default 60), `min_tokens` is 0 or more (default 1024), and a profile with `save` must have `slots`.

@@ -218,6 +218,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
                 cap: 0,
                 n_pass0: 0,
                 pending_ext: Vec::new(),
+                extra_steps: Vec::new(),
                 prompt_len: prompt_len0,
                 raw_ids: Vec::new(), // S1786
                 seg: Vec::new(),     // S1929 (the first pass starts empty)
@@ -254,6 +255,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
     /// the done, in the Python's order.
     pub fn finish(mut self) -> (Vec<Event>, DoneInfo) {
         let mut evs = cut(self.stops.as_mut(), self.parser.finish());
+        let parser_events = evs.len();
         let stop_hit = self.stops.as_ref().is_some_and(|s| s.hit().is_some());
         let finish = if stop_hit && self.finish == "length" {
             "stop".to_string()
@@ -272,6 +274,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
             stop_sequence,
             stop_hit,
             tool_calls_whole: self.tally.whole(),
+            parser_events,
         };
         (evs, done)
     }

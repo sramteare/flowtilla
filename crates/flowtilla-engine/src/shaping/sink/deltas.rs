@@ -11,7 +11,6 @@
 //! them without the spaces).
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 
 use flowtilla_models::parse::{Event, EventKind};
 
@@ -117,7 +116,7 @@ fn py_dumps(value: &serde_json::Value) -> String {
                 flowtilla_models::pyfmt::repr(number.as_f64().unwrap_or(f64::NAN))
             }
         }
-        serde_json::Value::String(text) => json_string(text),
+        serde_json::Value::String(text) => crate::logprob_json::json_string(text),
         serde_json::Value::Array(items) => {
             let parts: Vec<String> = items.iter().map(py_dumps).collect();
             format!("[{}]", parts.join(", "))
@@ -125,34 +124,9 @@ fn py_dumps(value: &serde_json::Value) -> String {
         serde_json::Value::Object(map) => {
             let parts: Vec<String> = map
                 .iter()
-                .map(|(key, item)| format!("{}: {}", json_string(key), py_dumps(item)))
+                .map(|(key, item)| format!("{}: {}", crate::logprob_json::json_string(key), py_dumps(item)))
                 .collect();
             format!("{{{}}}", parts.join(", "))
         }
     }
-}
-
-/// Python `json.dumps` of a string with `ensure_ascii=False`: the minimal
-/// escapes (`"`, `\`, the six short controls, other controls as `\u00xx`),
-/// every other character as itself.
-fn json_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{c:04x}", c = c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }

@@ -145,6 +145,8 @@ routes = [
   "routes::live",
   "routes::turn",
 ]
+# T4.5: the chat route's written-reply check reads the turn's `End` (and its tests the error map's `running`).
+"routes::chat::written" = ["routes::error_map", "routes::turn"]
 "routes::messages" = [
   "routes::body",
   "routes::error_map",
@@ -195,6 +197,15 @@ routes = [
   "routes::live",
   "routes::turn",
   "model_text",
+]
+# P3-kobold: KoboldCpp's routes reuse util's raw front (`raw_front`) and the
+# text routes' front (`text_front`), handler -> handler-helper as chat -> turn.
+"routes::kobold" = [
+  "routes::body",
+  "routes::error_map",
+  "routes::live",
+  "routes::turn",
+  "routes::util",
 ]
 
 # `gates` is a shared helper (the Python's `_authorized`, `_foreign_page`,

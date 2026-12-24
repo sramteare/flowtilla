@@ -74,6 +74,9 @@ openai = ["errors"]
 # reaches no sibling: a streamed frame does not read the request or the
 # collected body.
 "openai::sse" = ["errors"]
+# P3-kobold: `openai::kobold` is the KoboldCpp generate body going down; it
+# reuses `openai::request`'s sampling, grammar and stop checks.
+"openai::kobold" = ["openai::request"]
 # P4.1: `documents` is the port of serve/api/documents.py (document parts to text
 # items) the three request translations expand content with. It reaches nothing
 # in the crate: a leaf helper, like `errors`.

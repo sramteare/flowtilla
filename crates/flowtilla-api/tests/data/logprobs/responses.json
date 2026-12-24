@@ -1,0 +1,1709 @@
+{
+ "cases": [
+  {
+   "name": "answer_only",
+   "want_lp": true,
+   "thinking": false,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "Hi",
+        "logprob": -0.25,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": [
+         {
+          "token": "Hi",
+          "logprob": -0.25,
+          "bytes": [
+           72,
+           105
+          ]
+         },
+         {
+          "token": "Hey",
+          "logprob": -1.5e-05,
+          "bytes": [
+           72,
+           101,
+           121
+          ]
+         }
+        ]
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "Hi",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": " thére",
+        "logprob": -2.0,
+        "bytes": [
+         32,
+         116,
+         104,
+         195,
+         169,
+         114,
+         101
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       " thére",
+       null
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "Hi",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "Hi",
+        "logprob": -0.25,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": [
+         {
+          "token": "Hi",
+          "logprob": -0.25,
+          "bytes": [
+           72,
+           105
+          ]
+         },
+         {
+          "token": "Hey",
+          "logprob": -1.5e-05,
+          "bytes": [
+           72,
+           101,
+           121
+          ]
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "content": " thére",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": " thére",
+        "logprob": -2.0,
+        "bytes": [
+         32,
+         116,
+         104,
+         195,
+         169,
+         114,
+         101
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 2
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "_logprobs": 0,
+    "include": [
+     "message.output_text.logprobs"
+    ]
+   },
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"in_progress\", \"role\": \"assistant\", \"content\": []}}"
+    ],
+    [
+     "response.content_part.added",
+     "{\"type\": \"response.content_part.added\", \"sequence_number\": 3, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 4, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"Hi\", \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105], \"top_logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105]}, {\"token\": \"Hey\", \"logprob\": -1.5e-05, \"bytes\": [72, 101, 121]}]}]}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 5, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"delta\": \" thére\", \"logprobs\": [{\"token\": \" thére\", \"logprob\": -2.0, \"bytes\": [32, 116, 104, 195, 169, 114, 101], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.output_text.done",
+     "{\"type\": \"response.output_text.done\", \"sequence_number\": 6, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"text\": \"Hi thére\", \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105], \"top_logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105]}, {\"token\": \"Hey\", \"logprob\": -1.5e-05, \"bytes\": [72, 101, 121]}]}, {\"token\": \" thére\", \"logprob\": -2.0, \"bytes\": [32, 116, 104, 195, 169, 114, 101], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.content_part.done",
+     "{\"type\": \"response.content_part.done\", \"sequence_number\": 7, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"Hi thére\", \"annotations\": [], \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105], \"top_logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105]}, {\"token\": \"Hey\", \"logprob\": -1.5e-05, \"bytes\": [72, 101, 121]}]}, {\"token\": \" thére\", \"logprob\": -2.0, \"bytes\": [32, 116, 104, 195, 169, 114, 101], \"top_logprobs\": []}]}}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 8, \"output_index\": 0, \"item\": {\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi thére\", \"annotations\": [], \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105], \"top_logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105]}, {\"token\": \"Hey\", \"logprob\": -1.5e-05, \"bytes\": [72, 101, 121]}]}, {\"token\": \" thére\", \"logprob\": -2.0, \"bytes\": [32, 116, 104, 195, 169, 114, 101], \"top_logprobs\": []}]}]}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 9, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi thére\", \"annotations\": [], \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105], \"top_logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105]}, {\"token\": \"Hey\", \"logprob\": -1.5e-05, \"bytes\": [72, 101, 121]}]}, {\"token\": \" thére\", \"logprob\": -2.0, \"bytes\": [32, 116, 104, 195, 169, 114, 101], \"top_logprobs\": []}]}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 2, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 5}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}}"
+    ]
+   ],
+   "collect": "{\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi thére\", \"annotations\": [], \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105], \"top_logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.25, \"bytes\": [72, 105]}, {\"token\": \"Hey\", \"logprob\": -1.5e-05, \"bytes\": [72, 101, 121]}]}, {\"token\": \" thére\", \"logprob\": -2.0, \"bytes\": [32, 116, 104, 195, 169, 114, 101], \"top_logprobs\": []}]}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 2, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 5}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}"
+  },
+  {
+   "name": "answer_only_off",
+   "want_lp": false,
+   "thinking": false,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [],
+     "steps": [
+      [
+       "content",
+       "Hi",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [],
+     "steps": [
+      [
+       "content",
+       " thére",
+       null
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "Hi",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": []
+    },
+    {
+     "content": " thére",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": []
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 2
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt"
+   },
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"in_progress\", \"role\": \"assistant\", \"content\": []}}"
+    ],
+    [
+     "response.content_part.added",
+     "{\"type\": \"response.content_part.added\", \"sequence_number\": 3, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 4, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"Hi\", \"logprobs\": []}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 5, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"delta\": \" thére\", \"logprobs\": []}"
+    ],
+    [
+     "response.output_text.done",
+     "{\"type\": \"response.output_text.done\", \"sequence_number\": 6, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"text\": \"Hi thére\", \"logprobs\": []}"
+    ],
+    [
+     "response.content_part.done",
+     "{\"type\": \"response.content_part.done\", \"sequence_number\": 7, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"Hi thére\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 8, \"output_index\": 0, \"item\": {\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi thére\", \"annotations\": [], \"logprobs\": []}]}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 9, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi thére\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 2, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 5}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}}"
+    ]
+   ],
+   "collect": "{\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi thére\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 2, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 5}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}"
+  },
+  {
+   "name": "think_answer_two_calls",
+   "want_lp": true,
+   "thinking": true,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "reasoning",
+       null,
+       {
+        "token": "hm",
+        "logprob": -0.5,
+        "bytes": [
+         104,
+         109
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "reasoning",
+       "hm",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "Hi",
+        "logprob": -0.5,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "Hi",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": []
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": ">",
+        "logprob": -2.0,
+        "bytes": [
+         62
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_call",
+       "",
+       {
+        "id": "call_a",
+        "name": "read",
+        "arguments": {
+         "path": "x"
+        }
+       }
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       1,
+       {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_call",
+       "",
+       {
+        "id": "call_b",
+        "name": "bash",
+        "arguments": {
+         "cmd": "ls"
+        }
+       }
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "hm",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "reasoning",
+       "index": null,
+       "entry": {
+        "token": "hm",
+        "logprob": -0.5,
+        "bytes": [
+         104,
+         109
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "Hi",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "Hi",
+        "logprob": -0.5,
+        "bytes": [
+         72,
+         105
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_a",
+       "name": "read",
+       "arguments": "{\"path\": \"x\"}"
+      }
+     ],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": ">",
+        "logprob": -2.0,
+        "bytes": [
+         62
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 1,
+       "id": "call_b",
+       "name": "bash",
+       "arguments": "{\"cmd\": \"ls\"}"
+      }
+     ],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 1,
+       "entry": {
+        "token": "<call",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         99,
+         97,
+         108,
+         108
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 6
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "_logprobs": 0,
+    "include": [
+     "message.output_text.logprobs"
+    ]
+   },
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"in_progress\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"\"}], \"logprobs\": []}}"
+    ],
+    [
+     "response.reasoning_text.delta",
+     "{\"type\": \"response.reasoning_text.delta\", \"sequence_number\": 3, \"item_id\": \"rs_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"hm\", \"logprobs\": [{\"token\": \"hm\", \"logprob\": -0.5, \"bytes\": [104, 109], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.reasoning_text.done",
+     "{\"type\": \"response.reasoning_text.done\", \"sequence_number\": 4, \"item_id\": \"rs_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"text\": \"hm\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"hm\"}], \"logprobs\": [{\"token\": \"hm\", \"logprob\": -0.5, \"bytes\": [104, 109], \"top_logprobs\": []}]}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 6, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"in_progress\", \"role\": \"assistant\", \"content\": []}}"
+    ],
+    [
+     "response.content_part.added",
+     "{\"type\": \"response.content_part.added\", \"sequence_number\": 7, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 8, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"delta\": \"Hi\", \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.5, \"bytes\": [72, 105], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.output_text.done",
+     "{\"type\": \"response.output_text.done\", \"sequence_number\": 9, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"text\": \"Hi\", \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.5, \"bytes\": [72, 105], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.content_part.done",
+     "{\"type\": \"response.content_part.done\", \"sequence_number\": 10, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"Hi\", \"annotations\": [], \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.5, \"bytes\": [72, 105], \"top_logprobs\": []}]}}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 11, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi\", \"annotations\": [], \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.5, \"bytes\": [72, 105], \"top_logprobs\": []}]}]}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 12, \"output_index\": 2, \"item\": {\"id\": \"fc_00000000000000000000000000000002\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"\", \"logprobs\": []}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 13, \"item_id\": \"fc_00000000000000000000000000000002\", \"output_index\": 2, \"delta\": \"{\\\"path\\\": \\\"x\\\"}\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 14, \"item_id\": \"fc_00000000000000000000000000000002\", \"output_index\": 2, \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 15, \"output_index\": 2, \"item\": {\"id\": \"fc_00000000000000000000000000000002\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\", \"logprobs\": [{\"token\": \"<call\", \"logprob\": -0.5, \"bytes\": [60, 99, 97, 108, 108], \"top_logprobs\": []}, {\"token\": \">\", \"logprob\": -2.0, \"bytes\": [62], \"top_logprobs\": []}]}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 16, \"output_index\": 3, \"item\": {\"id\": \"fc_00000000000000000000000000000003\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_b\", \"name\": \"bash\", \"arguments\": \"\", \"logprobs\": []}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 17, \"item_id\": \"fc_00000000000000000000000000000003\", \"output_index\": 3, \"delta\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 18, \"item_id\": \"fc_00000000000000000000000000000003\", \"output_index\": 3, \"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 19, \"output_index\": 3, \"item\": {\"id\": \"fc_00000000000000000000000000000003\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_b\", \"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\", \"logprobs\": [{\"token\": \"<call\", \"logprob\": -0.5, \"bytes\": [60, 99, 97, 108, 108], \"top_logprobs\": []}]}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 20, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"hm\"}], \"logprobs\": [{\"token\": \"hm\", \"logprob\": -0.5, \"bytes\": [104, 109], \"top_logprobs\": []}]}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi\", \"annotations\": [], \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.5, \"bytes\": [72, 105], \"top_logprobs\": []}]}]}, {\"id\": \"fc_00000000000000000000000000000002\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\", \"logprobs\": [{\"token\": \"<call\", \"logprob\": -0.5, \"bytes\": [60, 99, 97, 108, 108], \"top_logprobs\": []}, {\"token\": \">\", \"logprob\": -2.0, \"bytes\": [62], \"top_logprobs\": []}]}, {\"id\": \"fc_00000000000000000000000000000003\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_b\", \"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\", \"logprobs\": [{\"token\": \"<call\", \"logprob\": -0.5, \"bytes\": [60, 99, 97, 108, 108], \"top_logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 6, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 9}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}}"
+    ]
+   ],
+   "collect": "{\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"hm\"}], \"logprobs\": [{\"token\": \"hm\", \"logprob\": -0.5, \"bytes\": [104, 109], \"top_logprobs\": []}]}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi\", \"annotations\": [], \"logprobs\": [{\"token\": \"Hi\", \"logprob\": -0.5, \"bytes\": [72, 105], \"top_logprobs\": []}]}]}, {\"id\": \"fc_00000000000000000000000000000002\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\", \"logprobs\": [{\"token\": \"<call\", \"logprob\": -0.5, \"bytes\": [60, 99, 97, 108, 108], \"top_logprobs\": []}, {\"token\": \">\", \"logprob\": -2.0, \"bytes\": [62], \"top_logprobs\": []}]}, {\"id\": \"fc_00000000000000000000000000000003\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_b\", \"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\", \"logprobs\": [{\"token\": \"<call\", \"logprob\": -0.5, \"bytes\": [60, 99, 97, 108, 108], \"top_logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 6, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 9}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}"
+  },
+  {
+   "name": "think_answer_two_calls_off",
+   "want_lp": false,
+   "thinking": true,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [],
+     "steps": [
+      [
+       "reasoning",
+       "hm",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [],
+     "steps": [
+      [
+       "content",
+       "Hi",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [],
+     "steps": []
+    },
+    {
+     "lp": [],
+     "steps": [
+      [
+       "tool_call",
+       "",
+       {
+        "id": "call_a",
+        "name": "read",
+        "arguments": {
+         "path": "x"
+        }
+       }
+      ]
+     ]
+    },
+    {
+     "lp": [],
+     "steps": [
+      [
+       "tool_call",
+       "",
+       {
+        "id": "call_b",
+        "name": "bash",
+        "arguments": {
+         "cmd": "ls"
+        }
+       }
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "hm",
+     "tool_calls": [],
+     "lp": []
+    },
+    {
+     "content": "Hi",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": []
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": []
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_a",
+       "name": "read",
+       "arguments": "{\"path\": \"x\"}"
+      }
+     ],
+     "lp": []
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 1,
+       "id": "call_b",
+       "name": "bash",
+       "arguments": "{\"cmd\": \"ls\"}"
+      }
+     ],
+     "lp": []
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 6
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt"
+   },
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"in_progress\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"\"}]}}"
+    ],
+    [
+     "response.reasoning_text.delta",
+     "{\"type\": \"response.reasoning_text.delta\", \"sequence_number\": 3, \"item_id\": \"rs_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"hm\"}"
+    ],
+    [
+     "response.reasoning_text.done",
+     "{\"type\": \"response.reasoning_text.done\", \"sequence_number\": 4, \"item_id\": \"rs_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"text\": \"hm\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"hm\"}]}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 6, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"in_progress\", \"role\": \"assistant\", \"content\": []}}"
+    ],
+    [
+     "response.content_part.added",
+     "{\"type\": \"response.content_part.added\", \"sequence_number\": 7, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 8, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"delta\": \"Hi\", \"logprobs\": []}"
+    ],
+    [
+     "response.output_text.done",
+     "{\"type\": \"response.output_text.done\", \"sequence_number\": 9, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"text\": \"Hi\", \"logprobs\": []}"
+    ],
+    [
+     "response.content_part.done",
+     "{\"type\": \"response.content_part.done\", \"sequence_number\": 10, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"Hi\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 11, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi\", \"annotations\": [], \"logprobs\": []}]}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 12, \"output_index\": 2, \"item\": {\"id\": \"fc_00000000000000000000000000000002\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 13, \"item_id\": \"fc_00000000000000000000000000000002\", \"output_index\": 2, \"delta\": \"{\\\"path\\\": \\\"x\\\"}\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 14, \"item_id\": \"fc_00000000000000000000000000000002\", \"output_index\": 2, \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 15, \"output_index\": 2, \"item\": {\"id\": \"fc_00000000000000000000000000000002\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 16, \"output_index\": 3, \"item\": {\"id\": \"fc_00000000000000000000000000000003\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_b\", \"name\": \"bash\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 17, \"item_id\": \"fc_00000000000000000000000000000003\", \"output_index\": 3, \"delta\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 18, \"item_id\": \"fc_00000000000000000000000000000003\", \"output_index\": 3, \"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 19, \"output_index\": 3, \"item\": {\"id\": \"fc_00000000000000000000000000000003\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_b\", \"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 20, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"hm\"}]}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi\", \"annotations\": [], \"logprobs\": []}]}, {\"id\": \"fc_00000000000000000000000000000002\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}, {\"id\": \"fc_00000000000000000000000000000003\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_b\", \"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 6, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 9}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}}"
+    ]
+   ],
+   "collect": "{\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"hm\"}]}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi\", \"annotations\": [], \"logprobs\": []}]}, {\"id\": \"fc_00000000000000000000000000000002\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}, {\"id\": \"fc_00000000000000000000000000000003\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_b\", \"name\": \"bash\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 6, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 9}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}"
+  },
+  {
+   "name": "held_tokens_then_text",
+   "want_lp": true,
+   "thinking": false,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [],
+     "steps": []
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "a",
+        "logprob": -0.5,
+        "bytes": [
+         97
+        ],
+        "top_logprobs": []
+       }
+      ],
+      [
+       "content",
+       null,
+       {
+        "token": "b",
+        "logprob": -0.5,
+        "bytes": [
+         98
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "ab",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [],
+     "steps": [
+      [
+       "content",
+       "c",
+       null
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": []
+    },
+    {
+     "content": "ab",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "a",
+        "logprob": -0.5,
+        "bytes": [
+         97
+        ],
+        "top_logprobs": []
+       }
+      },
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "b",
+        "logprob": -0.5,
+        "bytes": [
+         98
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "c",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": []
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 3
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "_logprobs": 0,
+    "include": [
+     "message.output_text.logprobs"
+    ]
+   },
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"in_progress\", \"role\": \"assistant\", \"content\": []}}"
+    ],
+    [
+     "response.content_part.added",
+     "{\"type\": \"response.content_part.added\", \"sequence_number\": 3, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 4, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"ab\", \"logprobs\": [{\"token\": \"a\", \"logprob\": -0.5, \"bytes\": [97], \"top_logprobs\": []}, {\"token\": \"b\", \"logprob\": -0.5, \"bytes\": [98], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 5, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"c\", \"logprobs\": []}"
+    ],
+    [
+     "response.output_text.done",
+     "{\"type\": \"response.output_text.done\", \"sequence_number\": 6, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"text\": \"abc\", \"logprobs\": [{\"token\": \"a\", \"logprob\": -0.5, \"bytes\": [97], \"top_logprobs\": []}, {\"token\": \"b\", \"logprob\": -0.5, \"bytes\": [98], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.content_part.done",
+     "{\"type\": \"response.content_part.done\", \"sequence_number\": 7, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"abc\", \"annotations\": [], \"logprobs\": [{\"token\": \"a\", \"logprob\": -0.5, \"bytes\": [97], \"top_logprobs\": []}, {\"token\": \"b\", \"logprob\": -0.5, \"bytes\": [98], \"top_logprobs\": []}]}}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 8, \"output_index\": 0, \"item\": {\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"abc\", \"annotations\": [], \"logprobs\": [{\"token\": \"a\", \"logprob\": -0.5, \"bytes\": [97], \"top_logprobs\": []}, {\"token\": \"b\", \"logprob\": -0.5, \"bytes\": [98], \"top_logprobs\": []}]}]}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 9, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"abc\", \"annotations\": [], \"logprobs\": [{\"token\": \"a\", \"logprob\": -0.5, \"bytes\": [97], \"top_logprobs\": []}, {\"token\": \"b\", \"logprob\": -0.5, \"bytes\": [98], \"top_logprobs\": []}]}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 3, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 6}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}}"
+    ]
+   ],
+   "collect": "{\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"abc\", \"annotations\": [], \"logprobs\": [{\"token\": \"a\", \"logprob\": -0.5, \"bytes\": [97], \"top_logprobs\": []}, {\"token\": \"b\", \"logprob\": -0.5, \"bytes\": [98], \"top_logprobs\": []}]}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 3, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 6}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}"
+  },
+  {
+   "name": "residual_at_finish",
+   "want_lp": true,
+   "thinking": true,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "reasoning",
+       null,
+       {
+        "token": "r1",
+        "logprob": -0.5,
+        "bytes": [
+         114,
+         49
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "reasoning",
+       "r1",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "c1",
+        "logprob": -0.5,
+        "bytes": [
+         99,
+         49
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "c1",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "reasoning",
+       null,
+       {
+        "token": "r2",
+        "logprob": -0.5,
+        "bytes": [
+         114,
+         50
+        ],
+        "top_logprobs": []
+       }
+      ],
+      [
+       "content",
+       null,
+       {
+        "token": "c2",
+        "logprob": -0.5,
+        "bytes": [
+         99,
+         50
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [],
+     "final": true
+    }
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "r1",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "reasoning",
+       "index": null,
+       "entry": {
+        "token": "r1",
+        "logprob": -0.5,
+        "bytes": [
+         114,
+         49
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "c1",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "c1",
+        "logprob": -0.5,
+        "bytes": [
+         99,
+         49
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "reasoning",
+       "index": null,
+       "entry": {
+        "token": "r2",
+        "logprob": -0.5,
+        "bytes": [
+         114,
+         50
+        ],
+        "top_logprobs": []
+       }
+      },
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "c2",
+        "logprob": -0.5,
+        "bytes": [
+         99,
+         50
+        ],
+        "top_logprobs": []
+       }
+      }
+     ],
+     "final": true
+    }
+   ],
+   "done": {
+    "finish": "length",
+    "completion_tokens": 4
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "_logprobs": 0,
+    "include": [
+     "message.output_text.logprobs"
+    ]
+   },
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"in_progress\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"\"}], \"logprobs\": []}}"
+    ],
+    [
+     "response.reasoning_text.delta",
+     "{\"type\": \"response.reasoning_text.delta\", \"sequence_number\": 3, \"item_id\": \"rs_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"r1\", \"logprobs\": [{\"token\": \"r1\", \"logprob\": -0.5, \"bytes\": [114, 49], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.reasoning_text.done",
+     "{\"type\": \"response.reasoning_text.done\", \"sequence_number\": 4, \"item_id\": \"rs_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"text\": \"r1\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"r1\"}], \"logprobs\": [{\"token\": \"r1\", \"logprob\": -0.5, \"bytes\": [114, 49], \"top_logprobs\": []}]}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 6, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"in_progress\", \"role\": \"assistant\", \"content\": []}}"
+    ],
+    [
+     "response.content_part.added",
+     "{\"type\": \"response.content_part.added\", \"sequence_number\": 7, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 8, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"delta\": \"c1\", \"logprobs\": [{\"token\": \"c1\", \"logprob\": -0.5, \"bytes\": [99, 49], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 9, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"delta\": \"\", \"logprobs\": [{\"token\": \"c2\", \"logprob\": -0.5, \"bytes\": [99, 50], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.output_text.done",
+     "{\"type\": \"response.output_text.done\", \"sequence_number\": 10, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"text\": \"c1\", \"logprobs\": [{\"token\": \"c1\", \"logprob\": -0.5, \"bytes\": [99, 49], \"top_logprobs\": []}, {\"token\": \"c2\", \"logprob\": -0.5, \"bytes\": [99, 50], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.content_part.done",
+     "{\"type\": \"response.content_part.done\", \"sequence_number\": 11, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"c1\", \"annotations\": [], \"logprobs\": [{\"token\": \"c1\", \"logprob\": -0.5, \"bytes\": [99, 49], \"top_logprobs\": []}, {\"token\": \"c2\", \"logprob\": -0.5, \"bytes\": [99, 50], \"top_logprobs\": []}]}}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 12, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"incomplete\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"c1\", \"annotations\": [], \"logprobs\": [{\"token\": \"c1\", \"logprob\": -0.5, \"bytes\": [99, 49], \"top_logprobs\": []}, {\"token\": \"c2\", \"logprob\": -0.5, \"bytes\": [99, 50], \"top_logprobs\": []}]}]}}"
+    ],
+    [
+     "response.incomplete",
+     "{\"type\": \"response.incomplete\", \"sequence_number\": 13, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"incomplete\", \"background\": false, \"error\": null, \"incomplete_details\": {\"reason\": \"max_output_tokens\"}, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"r1\"}], \"logprobs\": [{\"token\": \"r1\", \"logprob\": -0.5, \"bytes\": [114, 49], \"top_logprobs\": []}, {\"token\": \"r2\", \"logprob\": -0.5, \"bytes\": [114, 50], \"top_logprobs\": []}]}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"incomplete\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"c1\", \"annotations\": [], \"logprobs\": [{\"token\": \"c1\", \"logprob\": -0.5, \"bytes\": [99, 49], \"top_logprobs\": []}, {\"token\": \"c2\", \"logprob\": -0.5, \"bytes\": [99, 50], \"top_logprobs\": []}]}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 4, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 7}, \"user\": null, \"metadata\": {}}}"
+    ]
+   ],
+   "collect": "{\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"incomplete\", \"background\": false, \"error\": null, \"incomplete_details\": {\"reason\": \"max_output_tokens\"}, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"r1\"}], \"logprobs\": [{\"token\": \"r1\", \"logprob\": -0.5, \"bytes\": [114, 49], \"top_logprobs\": []}, {\"token\": \"r2\", \"logprob\": -0.5, \"bytes\": [114, 50], \"top_logprobs\": []}]}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"incomplete\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"c1\", \"annotations\": [], \"logprobs\": [{\"token\": \"c1\", \"logprob\": -0.5, \"bytes\": [99, 49], \"top_logprobs\": []}, {\"token\": \"c2\", \"logprob\": -0.5, \"bytes\": [99, 50], \"top_logprobs\": []}]}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 4, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 7}, \"user\": null, \"metadata\": {}}"
+  },
+  {
+   "name": "streamed_call",
+   "want_lp": true,
+   "thinking": false,
+   "stream": true,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": "<s>",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         115,
+         62
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_start",
+       "",
+       {
+        "id": "call_a",
+        "name": "read"
+       }
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": "{",
+        "logprob": -0.5,
+        "bytes": [
+         123
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_args",
+       "{\"path\": \"x\"}",
+       {
+        "id": "call_a"
+       }
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": "}",
+        "logprob": -0.5,
+        "bytes": [
+         125
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "tool_call",
+       "",
+       {
+        "id": "call_a",
+        "name": "read",
+        "arguments": {
+         "path": "x"
+        }
+       }
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "tool",
+       0,
+       {
+        "token": "</s>",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         47,
+         115,
+         62
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [],
+     "final": true
+    }
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_a",
+       "name": "read",
+       "arguments": ""
+      }
+     ],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": "<s>",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         115,
+         62
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"path\": \"x\"}"
+      }
+     ],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": "{",
+        "logprob": -0.5,
+        "bytes": [
+         123
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": "}",
+        "logprob": -0.5,
+        "bytes": [
+         125
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "tool",
+       "index": 0,
+       "entry": {
+        "token": "</s>",
+        "logprob": -0.5,
+        "bytes": [
+         60,
+         47,
+         115,
+         62
+        ],
+        "top_logprobs": []
+       }
+      }
+     ],
+     "final": true
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 5
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "_logprobs": 0,
+    "include": [
+     "message.output_text.logprobs"
+    ]
+   },
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"\", \"logprobs\": []}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 3, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"{\\\"path\\\": \\\"x\\\"}\", \"logprobs\": [{\"token\": \"<s>\", \"logprob\": -0.5, \"bytes\": [60, 115, 62], \"top_logprobs\": []}, {\"token\": \"{\", \"logprob\": -0.5, \"bytes\": [123], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 4, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\", \"logprobs\": [{\"token\": \"<s>\", \"logprob\": -0.5, \"bytes\": [60, 115, 62], \"top_logprobs\": []}, {\"token\": \"{\", \"logprob\": -0.5, \"bytes\": [123], \"top_logprobs\": []}, {\"token\": \"}\", \"logprob\": -0.5, \"bytes\": [125], \"top_logprobs\": []}]}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 6, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\", \"logprobs\": [{\"token\": \"<s>\", \"logprob\": -0.5, \"bytes\": [60, 115, 62], \"top_logprobs\": []}, {\"token\": \"{\", \"logprob\": -0.5, \"bytes\": [123], \"top_logprobs\": []}, {\"token\": \"}\", \"logprob\": -0.5, \"bytes\": [125], \"top_logprobs\": []}, {\"token\": \"</s>\", \"logprob\": -0.5, \"bytes\": [60, 47, 115, 62], \"top_logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 8}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}}"
+    ]
+   ],
+   "collect": "{\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"read\", \"arguments\": \"{\\\"path\\\": \\\"x\\\"}\", \"logprobs\": [{\"token\": \"<s>\", \"logprob\": -0.5, \"bytes\": [60, 115, 62], \"top_logprobs\": []}, {\"token\": \"{\", \"logprob\": -0.5, \"bytes\": [123], \"top_logprobs\": []}, {\"token\": \"}\", \"logprob\": -0.5, \"bytes\": [125], \"top_logprobs\": []}, {\"token\": \"</s>\", \"logprob\": -0.5, \"bytes\": [60, 47, 115, 62], \"top_logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 8}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}"
+  },
+  {
+   "name": "reasoning_then_content_same_token",
+   "want_lp": true,
+   "thinking": true,
+   "stream": false,
+   "tokens": [
+    {
+     "lp": [
+      [
+       "reasoning",
+       null,
+       {
+        "token": "x",
+        "logprob": -0.5,
+        "bytes": [
+         120
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "reasoning",
+       "x",
+       null
+      ],
+      [
+       "content",
+       "y",
+       null
+      ]
+     ]
+    },
+    {
+     "lp": [
+      [
+       "content",
+       null,
+       {
+        "token": "z",
+        "logprob": -0.5,
+        "bytes": [
+         122
+        ],
+        "top_logprobs": []
+       }
+      ]
+     ],
+     "steps": [
+      [
+       "content",
+       "z",
+       null
+      ]
+     ]
+    }
+   ],
+   "deltas": [
+    {
+     "content": "y",
+     "reasoning": "x",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "reasoning",
+       "index": null,
+       "entry": {
+        "token": "x",
+        "logprob": -0.5,
+        "bytes": [
+         120
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    },
+    {
+     "content": "z",
+     "reasoning": "",
+     "tool_calls": [],
+     "lp": [
+      {
+       "channel": "content",
+       "index": null,
+       "entry": {
+        "token": "z",
+        "logprob": -0.5,
+        "bytes": [
+         122
+        ],
+        "top_logprobs": []
+       }
+      }
+     ]
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 2
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "_logprobs": 0,
+    "include": [
+     "message.output_text.logprobs"
+    ]
+   },
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"in_progress\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"\"}], \"logprobs\": []}}"
+    ],
+    [
+     "response.reasoning_text.delta",
+     "{\"type\": \"response.reasoning_text.delta\", \"sequence_number\": 3, \"item_id\": \"rs_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"x\", \"logprobs\": [{\"token\": \"x\", \"logprob\": -0.5, \"bytes\": [120], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.reasoning_text.done",
+     "{\"type\": \"response.reasoning_text.done\", \"sequence_number\": 4, \"item_id\": \"rs_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"text\": \"x\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"x\"}], \"logprobs\": [{\"token\": \"x\", \"logprob\": -0.5, \"bytes\": [120], \"top_logprobs\": []}]}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 6, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"in_progress\", \"role\": \"assistant\", \"content\": []}}"
+    ],
+    [
+     "response.content_part.added",
+     "{\"type\": \"response.content_part.added\", \"sequence_number\": 7, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 8, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"delta\": \"y\", \"logprobs\": []}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 9, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"delta\": \"z\", \"logprobs\": [{\"token\": \"z\", \"logprob\": -0.5, \"bytes\": [122], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.output_text.done",
+     "{\"type\": \"response.output_text.done\", \"sequence_number\": 10, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"text\": \"yz\", \"logprobs\": [{\"token\": \"z\", \"logprob\": -0.5, \"bytes\": [122], \"top_logprobs\": []}]}"
+    ],
+    [
+     "response.content_part.done",
+     "{\"type\": \"response.content_part.done\", \"sequence_number\": 11, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"yz\", \"annotations\": [], \"logprobs\": [{\"token\": \"z\", \"logprob\": -0.5, \"bytes\": [122], \"top_logprobs\": []}]}}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 12, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"yz\", \"annotations\": [], \"logprobs\": [{\"token\": \"z\", \"logprob\": -0.5, \"bytes\": [122], \"top_logprobs\": []}]}]}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 13, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"x\"}], \"logprobs\": [{\"token\": \"x\", \"logprob\": -0.5, \"bytes\": [120], \"top_logprobs\": []}]}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"yz\", \"annotations\": [], \"logprobs\": [{\"token\": \"z\", \"logprob\": -0.5, \"bytes\": [122], \"top_logprobs\": []}]}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 2, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 5}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}}"
+    ]
+   ],
+   "collect": "{\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"rs_00000000000000000000000000000000\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"x\"}], \"logprobs\": [{\"token\": \"x\", \"logprob\": -0.5, \"bytes\": [120], \"top_logprobs\": []}]}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"yz\", \"annotations\": [], \"logprobs\": [{\"token\": \"z\", \"logprob\": -0.5, \"bytes\": [122], \"top_logprobs\": []}]}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 2, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 5}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}"
+  },
+  {
+   "name": "no_tokens",
+   "want_lp": true,
+   "thinking": false,
+   "stream": false,
+   "tokens": [],
+   "deltas": [],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 0
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "_logprobs": 0,
+    "include": [
+     "message.output_text.logprobs"
+    ]
+   },
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 2, \"response\": {\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 0, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 3}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}}"
+    ]
+   ],
+   "collect": "{\"id\": \"resp_test\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 3, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 0, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 3}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000000}"
+  }
+ ]
+}

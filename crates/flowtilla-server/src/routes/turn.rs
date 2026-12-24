@@ -445,8 +445,8 @@ const RELEASE_WAIT: Duration = Duration::from_secs(5);
 /// released the request. The release means the remaining events are already
 /// buffered, so this bounds only a pathological stream.
 const TRAIL_READ: Duration = Duration::from_secs(2);
-/// The SSE frame channel's depth, the same 64 the token channel carries
-/// ([`TOKEN_CHANNEL_CAPACITY`][flowtilla_engine::generate::TOKEN_CHANNEL_CAPACITY]).
+/// The SSE frame channel's depth. The driver awaits it (it never drops a frame), so unlike the
+/// token channel it needs no slack for a reader's hiccups.
 const FRAME_CHANNEL: usize = 64;
 
 /// What an answer needs to name itself: the generation the lease ran under,

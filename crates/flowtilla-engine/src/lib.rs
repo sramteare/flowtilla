@@ -15,6 +15,7 @@ pub mod fake;
 pub mod fake_api;
 pub mod family;
 pub mod generate;
+pub mod logprob_json;
 pub mod media;
 pub mod mock;
 pub mod openai_child;
