@@ -186,6 +186,16 @@ pub struct Placement {
     pub gpu_mode: Option<GpuMode>,
 }
 
+/// How a model's engine sizes its RAM when it starts (P6.13, no Python counterpart).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RamSizing {
+    /// It takes a fixed amount: a load is refused unless its measured need fits (rule R4.6).
+    #[default]
+    Fixed,
+    /// It sizes its RAM to what is free (Basalt's expert tier): only RAM under the floor refuses it.
+    ToFree,
+}
+
 /// A model: what the queue, the residents and the round-robin are keyed by
 /// (T1, T12, P1).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,6 +261,10 @@ pub struct Model {
     /// residents and from being evicted by another's grow. `true` by default;
     /// read only when `Config::grow_evict_idle` is on.
     pub grow_evict: bool,
+    /// Whether this model's engine sizes its RAM to what is free when it starts (Basalt's expert tier
+    /// does), so a load may start with less RAM than its measured need (P6.13, no Python counterpart:
+    /// the Python refuses such a load). `RamSizing::Fixed` by default; the start-up sets it for Basalt models.
+    pub ram_sizing: RamSizing,
 }
 
 /// One model's totals reset in flight (TM10b-2a M2, [`Core::totals_resets`]).
@@ -300,6 +314,7 @@ impl Model {
             vram_budget_mib: None,
             kind: flowtilla_config::schema::ModelKind::Chat,
             grow_evict: true,
+            ram_sizing: RamSizing::Fixed,
         }
     }
 }

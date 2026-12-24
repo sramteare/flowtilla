@@ -230,6 +230,7 @@ pub fn make_room(
     // op table, so nothing may keep borrowing the model while it does.
     let target_name = target.name.clone();
     let replicas = target.replicas.clone();
+    let sizes_itself = target.ram_sizing == crate::core::state::RamSizing::ToFree;
     // Step 1: the replicas of the model this load brings up with weights. A wake
     // is not a weights load (R4.2), and a replica already loaded adds nothing.
     let loading: Vec<ReplicaId> = replicas
@@ -292,6 +293,22 @@ pub fn make_room(
     // Refuse first: with nothing left to end, or with every victim ended and the
     // need still under the floor, stop here having evicted nothing more (R4.6).
     if victims.is_empty() || available + held + credit - need < floor {
+        // P6.13 (no Python counterpart): an engine that sizes its RAM to what is free starts on what
+        // is there, so only RAM under the floor refuses it. Parked models are still ended above when
+        // ending them can fit the whole need.
+        if sizes_itself && available + credit >= floor {
+            return (
+                Room::Go,
+                vec![Effect::Log {
+                    line: format!(
+                        "{target_name} loads with {} MiB available (floor {} MiB) although it measured up to {} MiB: its engine sizes its RAM to what is free",
+                        clamped(available),
+                        core.config.ram_floor_mib,
+                        clamped(need)
+                    ),
+                }],
+            );
+        }
         return (
             Room::Refuse {
                 error: Outcome::RamShort {

@@ -336,6 +336,17 @@ impl Setup {
         }
     }
 
+    /// Mark `model`'s engine as one that sizes its RAM to what is free (P6.13): its load is not refused
+    /// for a measured need larger than what is available, only for RAM under the floor. Call before
+    /// [`Setup::spawn`].
+    pub fn sizes_ram_to_free(&mut self, model: ModelId) {
+        if let Some(staged) = self.core.staged.get_mut(&model) {
+            staged.entry.ram_sizing = crate::core::state::RamSizing::ToFree;
+        } else if let Some(entry) = self.core.models.get_mut(&model) {
+            entry.ram_sizing = crate::core::state::RamSizing::ToFree;
+        }
+    }
+
     /// The model's accounted requests so far (TM10b-2a): the `requests` its
     /// totals file restored (basalt @ 0db0a4faa serve/service.py 310-311), the
     /// seed of [`Model::requests_done`](crate::core::state::Model::requests_done),
