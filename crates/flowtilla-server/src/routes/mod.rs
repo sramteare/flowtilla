@@ -465,6 +465,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         cfg: Arc::new(cfg),
         startup,
     };
+    #[rustfmt::skip]
     let app = mount_responses(
         Router::new()
             .route("/health", get(status::health))
@@ -515,7 +516,8 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
             .route(
                 "/v1/completions",
                 gated_post!(post(util::completions), drain::DrainKind::Completions, drain, shared),
-            ),
+            )
+            .route("/api/v1/generate", gated_post!(post(kobold::generate), drain::DrainKind::Completions, drain, shared)),
         &shared,
     )
     .route("/tokenize", post(util::tokenize))

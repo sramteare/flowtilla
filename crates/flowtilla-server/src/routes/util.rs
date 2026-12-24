@@ -204,15 +204,19 @@ pub(crate) async fn completions(State(shared): State<Shared>, req: Request) -> R
     }
 }
 
-/// Everything before the engine is asked: the gates, the body, the model, the
-/// translation and the three figures the writer needs and the translation did
-/// not keep (`prompt`, `suffix`, `echo`), plus whether the answer is streamed.
-/// `Err` is the answer to send instead.
-///
-/// The order is Python's: the model is resolved in `do_POST` (795-812) before
-/// `_completions` runs, so its 404 outranks the `prompt` 400 the translation
-/// raises (863-867).
-async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat, bool), Response> {
+/// What a raw route reads before its own translation (`/v1/completions` and
+/// `KoboldCpp`'s generate routes alike, `serve/handler.py` 795-812): the gates,
+/// the JSON body, the `raw_model_optional` model and the session key.
+pub(super) struct RawFront {
+    pub(super) fields: Map<String, Value>,
+    pub(super) model: ModelId,
+    pub(super) headers: Vec<(String, String)>,
+    pub(super) connection: super::turn::Connection,
+    pub(super) session_key: Option<String>,
+}
+
+/// [`RawFront`] of a request, or the answer to send instead.
+pub(super) async fn raw_front(shared: &Shared, req: Request) -> Result<RawFront, Response> {
     let path = req.uri().path().to_string();
     let (parts, body) = req.into_parts();
     // MV1b slice 1: the connection's peer and headers, read before the body
@@ -224,9 +228,8 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat,
     let headers = turn::header_pairs(&parts.headers);
     let req = Request::from_parts(parts, body);
     let fields = turn::json_chat_body(req, shared.cfg.max_payload).await?;
-    // Truthiness, not a strict bool, as the chat route reads it
-    // (`serve/handler.py:1411, 1427` `bool(req.get("stream"))`).
-    let streamed = fields.get("stream").is_some_and(truthy);
+    // The model is resolved in `do_POST` (795-812) before the translation runs,
+    // so its 404 outranks the translation's 400.
     let model = raw_optional_model(shared, &fields).await?;
     // The session affinity key, read exactly as the chat route reads it: the
     // key rides the engine request, the join weighs itself on its digest.
@@ -235,55 +238,74 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat,
         &shared.cfg.session_headers,
         Some(&Value::Object(fields.clone())),
     );
-    let session = session_key.as_ref().map(|key| session_digest(key));
+    Ok(RawFront {
+        fields,
+        model,
+        headers,
+        connection,
+        session_key,
+    })
+}
+
+/// The translation and the three figures the writer needs and the translation
+/// did not keep (`prompt`, `suffix`, `echo`), plus whether the answer is
+/// streamed. `Err` is the answer to send instead.
+async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat, bool), Response> {
+    let front = raw_front(shared, req).await?;
+    // Truthiness, not a strict bool, as the chat route reads it
+    // (`serve/handler.py:1411, 1427` `bool(req.get("stream"))`).
+    let streamed = front.fields.get("stream").is_some_and(truthy);
+    let session = front.session_key.as_ref().map(|key| session_digest(key));
     // The raw session string, for the live registry's `answer_now` lookup
     // (Python `LiveRequest.session`): the translation takes the affinity
     // key below by value, so the string is kept beside its digest.
-    let session_text = session_key.clone();
+    let session_text = front.session_key.clone();
     // The whole translation (`serve/handler.py:1388-1408`); a refusal is the 400
     // `invalid_request_error` of 863-867, before anything joins or streams.
-    let defaults = shared.cfg.chat_defaults_of(model);
-    let mut gen_request = match completions_request(&fields, session_key, &defaults, shared.cfg.gbnf_grammar) {
-        Ok(request) => request,
-        Err(message) => {
-            return Err(json_response(
-                StatusCode::BAD_REQUEST,
-                &err_body("invalid_request_error", &message),
-            ))
-        }
-    };
+    let defaults = shared.cfg.chat_defaults_of(front.model);
+    let mut gen_request =
+        match completions_request(&front.fields, front.session_key, &defaults, shared.cfg.gbnf_grammar) {
+            Ok(request) => request,
+            Err(message) => {
+                return Err(json_response(
+                    StatusCode::BAD_REQUEST,
+                    &err_body("invalid_request_error", &message),
+                ))
+            }
+        };
     // MV1b slice 1: the per-connection image access and the model's video
     // budget ride the request to the engine (the raw path's `prepare` takes
     // `image_access` the same way, `serve/handler.py` 1418-1430).
-    super::turn::stamp_media(&shared.cfg, &mut gen_request, model, &connection);
+    super::turn::stamp_media(&shared.cfg, &mut gen_request, front.model, &front.connection);
     // The translation has checked these three, so reading them cannot fail:
     // `prompt` is a string or the one string of a list of one (1388-1394),
     // `suffix` a string or nothing (1398-1400) and `echo` truthy (1401). The
     // writer holds them to shape the reply around the prompt.
-    let prompt = match fields.get("prompt") {
+    let prompt = match front.fields.get("prompt") {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(items)) => items.first().and_then(Value::as_str).unwrap_or_default().to_string(),
         _ => String::new(),
     };
-    let suffix = fields
+    let suffix = front
+        .fields
         .get("suffix")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let echo = fields.get("echo").is_some_and(truthy);
+    let echo = front.fields.get("echo").is_some_and(truthy);
     // `_died`'s restart hint rides a death only while the router runs, so the
     // format reads `stopping` off the handle each time it words an error
     // (messages.rs 92).
     let handle = shared.handle.clone();
     Ok((
         Ask {
-            model,
+            model: front.model,
             // The join is weighed on the raw prompt text, Python's
             // `_take_turn(..., prompt=prompt)` (`serve/handler.py:1411`).
             prefix: pool_prefix(None, &prompt),
             gen_request,
             session,
-            client_id: super::live::client_request_id(&headers),
+            client_id: super::live::client_request_id(&front.headers),
             session_text,
             thinking: None,
             track_thinking: false,
