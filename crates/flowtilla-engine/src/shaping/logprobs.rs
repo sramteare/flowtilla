@@ -1,8 +1,12 @@
+//! Port of basalt @ 0db0a4faa `serve/api/logprobs.py` 57-159.
+//! `entry` and `Channels` sort each generated token's logprobs entry into
+//! the thinking, the answer, or a tool call.
 use super::detok::ShapeTok;
 use super::parse_seam::PState;
 use crate::generate::{ChannelEntry, LogprobAlt, LogprobEntry, LpChannel};
 use flowtilla_models::parse::{py_strip, Event, EventKind};
 
+/// Builds one token's logprobs entry (basalt @ 0db0a4faa serve/api/logprobs.py 57-64).
 pub fn entry<T: ShapeTok + ?Sized>(tok: &T, id: u32, lp: f64, alts: &[(i64, f64)]) -> LogprobEntry {
     fn one<T: ShapeTok + ?Sized>(tok: &T, id: u32, lp: f64) -> LogprobAlt {
         let raw = tok.token_bytes(id).unwrap_or_else(|| tok.decode(&[id]).into_bytes());
@@ -28,6 +32,7 @@ pub fn entry<T: ShapeTok + ?Sized>(tok: &T, id: u32, lp: f64, alts: &[(i64, f64)
     }
 }
 
+/// Tokens that delimit parser states without being emitted (basalt @ 0db0a4faa serve/api/logprobs.py 76-80).
 const BETWEEN_TOKENS: [&str; 7] = [
     "<|message_model|>",
     "<|content_thinking|>",
@@ -38,6 +43,7 @@ const BETWEEN_TOKENS: [&str; 7] = [
     "<|content_model_end_sampling|>",
 ];
 
+/// Sorts generated-token logprobs entries into thinking, answer, or tool-call channels (basalt @ 0db0a4faa serve/api/logprobs.py 83-159).
 pub struct Channels {
     thinking: bool,
     pending: Vec<LogprobEntry>,
@@ -49,6 +55,7 @@ pub struct Channels {
 
 impl Channels {
     #[must_use]
+    /// Creates a channel sorter (basalt @ 0db0a4faa serve/api/logprobs.py 83-159).
     pub fn new(thinking: bool) -> Self {
         Self {
             thinking,
@@ -60,6 +67,7 @@ impl Channels {
         }
     }
 
+    /// Drops entries belonging to a parser tag (basalt @ 0db0a4faa serve/api/logprobs.py 92-100).
     fn drop_tag(&mut self, entry: Option<&LogprobEntry>) {
         if entry.is_some_and(|entry| entry.token.starts_with('<')) {
             return;
@@ -71,6 +79,7 @@ impl Channels {
         self.pending.clear();
     }
 
+    /// Sorts one generated token's entry using the parser states and cut events (basalt @ 0db0a4faa serve/api/logprobs.py 102-134).
     pub fn token(
         &mut self,
         entry: Option<LogprobEntry>,
@@ -136,6 +145,7 @@ impl Channels {
         out
     }
 
+    /// Flushes the final parser events (basalt @ 0db0a4faa serve/api/logprobs.py 136-147).
     pub fn finish(&mut self, evs: &[Event]) -> Vec<ChannelEntry> {
         let shows = showing_events(evs);
         if !shows.is_empty() {
@@ -156,10 +166,12 @@ impl Channels {
         }
     }
 
+    /// Clears entries awaiting a channel (basalt @ 0db0a4faa serve/api/logprobs.py 83-159).
     pub fn clear_pending(&mut self) {
         self.pending.clear();
     }
 
+    /// Flushes pending entries to their channel (basalt @ 0db0a4faa serve/api/logprobs.py 149-159).
     fn flush(&mut self, kind: EventKind, index: Option<u32>) -> Vec<ChannelEntry> {
         let channel = match kind {
             EventKind::Reasoning => LpChannel::Reasoning,

@@ -833,6 +833,10 @@ pub struct Delta {
     pub tool_calls: Vec<ToolCallDelta>,
     /// The tokens' logprobs, when the request asked for them.
     pub logprobs: Vec<TokenLogprob>,
+    /// The generated tokens' logprob entries, each with the text it belongs to, in the order
+    /// `Service.run` yields its `(\"logprobs\", (channel, entry, index))` items (basalt @ 0db0a4faa
+    /// serve/service.py 2017-2021, 2231-2233, 2370-2374): empty unless the request asked for logprobs.
+    pub lp: Vec<ChannelEntry>,
     /// The engine's prompt read time at the first delivered token, in ms: set
     /// only on the FIRST Delta that carries a token or text (Python's `_note`,
     /// basalt @ 0db0a4faa `serve/service.py` 1637-1643), `None` on every other
