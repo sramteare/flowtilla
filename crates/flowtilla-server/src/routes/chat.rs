@@ -41,7 +41,8 @@ use flowtilla_api::openai::request::{
 };
 use flowtilla_api::openai::response::{completion_body, completion_id, openai_finish, usage_json, Collected};
 use flowtilla_api::openai::sse::{chunk, finish_chunk, usage_chunk};
-use flowtilla_engine::generate::{Delta, FinishReason, Usage};
+use flowtilla_engine::generate::{Delta, FinishReason, LogprobEntry, LpChannel, Usage};
+use flowtilla_engine::logprob_json::part_json;
 use flowtilla_router::api::TurnId;
 use serde_json::Value;
 
@@ -69,6 +70,7 @@ pub(crate) async fn chat_completions(State(shared): State<Shared>, req: Request)
     let handle = shared.handle.clone();
     let format: Arc<dyn Format> = Arc::new(ChatFormat {
         include_usage,
+        want_lp: ask.gen_request.logprobs.is_some(),
         stopping: Arc::new(move || handle.stopping()),
     });
     if streamed {
@@ -243,6 +245,8 @@ struct ChatFormat {
     /// `stream_options.include_usage`: whether a streamed answer ends with
     /// `OpenAI`'s usage-only chunk (`serve/api/openai.py` 33-44).
     include_usage: bool,
+    /// Whether the request asked for logprobs (`openai.py` 63).
+    want_lp: bool,
     /// Whether the router is stopping, for `_died`'s words.
     stopping: error_map::Stopping,
 }
@@ -258,11 +262,18 @@ impl Format for ChatFormat {
     fn writer(&self, meta: Meta) -> Box<dyn super::turn::AnswerWriter> {
         Box::new(ChatAnswer {
             include_usage: self.include_usage,
+            want_lp: self.want_lp,
             stopping: Arc::clone(&self.stopping),
             meta,
             content: String::new(),
             reasoning: String::new(),
             calls: BTreeMap::new(),
+            lps: Vec::new(),
+            lps_reasoning: Vec::new(),
+            lps_tools: BTreeMap::new(),
+            all_lps: Vec::new(),
+            all_lps_reasoning: Vec::new(),
+            all_lps_tools: BTreeMap::new(),
             finished: BTreeSet::new(),
             end: super::turn::End {
                 finish_reason: FinishReason::Stop,
@@ -316,6 +327,16 @@ struct ChatAnswer {
     /// `stream_options.include_usage`: whether a streamed answer ends with
     /// `OpenAI`'s usage-only chunk (`serve/api/openai.py` 33-44).
     include_usage: bool,
+    /// Whether the request asked for logprobs (`openai.py` 63).
+    want_lp: bool,
+    /// Entries not yet sent with a chunk, by channel (`openai.py` 64-66).
+    lps: Vec<LogprobEntry>,
+    lps_reasoning: Vec<LogprobEntry>,
+    lps_tools: BTreeMap<u32, Vec<LogprobEntry>>,
+    /// All entries, for the collected body (`openai.py` 211-216).
+    all_lps: Vec<LogprobEntry>,
+    all_lps_reasoning: Vec<LogprobEntry>,
+    all_lps_tools: BTreeMap<u32, Vec<LogprobEntry>>,
     /// Whether the router is stopping, for `_died`'s words on a mid-stream
     /// failure.
     stopping: error_map::Stopping,
@@ -391,6 +412,7 @@ impl super::turn::AnswerWriter for ChatAnswer {
                 self.meta.created,
                 r#"{"role": "assistant", "content": ""}"#,
                 "null",
+                None,
             )
         )]
     }
@@ -404,9 +426,11 @@ impl super::turn::AnswerWriter for ChatAnswer {
     /// index, id, `type` and name, the continuations carry index and argument
     /// pieces. Every fragment is merged into the call's state either way.
     fn delta(&mut self, delta: &Delta) -> Vec<String> {
+        self.record_lp(delta);
         let mut frames = Vec::new();
         if !delta.reasoning.is_empty() {
             self.reasoning.push_str(&delta.reasoning);
+            let logprobs = self.take_part(false);
             frames.push(format!(
                 "data: {}\n\n",
                 chunk(
@@ -415,11 +439,13 @@ impl super::turn::AnswerWriter for ChatAnswer {
                     self.meta.created,
                     &format!("{{\"reasoning_content\": {}}}", q(&delta.reasoning)),
                     "null",
+                    logprobs.as_deref(),
                 )
             ));
         }
         if !delta.content.is_empty() {
             self.content.push_str(&delta.content);
+            let logprobs = self.take_part(true);
             frames.push(format!(
                 "data: {}\n\n",
                 chunk(
@@ -428,6 +454,7 @@ impl super::turn::AnswerWriter for ChatAnswer {
                     self.meta.created,
                     &format!("{{\"content\": {}}}", q(&delta.content)),
                     "null",
+                    logprobs.as_deref(),
                 )
             ));
         }
@@ -495,9 +522,17 @@ impl super::turn::AnswerWriter for ChatAnswer {
                     q(&frag.arguments),
                 )
             };
+            let logprobs = self.take_part(false);
             frames.push(format!(
                 "data: {}\n\n",
-                chunk(&self.meta.id, &self.meta.model, self.meta.created, &fragment, "null")
+                chunk(
+                    &self.meta.id,
+                    &self.meta.model,
+                    self.meta.created,
+                    &fragment,
+                    "null",
+                    logprobs.as_deref(),
+                )
             ));
         }
         frames
@@ -537,7 +572,23 @@ impl super::turn::AnswerWriter for ChatAnswer {
         } else {
             usage_json(&end.usage)
         };
-        let mut frames = vec![format!(
+        let mut frames = Vec::new();
+        if self.want_lp && self.has_pending() {
+            let logprobs = self.take_part(false);
+            frames.push(format!(
+                "data: {}\n\n",
+                chunk(
+                    &self.meta.id,
+                    &self.meta.model,
+                    self.meta.created,
+                    "{}",
+                    "null",
+                    logprobs.as_deref(),
+                )
+            ));
+        }
+        let logprobs = self.take_part(true);
+        frames.push(format!(
             "data: {}\n\n",
             finish_chunk(
                 &self.meta.id,
@@ -545,8 +596,9 @@ impl super::turn::AnswerWriter for ChatAnswer {
                 self.meta.created,
                 openai_finish(end.finish_reason),
                 &finish_usage,
+                logprobs.as_deref(),
             )
-        )];
+        ));
         if self.include_usage {
             frames.push(format!(
                 "data: {}\n\n",
@@ -603,6 +655,9 @@ impl super::turn::AnswerWriter for ChatAnswer {
     /// call the output ended inside (`serve/api/openai.py` 201-203).
     fn collected(&mut self) -> String {
         let tool_calls = self.tool_calls_json();
+        let logprobs = self
+            .want_lp
+            .then(|| part_json(&self.all_lps, &self.all_lps_reasoning, &self.all_lps_tools));
         completion_body(
             &self.meta.id,
             &self.meta.model,
@@ -612,6 +667,7 @@ impl super::turn::AnswerWriter for ChatAnswer {
                 reasoning: &self.reasoning,
                 tool_calls: &tool_calls,
                 finish: openai_finish(self.end.finish_reason),
+                logprobs: logprobs.as_deref(),
                 usage: self.end.usage,
                 timings: self.end.timings,
             },
@@ -620,6 +676,41 @@ impl super::turn::AnswerWriter for ChatAnswer {
 }
 
 impl ChatAnswer {
+    fn record_lp(&mut self, delta: &Delta) {
+        for item in &delta.lp {
+            let entry = item.entry.clone();
+            match &item.channel {
+                LpChannel::Content => {
+                    self.lps.push(entry.clone());
+                    self.all_lps.push(entry);
+                }
+                LpChannel::Reasoning => {
+                    self.lps_reasoning.push(entry.clone());
+                    self.all_lps_reasoning.push(entry);
+                }
+                LpChannel::Tool(index) => {
+                    self.lps_tools.entry(*index).or_default().push(entry.clone());
+                    self.all_lps_tools.entry(*index).or_default().push(entry);
+                }
+            }
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.lps.is_empty() || !self.lps_reasoning.is_empty() || !self.lps_tools.is_empty()
+    }
+
+    fn take_part(&mut self, content_frame: bool) -> Option<String> {
+        if !self.want_lp || (!content_frame && !self.has_pending()) {
+            return None;
+        }
+        let part = part_json(&self.lps, &self.lps_reasoning, &self.lps_tools);
+        self.lps.clear();
+        self.lps_reasoning.clear();
+        self.lps_tools.clear();
+        Some(part)
+    }
+
     /// The `tool_calls` array of the collected body, or empty for none - the
     /// body then omits the key (`serve/api/openai.py` 198-199: `if calls:`).
     ///
@@ -655,6 +746,10 @@ impl ChatAnswer {
 }
 
 #[cfg(test)]
+#[path = "chat_lp_tests.rs"]
+mod lp_tests;
+
+#[cfg(test)]
 mod restart_hint_tests {
     use super::super::error_map::{
         assert_died_words, assert_non_death_keeps_its_hint, non_death_bad_request, running, Stopping, RESTART_HINT,
@@ -667,6 +762,7 @@ mod restart_hint_tests {
     fn chat(stopping: Stopping) -> ChatFormat {
         ChatFormat {
             include_usage: false,
+            want_lp: false,
             stopping,
         }
     }

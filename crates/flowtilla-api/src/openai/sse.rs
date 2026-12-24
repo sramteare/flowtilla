@@ -13,10 +13,13 @@ pub const DONE_FRAME: &str = "data: [DONE]\n\n";
 
 /// One `chat.completion.chunk`, in the Python's key order
 /// (`serve/api/openai.py` 70-78). `delta` and `finish` are JSON fragments.
+/// `logprobs` is the Python `logprobs_part` JSON text, inserted after
+/// `finish_reason` when present.
 #[must_use]
-pub fn chunk(id: &str, model: &str, created: u64, delta: &str, finish: &str) -> String {
+pub fn chunk(id: &str, model: &str, created: u64, delta: &str, finish: &str, logprobs: Option<&str>) -> String {
+    let logprobs = logprobs.map_or_else(String::new, |part| format!(", \"logprobs\": {part}"));
     format!(
-        "{{\"id\": {}, \"object\": {}, \"created\": {}, \"model\": {}, \"choices\": [{{\"index\": 0, \"delta\": {}, \"finish_reason\": {}}}]}}",
+        "{{\"id\": {}, \"object\": {}, \"created\": {}, \"model\": {}, \"choices\": [{{\"index\": 0, \"delta\": {}, \"finish_reason\": {}{logprobs}}}]}}",
         py_string(id),
         py_string("chat.completion.chunk"),
         created,
@@ -30,11 +33,20 @@ pub fn chunk(id: &str, model: &str, created: u64, delta: &str, finish: &str) -> 
 /// null `usage` where the stream ends with a usage-only chunk instead
 /// (`serve/api/openai.py` 151-155: `last["usage"] = None if include_usage else
 /// usage`). `usage_json` is [`flowtilla_api::openai::response::usage_json`]'s
-/// text or the literal `null`.
+/// text or the literal `null`. `logprobs` follows `finish_reason` in the
+/// choice, as in `serve/api/openai.py` 70-78 and 146-148.
 #[must_use]
-pub fn finish_chunk(id: &str, model: &str, created: u64, finish: &str, usage_json: &str) -> String {
+pub fn finish_chunk(
+    id: &str,
+    model: &str,
+    created: u64,
+    finish: &str,
+    usage_json: &str,
+    logprobs: Option<&str>,
+) -> String {
+    let logprobs = logprobs.map_or_else(String::new, |part| format!(", \"logprobs\": {part}"));
     format!(
-        "{{\"id\": {}, \"object\": {}, \"created\": {created}, \"model\": {}, \"choices\": [{{\"index\": 0, \"delta\": {{}}, \"finish_reason\": {}}}], \"usage\": {usage_json}}}",
+        "{{\"id\": {}, \"object\": {}, \"created\": {created}, \"model\": {}, \"choices\": [{{\"index\": 0, \"delta\": {{}}, \"finish_reason\": {}{logprobs}}}], \"usage\": {usage_json}}}",
         py_string(id),
         py_string("chat.completion.chunk"),
         py_string(model),
