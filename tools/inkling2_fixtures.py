@@ -394,6 +394,10 @@ def _parser_cases():
     for k, text in enumerate(not_calls):
         add(f"not_a_call_{k}", text, tools=CALLS.TOOLS, widths=W)
     add("json_cut_off", '{"name":"edit_file","arguments":{"path":"a', tools=CALLS.TOOLS, widths=(None,))
+    add("rename_header_vs_json", HEADER + "header" + TOOL_JSON + '{"name":"json","args":{}}' + END,
+        tools=[{"name": "header"}, {"name": "json"}], widths=(None, 1, 3))
+    add("tool_error_block", HEADER + INK.TOOL_ERROR + "oops" + END, tools=[{"name": "header"}], widths=(None, 1, 3))
+    add("tool_text_block", HEADER + INK.TOOL_TEXT + "text" + END, tools=[{"name": "header"}], widths=(None, 1, 3))
 
     opener_pairs = (
         ("<tool_call>", " tags in prose without angle brackets"),

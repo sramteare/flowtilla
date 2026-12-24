@@ -125268,6 +125268,860 @@
     }
    ],
    "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|>header<|content_invoke_tool_json|>{\"name\":\"json\",\"args\":{}}<|end_message|>"
+   ],
+   "merged": [
+    [
+     "args",
+     "{}"
+    ],
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "per_delta": [
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_start",
+      "text": ""
+     },
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_args",
+      "text": "{}"
+     },
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [
+    "json"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|>header<|content_invoke_tool_json|>{\"name\":\"json\",\"args\":{}}<|end_message|>"
+   ],
+   "merged": [
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "per_delta": [
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "args",
+     "{}"
+    ],
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "starts": [
+    "header"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|>h",
+    "ead",
+    "er<",
+    "|co",
+    "nte",
+    "nt_",
+    "inv",
+    "oke",
+    "_to",
+    "ol_",
+    "jso",
+    "n|>",
+    "{\"n",
+    "ame",
+    "\":\"",
+    "jso",
+    "n\",",
+    "\"ar",
+    "gs\"",
+    ":{}",
+    "}<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "args",
+     "{}"
+    ],
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "header"
+      },
+      "kind": "tool_start",
+      "text": ""
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "header"
+      },
+      "kind": "tool_args",
+      "text": "{}"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [
+    "header"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|>h",
+    "ead",
+    "er<",
+    "|co",
+    "nte",
+    "nt_",
+    "inv",
+    "oke",
+    "_to",
+    "ol_",
+    "jso",
+    "n|>",
+    "{\"n",
+    "ame",
+    "\":\"",
+    "jso",
+    "n\",",
+    "\"ar",
+    "gs\"",
+    ":{}",
+    "}<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_tool_error|>oops<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "oops"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_tool_error|>oops<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "oops"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "too",
+    "l_e",
+    "rro",
+    "r|>",
+    "oop",
+    "s<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "oop"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "s"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "too",
+    "l_e",
+    "rro",
+    "r|>",
+    "oop",
+    "s<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "oop"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "s"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_invoke_tool_text|>text<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "text"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_invoke_tool_text|>text<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "text"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "inv",
+    "oke",
+    "_to",
+    "ol_",
+    "tex",
+    "t|>",
+    "tex",
+    "t<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "tex"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "t"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "inv",
+    "oke",
+    "_to",
+    "ol_",
+    "tex",
+    "t|>",
+    "tex",
+    "t<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "tex"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "t"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 3
   }
  ],
  "header": {
@@ -224489,6 +225343,860 @@
     }
    ],
    "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|>header<|content_invoke_tool_json|>{\"name\":\"json\",\"args\":{}}<|end_message|>"
+   ],
+   "merged": [
+    [
+     "args",
+     "{}"
+    ],
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "per_delta": [
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_start",
+      "text": ""
+     },
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_args",
+      "text": "{}"
+     },
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [
+    "json"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|>header<|content_invoke_tool_json|>{\"name\":\"json\",\"args\":{}}<|end_message|>"
+   ],
+   "merged": [
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "per_delta": [
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "args",
+     "{}"
+    ],
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "starts": [
+    "header"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|>h",
+    "ead",
+    "er<",
+    "|co",
+    "nte",
+    "nt_",
+    "inv",
+    "oke",
+    "_to",
+    "ol_",
+    "jso",
+    "n|>",
+    "{\"n",
+    "ame",
+    "\":\"",
+    "jso",
+    "n\",",
+    "\"ar",
+    "gs\"",
+    ":{}",
+    "}<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "args",
+     "{}"
+    ],
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "header"
+      },
+      "kind": "tool_start",
+      "text": ""
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "header"
+      },
+      "kind": "tool_args",
+      "text": "{}"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [
+    "header"
+   ],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|>h",
+    "ead",
+    "er<",
+    "|co",
+    "nte",
+    "nt_",
+    "inv",
+    "oke",
+    "_to",
+    "ol_",
+    "jso",
+    "n|>",
+    "{\"n",
+    "ame",
+    "\":\"",
+    "jso",
+    "n\",",
+    "\"ar",
+    "gs\"",
+    ":{}",
+    "}<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "call",
+     "json",
+     {}
+    ]
+   ],
+   "name": "rename_header_vs_json",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": {
+       "arguments": {},
+       "name": "json"
+      },
+      "kind": "tool_call",
+      "text": ""
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    },
+    {
+     "name": "json"
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_tool_error|>oops<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "oops"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_tool_error|>oops<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "oops"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "too",
+    "l_e",
+    "rro",
+    "r|>",
+    "oop",
+    "s<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "oop"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "s"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "too",
+    "l_e",
+    "rro",
+    "r|>",
+    "oop",
+    "s<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "content",
+     "oops"
+    ]
+   ],
+   "name": "tool_error_block",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "oop"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "s"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_invoke_tool_text|>text<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "text"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": null
+  },
+  {
+   "deltas": [
+    "<|message_model|><|content_invoke_tool_text|>text<|end_message|>"
+   ],
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "per_delta": [
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "text"
+     }
+    ],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": null
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 1
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "inv",
+    "oke",
+    "_to",
+    "ol_",
+    "tex",
+    "t|>",
+    "tex",
+    "t<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "tex"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "t"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": true,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 3
+  },
+  {
+   "deltas": [
+    "<|m",
+    "ess",
+    "age",
+    "_mo",
+    "del",
+    "|><",
+    "|co",
+    "nte",
+    "nt_",
+    "inv",
+    "oke",
+    "_to",
+    "ol_",
+    "tex",
+    "t|>",
+    "tex",
+    "t<|",
+    "end",
+    "_me",
+    "ssa",
+    "ge|",
+    ">"
+   ],
+   "merged": [
+    [
+     "content",
+     "text"
+    ]
+   ],
+   "name": "tool_text_block",
+   "per_delta": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "tex"
+     }
+    ],
+    [
+     {
+      "call": null,
+      "kind": "content",
+      "text": "t"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "starts": [],
+   "stream_tools": false,
+   "tools": [
+    {
+     "name": "header"
+    }
+   ],
+   "width": 3
   }
  ],
  "stall": {

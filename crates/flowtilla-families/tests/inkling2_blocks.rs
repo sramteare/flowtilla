@@ -2,8 +2,7 @@
 mod inkling2_corpus;
 
 use flowtilla_families::inkling2::blocks::Blocks;
-use flowtilla_families::inkling2::dialect::{END, HEADER, TOOL_ERROR, TOOL_JSON, TOOL_TEXT};
-use flowtilla_models::parse::{Event, EventKind};
+use flowtilla_models::parse::Event;
 use inkling2_corpus::{merged, parser_corpus, record, row_deltas, starts};
 use serde_json::{json, Value};
 
@@ -57,43 +56,6 @@ fn check_merged(row: &Value, events: &[Event], failures: &mut Vec<String>) {
     }
 }
 
-fn synthetic_branch_failures() -> Vec<String> {
-    let mut failures = Vec::new();
-    let tools = json!([{"name": "header"}]);
-    let mut parser = Blocks::new(true, Some(&tools), true);
-    let delta = format!("{HEADER}header{TOOL_JSON}{{\"name\":\"json\",\"args\":{{}}}}{END}");
-    let mut events = parser.feed(&delta);
-    events.extend(parser.finish());
-    let names: Vec<&str> = events
-        .iter()
-        .filter(|event| matches!(event.kind, EventKind::ToolStart | EventKind::ToolArgs))
-        .map(|event| event.call.as_ref().map_or("", |call| call.name.as_str()))
-        .collect();
-    if names.as_slice() != ["json", "json"] {
-        let got = Value::Array(events.iter().map(record).collect());
-        failures.push(format!(
-            "synthetic rename expected names [\"json\", \"json\"] got {got}"
-        ));
-    }
-    let mut parser = Blocks::new(true, Some(&tools), true);
-    let mut events = parser.feed(&format!("{HEADER}{TOOL_ERROR}oops{END}"));
-    events.extend(parser.finish());
-    let expected = json!([{"kind": "content", "text": "oops", "call": null}]);
-    let got = Value::Array(events.iter().map(record).collect());
-    if got != expected {
-        failures.push(format!("synthetic TOOL_ERROR expected {expected} got {got}"));
-    }
-    let mut parser = Blocks::new(true, Some(&tools), true);
-    let mut events = parser.feed(&format!("{HEADER}{TOOL_TEXT}text{END}"));
-    events.extend(parser.finish());
-    let expected = json!([{"kind": "content", "text": "text", "call": null}]);
-    let got = Value::Array(events.iter().map(record).collect());
-    if got != expected {
-        failures.push(format!("synthetic TOOL_TEXT expected {expected} got {got}"));
-    }
-    failures
-}
-
 #[test]
 fn blocks_per_delta_matches_python() {
     let corpus = parser_corpus();
@@ -112,7 +74,6 @@ fn blocks_per_delta_matches_python() {
         check_per_delta(row, &calls, &mut failures);
         compared += 1;
     }
-    failures.extend(synthetic_branch_failures());
     assert_eq!(compared, rows_with_per_delta.len());
     assert!(compared > 0);
     assert!(
