@@ -1,5 +1,5 @@
 //! `KoboldCpp`'s routes: `/api/extra/tokencount` and `/api/v1/generate` now;
-//! `/api/extra/generate/stream` comes next.
+//! `/api/extra/generate/stream` streams.
 //!
 //! Translated from `serve/handler.py:828-832` and `serve/handler.py:1483-1553`.
 

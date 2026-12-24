@@ -447,6 +447,24 @@ fn mount_transcriptions(router: Router<Shared>, shared: &Shared) -> Router<Share
     )
 }
 
+/// `KoboldCpp`'s routes (`serve/handler.py` 828-832, 1483-1553): the token count,
+/// ungated like `/tokenize`, and the two generate routes, drain-gated with the
+/// shared table as `/v1/completions` is (the same error shapes).
+fn mount_kobold(router: Router<Shared>, shared: &Shared) -> Router<Shared> {
+    let drain = (*shared.cfg.drain).clone();
+    let shared = Shared::clone(shared);
+    router
+        .route("/api/extra/tokencount", post(kobold::tokencount))
+        .route(
+            "/api/v1/generate",
+            gated_post!(post(kobold::generate), drain::DrainKind::Completions, drain, shared),
+        )
+        .route(
+            "/api/extra/generate/stream",
+            gated_post!(post(kobold::generate), drain::DrainKind::Completions, drain, shared),
+        )
+}
+
 /// The app: every route task 6b-1 owns (`docs/plan.md` §6). A GET on a POST
 /// route is answered by [`fallback`], which gives the Python's `POST_ONLY_PATHS`
 /// 405 with `Allow: POST` - both the unmounted paths (through `.fallback`) and
@@ -465,7 +483,6 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         cfg: Arc::new(cfg),
         startup,
     };
-    #[rustfmt::skip]
     let app = mount_responses(
         Router::new()
             .route("/health", get(status::health))
@@ -516,19 +533,18 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
             .route(
                 "/v1/completions",
                 gated_post!(post(util::completions), drain::DrainKind::Completions, drain, shared),
-            )
-            .route("/api/v1/generate", gated_post!(post(kobold::generate), drain::DrainKind::Completions, drain, shared)),
+            ),
         &shared,
     )
     .route("/tokenize", post(util::tokenize))
     .route("/detokenize", post(util::detokenize))
     .route("/apply-template", post(util::apply_template))
-    .route("/api/extra/tokencount", post(kobold::tokencount))
     // TM5b: the web router, merged before the edge layer (Python's
     // `parse_request` fronts the page); CSP from `trusted_origins`.
     .merge(web::router_with(&shared.cfg.trusted_origins).with_state(()));
     let app = mount_embeddings(app, &shared);
     let app = mount_transcriptions(app, &shared);
+    let app = mount_kobold(app, &shared);
 
     let ui_state_routes = ui_state::UiStateRoutes::from_shared(shared.clone(), live_drain);
     let mut app = app.merge(ui_state::router(ui_state_routes).with_state(()));

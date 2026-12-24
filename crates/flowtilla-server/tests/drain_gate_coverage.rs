@@ -200,6 +200,13 @@ const CASES: &[Case] = &[
         body: r#"{"model": "A", "prompt": "hi"}"#,
     },
     Case {
+        path: "/api/extra/generate/stream",
+        probe: "/api/extra/generate/stream",
+        gated: true,
+        reason: "starts a turn (gated_post! Completions)",
+        body: r#"{"model": "A", "prompt": "hi"}"#,
+    },
+    Case {
         path: "/api/extra/tokencount",
         probe: "/api/extra/tokencount",
         gated: false,

@@ -1,6 +1,7 @@
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::too_many_lines)]
+#![allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::too_many_lines)]
 
 use std::future::Future;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -12,10 +13,11 @@ use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::generate::{
     channel, Delta, FinishReason, GenRequest, GenStream, Lease as EngineLease, Timings, Usage,
 };
-use flowtilla_engine::outcome::EngineResult;
+use flowtilla_engine::outcome::{EngineError, EngineResult};
 use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::routes::ServerConfig;
 use flowtilla_server::testing::TestServer;
+use serde_json::Value;
 
 /// One scripted raw answer, including the stop string reported at its end.
 #[derive(Clone)]
@@ -34,12 +36,73 @@ pub(super) const GOLDEN_USAGE: Usage = Usage {
     reasoning_tokens: 0,
 };
 
+pub(super) fn load_golden() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kobold/answers.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("bad json in {}: {error}", path.display()))
+}
+
+pub(super) fn leak(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+fn requests_stop(body: &Value, stop: &str) -> bool {
+    match body.get("stop_sequence") {
+        Some(Value::String(value)) => value == stop,
+        Some(Value::Array(values)) => values.iter().any(|value| value.as_str() == Some(stop)),
+        _ => false,
+    }
+}
+
+pub(super) fn script_for(case: &Value, constants: &Value) -> Script {
+    let name = case["name"].as_str().expect("case name");
+    let body = &case["body"];
+    let full_script = constants["SCRIPT"].as_str().expect("SCRIPT is a string");
+    let stop = constants["STOP"].as_str().expect("STOP is a string");
+    let successful = case["status"].as_u64() == Some(200);
+    let final_frame = case["answer"].as_array().and_then(|frames| frames.last());
+    let mut content = if successful {
+        if let Some(frame) = final_frame {
+            frame["text"].as_str().unwrap_or(full_script).to_string()
+        } else {
+            case["answer"]["results"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: answer text is missing"))
+                .to_string()
+        }
+    } else {
+        full_script.to_string()
+    };
+    if successful && body["trim_stop"].as_bool() == Some(false) && !stop.is_empty() && content.ends_with(stop) {
+        content.truncate(content.len() - stop.len());
+    }
+    let shorter = content.chars().count() < full_script.chars().count();
+    let stop_cut = successful && requests_stop(body, stop) && shorter;
+    let length_cut = successful && body.get("max_length").and_then(Value::as_u64).is_some() && shorter && !stop_cut;
+    let golden_finish = if successful {
+        final_frame.and_then(|frame| frame["finish_reason"].as_str())
+    } else {
+        None
+    };
+    Script {
+        content: leak(content),
+        usage: GOLDEN_USAGE,
+        finish: if golden_finish == Some("length") || (golden_finish.is_none() && length_cut) {
+            FinishReason::Length
+        } else {
+            FinishReason::Stop
+        },
+        stop_sequence: if stop_cut { Some(leak(stop.to_string())) } else { None },
+    }
+}
+
 /// A backend that replays one script per generation and remembers its request.
 pub(super) struct Scripted {
     inner: Arc<FakeBackend>,
     scripts: Vec<Script>,
     seen: OnceLock<GenRequest>,
     turn: AtomicUsize,
+    fail_after: bool,
 }
 
 impl Scripted {
@@ -49,6 +112,22 @@ impl Scripted {
             scripts,
             seen: OnceLock::new(),
             turn: AtomicUsize::new(0),
+            fail_after: false,
+        })
+    }
+
+    pub(super) fn new_failing(model: &str, content: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new(FakeBackend::builder(model).build()),
+            scripts: vec![Script {
+                content,
+                usage: GOLDEN_USAGE,
+                finish: FinishReason::Stop,
+                stop_sequence: None,
+            }],
+            seen: OnceLock::new(),
+            turn: AtomicUsize::new(0),
+            fail_after: true,
         })
     }
 
@@ -112,6 +191,7 @@ impl Backend for Scripted {
             .get(picked.min(self.scripts.len() - 1))
             .expect("a script")
             .clone();
+        let fail_after = self.fail_after;
         async move {
             let (stream, producer) = channel();
             tokio::spawn(async move {
@@ -125,12 +205,16 @@ impl Backend for Scripted {
                     }
                     tokio::task::yield_now().await;
                 }
-                producer.done_stopped(
-                    script.finish,
-                    script.usage,
-                    Timings::default(),
-                    script.stop_sequence.map(str::to_string),
-                );
+                if fail_after {
+                    producer.error(EngineError::Start("scripted failure".to_string()));
+                } else {
+                    producer.done_stopped(
+                        script.finish,
+                        script.usage,
+                        Timings::default(),
+                        script.stop_sequence.map(str::to_string),
+                    );
+                }
                 producer.end();
             });
             Ok(stream)
