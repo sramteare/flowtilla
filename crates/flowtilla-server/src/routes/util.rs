@@ -205,7 +205,7 @@ pub(crate) async fn completions(State(shared): State<Shared>, req: Request) -> R
 }
 
 /// What a raw route reads before its own translation (`/v1/completions` and
-/// `KoboldCpp`'s generate routes alike, `serve/handler.py` 795-812): the gates,
+/// `KoboldCpp`'s generate routes alike, `serve/handler.py::Handler.do_POST`): the gates,
 /// the JSON body, the `raw_model_optional` model and the session key.
 pub(super) struct RawFront {
     pub(super) fields: Map<String, Value>,

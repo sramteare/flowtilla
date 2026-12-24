@@ -11,19 +11,19 @@ use super::request::{
 
 /// What the route needs besides the engine request.
 ///
-/// Python: `serve/handler.py:1483-1507` `_kobold_generate`.
+/// Python: `serve/handler.py::Handler._kobold_generate` `_kobold_generate`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KoboldAsk {
-    /// The engine request; Python: `serve/handler.py:1483-1507`.
+    /// The engine request; Python: `serve/handler.py::Handler._kobold_generate`.
     pub request: GenRequest,
     /// `trim_stop: false`: the stop string that ended the generation stays at the text's end (koboldcpp's default, true, cuts it).
-    /// Python: `serve/handler.py:1483-1507`.
+    /// Python: `serve/handler.py::Handler._kobold_generate`.
     pub keep_stop: bool,
 }
 
 /// Python's `int(x or 0)` for `max_length`, with the route's `max_new` clamping.
 ///
-/// Python: `serve/handler.py:1485` and the recorded Python 3.14 conversion rules.
+/// Python: `serve/handler.py::Handler._kobold_generate` and the recorded Python 3.14 conversion rules.
 fn max_new_of(fields: &Map<String, Value>) -> Result<u32, String> {
     let Some(value) = fields.get("max_length") else {
         return Ok(0);
@@ -58,7 +58,7 @@ fn max_new_of(fields: &Map<String, Value>) -> Result<u32, String> {
 
 /// Python's string-to-`int` conversion, including its underscore grammar and original-text error.
 ///
-/// Python: `serve/handler.py:1485`, recorded Python 3.14 `int()` behavior.
+/// Python: `serve/handler.py::Handler._kobold_generate`, recorded Python 3.14 `int()` behavior.
 fn python_int_string(original: &str) -> Result<u32, String> {
     let invalid = || format!("invalid literal for int() with base 10: {}", py_repr(original));
     let text = original.trim();
@@ -98,7 +98,7 @@ fn python_int_string(original: &str) -> Result<u32, String> {
 
 /// Python `repr` for the original string in an `int()` conversion error.
 ///
-/// Python: `serve/handler.py:1485`, recorded Python 3.14 string representation.
+/// Python: `serve/handler.py::Handler._kobold_generate`, recorded Python 3.14 string representation.
 fn py_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
@@ -140,7 +140,7 @@ fn py_repr(text: &str) -> String {
 
 /// The request's own dynatemp pair, checked before the named sampling keys.
 ///
-/// Python: `serve/handler.py:1342-1379` `_sampling_from_raw` crossed-pair check.
+/// Python: `serve/handler.py::Handler._sampling_from_raw` `_sampling_from_raw` crossed-pair check.
 fn check_dynatemp(fields: &Map<String, Value>) -> Result<(), String> {
     let low = fields.get("dynatemp_min").and_then(number);
     let high = fields.get("dynatemp_max").and_then(number);
@@ -154,7 +154,7 @@ fn check_dynatemp(fields: &Map<String, Value>) -> Result<(), String> {
 
 /// `KoboldCpp`'s fixed sampler order, including the `sampler_order` fallback.
 ///
-/// Python: `serve/handler.py:1372-1379` and `serve/config.py:585-604`.
+/// Python: `serve/handler.py::Handler._sampling_from_raw` and `serve/config.py::checked_sampling`.
 fn check_samplers_order(fields: &Map<String, Value>) -> Result<(), String> {
     let order = match fields.get("samplers_order") {
         None | Some(Value::Null) => fields.get("sampler_order"),
@@ -193,8 +193,8 @@ fn check_samplers_order(fields: &Map<String, Value>) -> Result<(), String> {
 
 /// Translate a `KoboldCpp` generate body into the engine request or its Python 400 text.
 ///
-/// Python: `serve/handler.py:1483-1507` `_kobold_generate` and
-/// `serve/handler.py:1342-1379` `_sampling_from_raw`.
+/// Python: `serve/handler.py::Handler._kobold_generate` `_kobold_generate` and
+/// `serve/handler.py::Handler._sampling_from_raw` `_sampling_from_raw`.
 ///
 /// # Errors
 ///

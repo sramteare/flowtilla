@@ -196,6 +196,15 @@ routes = [
   "routes::turn",
   "model_text",
 ]
+# P3-kobold: KoboldCpp's routes reuse util's raw front (`raw_front`) and the
+# text routes' front (`text_front`), handler -> handler-helper as chat -> turn.
+"routes::kobold" = [
+  "routes::body",
+  "routes::error_map",
+  "routes::live",
+  "routes::turn",
+  "routes::util",
+]
 
 # `gates` is a shared helper (the Python's `_authorized`, `_foreign_page`,
 # `_own_page`, `_control_body` order: key, page, same-origin, body). It reaches

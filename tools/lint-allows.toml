@@ -784,3 +784,15 @@ reason = "the FixedCount fake records the last response_format the route handed 
 path = "crates/flowtilla-server/tests/openai_lc2_text_routes.rs"
 lints = ["clippy::disallowed_types", "clippy::option_option"]
 reason = "the FakeText fake records the last response_format the route handed the port: a test's bookkeeping, as the engine fake's is; the double Option distinguishes never rendered from rendered for plain text"
+
+# --- P3-kobold: the KoboldCpp route tests ------------------------------------
+
+[[allow]]
+path = "crates/flowtilla-server/tests/support/raw_scripted.rs"
+lints = ["dead_code"]
+reason = "the shared scripted raw engine and golden helpers are included whole by kobold_generate.rs and kobold_stream.rs; each test binary uses only part of them"
+
+[[allow]]
+path = "crates/flowtilla-api/tests/kobold_request.rs"
+lints = ["clippy::too_many_lines"]
+reason = "golden_kobold_requests walks every generate/stream golden case through one match of the 400 / 200 / named-gap arms, with the seven sampling keys spelled out per case"

@@ -3,8 +3,8 @@
 //! `POST /api/v1/generate` (collected) and `POST /api/extra/generate/stream`
 //! (SSE).
 //!
-//! Translated from `serve/handler.py:584-585`, `serve/handler.py:828-832` and
-//! `serve/handler.py:1483-1553`.
+//! Translated from `serve/handler.py::Handler.do_GET`, `serve/handler.py::Handler.do_POST` and
+//! `serve/handler.py::Handler._kobold_generate`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +28,7 @@ use super::{
     Shared,
 };
 
-/// Python: `serve/handler.py:584-585` `/api/extra/version` - `KoboldCpp`'s
+/// Python: `serve/handler.py::Handler.do_GET` `/api/extra/version` - `KoboldCpp`'s
 /// version probe.
 pub(crate) async fn version() -> Response {
     json_response(
@@ -37,7 +37,7 @@ pub(crate) async fn version() -> Response {
     )
 }
 
-/// Python: `serve/handler.py:1483-1553` `_kobold_generate` - `KoboldCpp`'s
+/// Python: `serve/handler.py::Handler._kobold_generate` `_kobold_generate` - `KoboldCpp`'s
 /// generate routes; `/api/extra/generate/stream` streams, `/api/v1/generate`
 /// collects.
 pub(crate) async fn generate(State(shared): State<Shared>, req: Request) -> Response {
@@ -57,7 +57,7 @@ pub(crate) async fn generate(State(shared): State<Shared>, req: Request) -> Resp
 }
 
 /// The translation and the figures the raw turn needs, before the engine is
-/// asked (`serve/handler.py:1483-1537`).
+/// asked (`serve/handler.py::Handler._kobold_generate`).
 async fn admit(shared: &Shared, req: Request, streamed: bool) -> Result<(Ask, KoboldFormat), Response> {
     let front = raw_front(shared, req).await?;
     let session = front.session_key.as_ref().map(|key| session_digest(key));
@@ -105,7 +105,7 @@ async fn admit(shared: &Shared, req: Request, streamed: bool) -> Result<(Ask, Ko
     ))
 }
 
-/// The `KoboldCpp` answer shapes (`serve/handler.py:1508-1537`).
+/// The `KoboldCpp` answer shapes (`serve/handler.py::Handler._kobold_generate`).
 struct KoboldFormat {
     /// Whether the response is an SSE stream.
     streamed: bool,
@@ -116,13 +116,13 @@ struct KoboldFormat {
 }
 
 impl Format for KoboldFormat {
-    /// Python: `serve/handler.py:1508` `"kcpp-" + uuid4().hex[:24]`.
+    /// Python: `serve/handler.py::Handler._kobold_generate` `"kcpp-" + uuid4().hex[:24]`.
     fn id(&self, turn: TurnId) -> String {
         format!("kcpp-{:024x}", turn.0)
     }
 
     /// One writer per answer; `KoboldCpp`'s shapes carry no id, model or created
-    /// (`serve/handler.py:1528-1535`).
+    /// (`serve/handler.py::Handler._kobold_generate`).
     fn writer(&self, _meta: Meta) -> Box<dyn turn::AnswerWriter> {
         Box::new(KoboldAnswer {
             keep_stop: self.keep_stop,
@@ -137,29 +137,29 @@ impl Format for KoboldFormat {
         })
     }
 
-    /// Python's before-header error shape (`serve/handler.py:1537-1553`).
+    /// Python's before-header error shape (`serve/handler.py::Handler._kobold_generate`).
     fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
         err_body(kind, message)
     }
 
     /// The same error body with a death's restart hint removed while stopping
-    /// (`serve/handler.py:1537-1553`).
+    /// (`serve/handler.py::Handler._kobold_generate`).
     fn error_body_cause(&self, _status: StatusCode, kind: &str, message: &str, cause: &Cause) -> String {
         err_body(kind, error_map::strip_died_hint(message, cause, (self.stopping)()))
     }
 
     /// Python opens the `KoboldCpp` stream before the engine runs
-    /// (`serve/handler.py:1508-1537`).
+    /// (`serve/handler.py::Handler._kobold_generate`).
     fn primed(&self) -> bool {
         false
     }
 
-    /// The route name used by the turn machinery (`serve/handler.py:1483-1553`).
+    /// The route name used by the turn machinery (`serve/handler.py::Handler._kobold_generate`).
     fn route(&self) -> &'static str {
         "generate"
     }
 
-    /// The mounted route (`serve/handler.py:1483-1553`).
+    /// The mounted route (`serve/handler.py::Handler._kobold_generate`).
     fn path(&self) -> &'static str {
         if self.streamed {
             "/api/extra/generate/stream"
@@ -170,7 +170,7 @@ impl Format for KoboldFormat {
 }
 
 /// One `KoboldCpp` answer's collected and streamed bytes
-/// (`serve/handler.py:1508-1537`).
+/// (`serve/handler.py::Handler._kobold_generate`).
 struct KoboldAnswer {
     /// Whether a kept stop string is appended.
     keep_stop: bool,
@@ -184,7 +184,7 @@ struct KoboldAnswer {
 
 impl KoboldAnswer {
     /// Python's `kept_stop`: only `trim_stop: false` keeps the stop string
-    /// (`serve/handler.py:1510-1512`).
+    /// (`serve/handler.py::Handler._kobold_generate`).
     fn kept(&self) -> &str {
         if self.keep_stop {
             self.end.stop_sequence.as_deref().unwrap_or("")
@@ -195,13 +195,13 @@ impl KoboldAnswer {
 }
 
 impl turn::AnswerWriter for KoboldAnswer {
-    /// Python writes no opening frame (`serve/handler.py:1528-1535`).
+    /// Python writes no opening frame (`serve/handler.py::Handler._kobold_generate`).
     fn opening(&mut self) -> Vec<String> {
         Vec::new()
     }
 
     /// Python writes each piece as `data: {"token": ...}`
-    /// (`serve/handler.py:1528-1531`).
+    /// (`serve/handler.py::Handler._kobold_generate`).
     fn delta(&mut self, d: &Delta) -> Vec<String> {
         let piece = format!("{}{}", d.reasoning, d.content);
         if piece.is_empty() {
@@ -212,7 +212,7 @@ impl turn::AnswerWriter for KoboldAnswer {
     }
 
     /// Python writes the final text and the engine's finish word, with no
-    /// `[DONE]` (`serve/handler.py:1532-1535`).
+    /// `[DONE]` (`serve/handler.py::Handler._kobold_generate`).
     fn finish(&mut self, end: &turn::End) -> Vec<String> {
         self.end = end.clone();
         let full = format!("{}{}", self.text, self.kept());
@@ -223,7 +223,7 @@ impl turn::AnswerWriter for KoboldAnswer {
         )]
     }
 
-    /// Python's post-open error frames (`serve/handler.py:1537-1553`).
+    /// Python's post-open error frames (`serve/handler.py::Handler._kobold_generate`).
     fn failed(&mut self, error: &turn::Error) -> Vec<String> {
         turn::openai_failed(&err_body(
             &error.kind,
@@ -231,24 +231,24 @@ impl turn::AnswerWriter for KoboldAnswer {
         ))
     }
 
-    /// Python's keep-alive comment (`serve/handler.py:1531-1532`).
+    /// Python's keep-alive comment (`serve/handler.py::Handler._kobold_generate`).
     fn idle(&mut self) -> String {
         turn::openai_idle()
     }
 
-    /// The turn machinery's keep-alive interval (`serve/handler.py:1531-1532`).
+    /// The turn machinery's keep-alive interval (`serve/handler.py::Handler._kobold_generate`).
     fn idle_every(&self) -> Duration {
         turn::KEEPALIVE_S
     }
 
-    /// Python's collected `results` body (`serve/handler.py:1520-1524`).
+    /// Python's collected `results` body (`serve/handler.py::Handler._kobold_generate`).
     fn collected(&mut self) -> String {
         let full = format!("{}{}", self.text, self.kept());
         format!("{{\"results\": [{{\"text\": {}}}]}}", q(&full))
     }
 }
 
-/// The engine's finish word in `KoboldCpp`'s answer (`serve/handler.py:1534`).
+/// The engine's finish word in `KoboldCpp`'s answer (`serve/handler.py::Handler._kobold_generate`).
 fn kobold_finish(reason: FinishReason) -> &'static str {
     match reason {
         FinishReason::Stop | FinishReason::ToolCalls => "stop",
@@ -258,7 +258,7 @@ fn kobold_finish(reason: FinishReason) -> &'static str {
     }
 }
 
-/// `KoboldCpp`'s token count, translated from `serve/handler.py:828-832`.
+/// `KoboldCpp`'s token count, translated from `serve/handler.py::Handler.do_POST`.
 pub(crate) async fn tokencount(State(shared): State<Shared>, req: Request) -> Response {
     let (_model, port, fields) = match text_front(&shared, req).await {
         Ok(front) => front,

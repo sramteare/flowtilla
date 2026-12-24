@@ -447,7 +447,7 @@ fn mount_transcriptions(router: Router<Shared>, shared: &Shared) -> Router<Share
     )
 }
 
-/// `KoboldCpp`'s routes (`serve/handler.py` 828-832, 1483-1553): the token count,
+/// `KoboldCpp`'s routes (`serve/handler.py::Handler.do_POST`, `serve/handler.py::Handler._kobold_generate`): the token count,
 /// ungated like `/tokenize`, and the two generate routes, drain-gated with the
 /// shared table as `/v1/completions` is (the same error shapes).
 fn mount_kobold(router: Router<Shared>, shared: &Shared) -> Router<Shared> {
