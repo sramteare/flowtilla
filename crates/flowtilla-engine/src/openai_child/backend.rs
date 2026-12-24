@@ -1485,12 +1485,16 @@ impl OpenAiChildBackend {
     /// [`LifeBounds::stall`], the wait for the response head (a long prefill
     /// included) [`LifeBounds::first_token`]. The served model name is the
     /// one the launch rendered: the spec's `--alias`, else its model.
+    /// A request the profile's caps cannot serve is refused there (`caps::caps_refusal`).
     fn generate_engine(
         &self,
         lease: crate::generate::Lease,
         request: crate::generate::GenRequest,
     ) -> EngineResult<crate::generate::GenStream> {
         let addr = self.leased_addr(&lease)?;
+        if let Some(refusal) = super::caps::caps_refusal(&self.profile, &request) {
+            return Err(refusal);
+        }
         // The name the engine serves the model under: kept with the launch
         // record at start. The borrow is dropped at the end of this
         // statement — no watch borrow may reach the `spawn` below.
