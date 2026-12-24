@@ -853,6 +853,14 @@ family = "models"
 python = ["serve/server.py::tokenizer_of"]
 rust = ["crates/flowtilla-models/src/bpe.rs"]
 
+[goldens.inkling2_split_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-models/tests/data/inkling2/split_corpus.json"]
+args = []
+family = "models"
+python = ["serve/server.py::tokenizer_of"]
+rust = ["crates/flowtilla-models/src/bpe.rs"]
+
 [goldens.mistral5_tokenizer_fixtures]
 ref = "v0.10.0"
 outputs = [

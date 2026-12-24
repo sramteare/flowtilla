@@ -145,7 +145,7 @@ pub struct PreTokenizer {
     pub ignore_merges: bool,
 }
 
-/// The ported pre-tokenizers. Python also has `hy_v4`, inkling2 and gemma4
+/// The ported pre-tokenizers. Python also has `hy_v4` and gemma4
 /// (phase 4).
 ///
 /// `self._res = [regex.compile(p) for p in PRE_PATTERNS.get(pre,
@@ -154,8 +154,8 @@ pub struct PreTokenizer {
 /// `[QWEN35_PATTERN]` — `"qwen4"` with `ignore_merges` on and `"qwen35"`
 /// with `ignore_merges` off (`tools/tokenizer.py:97,136-137`) — `"joyai-llm"`
 /// is the three-pattern `JOYAI_PATTERNS` list, applied IN TURN
-/// (`tools/tokenizer.py:49-54,91`), and `"museglimmer"` is the one-pattern
-/// `INKLING2_PATTERNS` entry, the o200k split
+/// (`tools/tokenizer.py:49-54,91`), and `"museglimmer"` and `"inkling2"` are
+/// the one-pattern `INKLING2_PATTERNS` entry, the o200k split
 /// (`tools/tokenizer.py:58-66,91-92`), with `ignore_merges` on, and
 /// `"mistral5"` and `"tekken"` are the one-pattern `MISTRAL5_PATTERNS`
 /// entry (`tools/tokenizer.py::MISTRAL5_PATTERNS`), with `ignore_merges` on.
@@ -164,7 +164,7 @@ pub struct PreTokenizer {
 /// `self.ignore_merges = pre in IGNORE_MERGES` (`tools/tokenizer.py:137`)
 /// with `IGNORE_MERGES = {"inkling2", "glm4", "glm5", "qwen4", "mistral5",
 /// "tekken", "museglimmer"}` (`tools/tokenizer.py::IGNORE_MERGES`): of the
-/// ported pres qwen4, museglimmer, mistral5, tekken, glm4 and glm5 are in —
+/// ported pres qwen4, museglimmer, inkling2, mistral5, tekken, glm4 and glm5 are in —
 /// `"qwen35"`
 /// and `"joyai-llm"` are NOT, so a
 /// piece that is a vocabulary entry still goes through the ranked merges.
@@ -188,6 +188,11 @@ pub const PRE_TOKENIZERS: &[PreTokenizer] = &[
     },
     PreTokenizer {
         name: "museglimmer",
+        patterns: &[MUSEGLIMMER_PATTERN],
+        ignore_merges: true,
+    },
+    PreTokenizer {
+        name: "inkling2",
         patterns: &[MUSEGLIMMER_PATTERN],
         ignore_merges: true,
     },
@@ -1089,6 +1094,7 @@ mod tests {
                 "qwen35",
                 "joyai-llm",
                 "museglimmer",
+                "inkling2",
                 "mistral5",
                 "tekken",
                 "glm4",
@@ -1100,7 +1106,10 @@ mod tests {
             .filter(|entry| entry.ignore_merges)
             .map(|entry| entry.name)
             .collect();
-        assert_eq!(ignoring, ["qwen4", "museglimmer", "mistral5", "tekken", "glm4", "glm5"]);
+        assert_eq!(
+            ignoring,
+            ["qwen4", "museglimmer", "inkling2", "mistral5", "tekken", "glm4", "glm5"]
+        );
         let mut seen: Vec<&str> = Vec::new();
         for entry in PRE_TOKENIZERS {
             assert!(

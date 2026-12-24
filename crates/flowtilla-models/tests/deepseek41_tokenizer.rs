@@ -86,7 +86,7 @@ fn bpe_accepts_joyai_llm() {
     assert!(Bpe::from_parts(&vocab, &merges, &types, "joyai-llm").is_ok());
     // The acceptance is about the pre name, not the sections: the same parts
     // still refuse the unported pres.
-    for pre in ["inkling2", "hy_v4"] {
+    for pre in ["hy_v4", "gemma4"] {
         assert_eq!(
             Bpe::from_parts(&vocab, &merges, &types, pre).unwrap_err(),
             BpeError::UnsupportedPre(pre.to_string()),
