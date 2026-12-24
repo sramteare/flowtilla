@@ -175,7 +175,7 @@ def build_render_corpus(sp, dialect, source, controls):
 
     sorted_call = _weather_call("call_1")
     sorted_call["function"] = dict(sorted_call["function"])
-    sorted_call["function"]["arguments"] = '{"z": 1, "a": {"y": [1, 2], "b": "é"}, "M": true}'
+    sorted_call["function"]["arguments"] = '{"z": 1, "a": {"b": "é", "y": [1, 2]}, "M": true}'
     add("call_args_sorted", [
         {"role": "user", "content": "Weather in Paris?"},
         {"role": "assistant", "tool_calls": [sorted_call]},

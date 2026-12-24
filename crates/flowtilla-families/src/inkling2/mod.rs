@@ -5,6 +5,12 @@ use flowtilla_engine::family::DialectSpec;
 /// The parser and dialect helpers from `serve/models/inkling2.py::Inkling2`.
 pub mod dialect;
 
+/// The block parser from `serve/models/inkling2.py::_Blocks`.
+pub mod blocks;
+
+/// The engine renderer from `serve/models/inkling2.py::Inkling2.template`.
+pub mod engines;
+
 /// The stop texts from `serve/models/inkling2.py::Inkling2.stop_texts`.
 pub const INKLING2_STOP_TEXTS: [&str; 1] = crate::inkling2::dialect::STOP_TEXTS;
 

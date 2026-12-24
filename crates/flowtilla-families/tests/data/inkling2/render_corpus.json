@@ -2939,7 +2939,7 @@
       "tool_calls": [
        {
         "function": {
-         "arguments": "{\"z\": 1, \"a\": {\"y\": [1, 2], \"b\": \"é\"}, \"M\": true}",
+         "arguments": "{\"z\": 1, \"a\": {\"b\": \"é\", \"y\": [1, 2]}, \"M\": true}",
          "name": "get_weather"
         },
         "id": "call_1",
@@ -2954,7 +2954,7 @@
      }
     ]
    },
-   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Weather in Paris?<|end_message|><|message_model|>get_weather<|content_invoke_tool_json|>{\"name\":\"get_weather\",\"args\":{\"M\":true,\"a\":{\"y\":[1,2],\"b\":\"é\"},\"z\":1}}<|end_message|><|content_model_end_sampling|><|message_tool|>get_weather<|content_text|>21°C and sunny<|end_message|>",
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Weather in Paris?<|end_message|><|message_model|>get_weather<|content_invoke_tool_json|>{\"name\":\"get_weather\",\"args\":{\"M\":true,\"a\":{\"b\":\"é\",\"y\":[1,2]},\"z\":1}}<|end_message|><|content_model_end_sampling|><|message_tool|>get_weather<|content_text|>21°C and sunny<|end_message|>",
    "tools": null
   },
   {
