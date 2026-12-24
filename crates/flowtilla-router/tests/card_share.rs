@@ -17,6 +17,7 @@
 
 use std::collections::BTreeSet;
 
+use flowtilla_config::sampling::VramBudget;
 use flowtilla_hw::hardware::{CardReading, GpuProcess, Snapshot};
 use flowtilla_router::bounds::{QUEUE_DEADLINE, WORKER_BACKOFF_S};
 use flowtilla_router::choice;
@@ -48,7 +49,7 @@ fn cold_on(driver: &mut Driver, name: &str, card: Card, budget: Option<u64>) -> 
     let replica = cold_replica(core, model, cards(&[card]));
     let model = registered_model(core, name, model, vec![replica], Vec::new());
     if let Some(budget) = budget {
-        core.models.get_mut(&model).expect("the model").vram_budget_mib = Some(budget);
+        core.models.get_mut(&model).expect("the model").vram_budget = Some(VramBudget::All(budget));
     }
     model
 }
@@ -69,7 +70,7 @@ fn placed_on(driver: &mut Driver, name: &str, card: Card, budget: Option<u64>) -
     );
     let model = registered_model(core, name, model, vec![replica], vec![placement]);
     if let Some(budget) = budget {
-        core.models.get_mut(&model).expect("the model").vram_budget_mib = Some(budget);
+        core.models.get_mut(&model).expect("the model").vram_budget = Some(VramBudget::All(budget));
     }
     model
 }
@@ -78,12 +79,7 @@ fn placed_on(driver: &mut Driver, name: &str, card: Card, budget: Option<u64>) -
 fn resident_on(driver: &mut Driver, name: &str, card: Card, budget: Option<u64>) -> (ModelId, ReplicaId) {
     let (model, replica) = resident(driver.core_mut(), name, cards(&[card]));
     if let Some(budget) = budget {
-        driver
-            .core_mut()
-            .models
-            .get_mut(&model)
-            .expect("the model")
-            .vram_budget_mib = Some(budget);
+        driver.core_mut().models.get_mut(&model).expect("the model").vram_budget = Some(VramBudget::All(budget));
     }
     (model, replica)
 }
@@ -328,6 +324,59 @@ fn one_budget_missing_conflicts() {
     );
 }
 
+/// Give `model` a budget on the named cards only.
+fn per_card(driver: &mut Driver, model: ModelId, cards: &[(Card, u64)]) {
+    driver.core_mut().models.get_mut(&model).expect("the model").vram_budget =
+        Some(VramBudget::PerCard(cards.iter().copied().collect()));
+}
+
+#[test]
+fn a_per_card_budget_shares_the_card_it_names() {
+    let mut driver = share_driver(0);
+    let a = cold_on(&mut driver, "A", 0, None);
+    per_card(&mut driver, a, &[(0, 40_000), (1, 90_000)]);
+    let b = cold_on(&mut driver, "B", 0, Some(55_000));
+    sample(&mut driver, Some(97_000), Some(97_887));
+    assert!(choice::shares(driver.core(), a, b));
+    per_card(&mut driver, a, &[(0, 90_000), (1, 40_000)]);
+    assert!(!choice::shares(driver.core(), a, b));
+    assert_eq!(
+        choice::share_refusal(driver.core(), a, b),
+        Some("budgets 90000+55000+0 MiB > card 97887 MiB".to_string())
+    );
+}
+
+#[test]
+fn a_per_card_budget_is_checked_against_the_live_free_vram_of_its_card() {
+    let mut driver = share_driver(0);
+    let (a, _) = resident_on(&mut driver, "A", 0, Some(40_000));
+    let b = cold_on(&mut driver, "B", 0, None);
+    per_card(&mut driver, b, &[(0, 30_000), (1, 80_000)]);
+    sample(&mut driver, Some(35_000), Some(200_000));
+    assert!(choice::shares(driver.core(), a, b));
+    per_card(&mut driver, b, &[(0, 36_000), (1, 1_000)]);
+    assert!(!choice::shares(driver.core(), a, b));
+    assert_eq!(
+        choice::share_refusal(driver.core(), a, b),
+        Some("free 35000 MiB < budget 36000 MiB".to_string())
+    );
+}
+
+#[test]
+fn a_per_card_budget_without_the_card_conflicts() {
+    let mut driver = share_driver(0);
+    let a = cold_on(&mut driver, "A", 0, None);
+    per_card(&mut driver, a, &[(1, 40_000)]);
+    let b = cold_on(&mut driver, "B", 0, Some(55_000));
+    sample(&mut driver, Some(97_000), Some(97_887));
+    assert!(!choice::shares(driver.core(), a, b));
+    assert!(choice::conflicts(driver.core(), a, b));
+    assert_eq!(
+        choice::share_refusal(driver.core(), a, b),
+        Some("no budget for card 0".to_string())
+    );
+}
+
 #[test]
 fn unknown_cards_conflict() {
     let mut driver = share_driver(0);
@@ -336,7 +385,7 @@ fn unknown_cards_conflict() {
     let model = core.next_model();
     let replica = cold_replica(core, model, None);
     let b = registered_model(core, "B", model, vec![replica], Vec::new());
-    driver.core_mut().models.get_mut(&b).expect("the model").vram_budget_mib = Some(40_000);
+    driver.core_mut().models.get_mut(&b).expect("the model").vram_budget = Some(VramBudget::All(40_000));
     sample(&mut driver, Some(90_000), Some(100_000));
     assert!(
         !choice::shares(driver.core(), a, b),
@@ -804,6 +853,65 @@ fn resident_third_is_read_from_its_standing_placement_without_a_pick() {
     // No `assert_invariants`: the fixture's recorded pick for a resident
     // with no queued or running work is exactly what makes the old
     // `cards_of` re-pick; this test exercises the read only.
+}
+
+#[test]
+fn over_budget_reads_the_budget_of_its_card() {
+    let mut driver = share_driver(0);
+    let (a, replica) = resident_on(&mut driver, "A", 0, None);
+    per_card(&mut driver, a, &[(0, 50_000), (1, 99_000)]);
+    let pid = resident_pid(&driver, replica);
+    let mark = driver.mark();
+    sample_processes(
+        &mut driver,
+        Some(40_000),
+        Some(100_000),
+        Some(vec![GpuProcess {
+            pid,
+            used_mib: Some(50_001),
+        }]),
+    );
+    let lines: Vec<String> = logs(driver.effects_since(mark)).lines().map(str::to_string).collect();
+    assert!(
+        lines.contains(&"[server] card-share: A holds 50001 MiB on card 0, over its budget 50000 MiB".to_string()),
+        "the over-budget line: {lines:?}"
+    );
+    assert_eq!(
+        cards_view(&mut driver)[0].usage,
+        vec![CardUsage {
+            model: "A".to_string(),
+            budget_mib: Some(50_000),
+            used_mib: Some(50_001),
+        }]
+    );
+}
+
+#[test]
+fn a_card_without_a_budget_is_never_over_it() {
+    let mut driver = share_driver(0);
+    let (a, replica) = resident_on(&mut driver, "A", 0, None);
+    per_card(&mut driver, a, &[(1, 50_000)]);
+    let pid = resident_pid(&driver, replica);
+    let mark = driver.mark();
+    sample_processes(
+        &mut driver,
+        Some(40_000),
+        Some(100_000),
+        Some(vec![GpuProcess {
+            pid,
+            used_mib: Some(99_999),
+        }]),
+    );
+    let lines: Vec<String> = logs(driver.effects_since(mark)).lines().map(str::to_string).collect();
+    assert!(!lines.iter().any(|line| line.contains("over its budget")));
+    assert_eq!(
+        cards_view(&mut driver)[0].usage,
+        vec![CardUsage {
+            model: "A".to_string(),
+            budget_mib: None,
+            used_mib: Some(99_999),
+        }]
+    );
 }
 
 // --------------------------------------------------------------- over budget --

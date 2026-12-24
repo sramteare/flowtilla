@@ -305,14 +305,12 @@ impl Setup {
         self.launch_specs.insert((model, Some(placement)), spec);
     }
 
-    /// The VRAM budget of `model` in MiB (docs/card-share-design.md): the most
-    /// VRAM the model may hold on each of its cards. Call before
-    /// [`Setup::spawn`]; a model never given one never shares a card.
-    pub fn vram_budget(&mut self, model: ModelId, mib: u64) {
+    /// The VRAM budget of `model` (docs/card-share-design.md): the most VRAM the model may hold on each of its cards, one figure for all or one per card.
+    pub fn vram_budget(&mut self, model: ModelId, budget: flowtilla_config::sampling::VramBudget) {
         if let Some(staged) = self.core.staged.get_mut(&model) {
-            staged.entry.vram_budget_mib = Some(mib);
+            staged.entry.vram_budget = Some(budget);
         } else if let Some(entry) = self.core.models.get_mut(&model) {
-            entry.vram_budget_mib = Some(mib);
+            entry.vram_budget = Some(budget);
         }
     }
 

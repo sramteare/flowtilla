@@ -668,10 +668,18 @@ impl ModelSettings {
     /// The model's `--vram-budget-mib` in MiB, the last occurrence winning
     /// (like [`ModelSettings::max_running`]): the most VRAM the model may
     /// hold on each of its cards. Router-only - never an engine word.
-    /// `None` when neither side set it.
+    /// `None` when neither side set it. A per-card value reads as `None` here; the router reads
+    /// [`ModelSettings::vram_budget`].
     #[must_use]
     pub fn vram_budget_mib(&self) -> Option<u64> {
         sampling::given(&self.argv, "--vram-budget-mib").and_then(|text| sampling::vram_budget_count(text).ok())
+    }
+
+    /// The model's `--vram-budget-mib` as given, the last occurrence winning: one figure for every card or one per
+    /// card. Router-only - never an engine word. `None` when neither side set it.
+    #[must_use]
+    pub fn vram_budget(&self) -> Option<sampling::VramBudget> {
+        sampling::given(&self.argv, "--vram-budget-mib").and_then(|text| sampling::vram_budget_value(text).ok())
     }
 
     /// What this model serves: the last `--kind` occurrence wins, defaulting to chat.

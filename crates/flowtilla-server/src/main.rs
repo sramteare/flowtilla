@@ -1820,8 +1820,8 @@ pub(crate) fn book_settings(
         let placement_ids = book_placements(setup, model_settings);
         let card = booked_card(model_settings);
         let (model, replica) = setup.stage_model(&spec.name, card, placement_ids.clone());
-        if let Some(mib) = model_settings.and_then(ModelSettings::vram_budget_mib) {
-            setup.vram_budget(model, mib);
+        if let Some(budget) = model_settings.and_then(ModelSettings::vram_budget) {
+            setup.vram_budget(model, budget);
         }
         if model_settings.is_some_and(|s| !s.grow_evict()) {
             setup.grow_evict_off(model);
@@ -6281,8 +6281,8 @@ mod tests {
         Ok(residents)
     }
 
-    /// A `"vram-budget-mib": 48000` entry books `Model.vram_budget_mib ==
-    /// Some(48000)`: with budgets on both models the second load stands
+    /// A `"vram-budget-mib": 48000` entry books `Model.vram_budget ==
+    /// Some(VramBudget::All(48000))`: with budgets on both models the second load stands
     /// beside the first on card 0. Without the key the budget is `None` and
     /// the second load swaps the first out as S6 does today.
     #[tokio::test]

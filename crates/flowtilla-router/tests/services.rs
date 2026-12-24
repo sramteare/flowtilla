@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use flowtilla_config::sampling::VramBudget;
 use flowtilla_config::schema::ModelKind;
 use flowtilla_hw::hardware::{CardReading, Snapshot};
 use flowtilla_router::bounds::{QUEUE_DEADLINE, WORKER_BACKOFF_S};
@@ -42,7 +43,7 @@ fn share_driver() -> Driver {
 
 fn set_budget(driver: &mut Driver, model: ModelId, budget: u64) {
     match driver.core_mut().models.get_mut(&model) {
-        Some(entry) => entry.vram_budget_mib = Some(budget),
+        Some(entry) => entry.vram_budget = Some(VramBudget::All(budget)),
         None => panic!("missing model {model:?}"),
     }
 }
