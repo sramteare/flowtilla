@@ -8,9 +8,13 @@
 //! `close`, `logprob`), 524-598 (`feed`, `_call_item`), 599-650 (`finish`,
 //! `failed`, `collect`). Pure translation: no router, no HTTP, no async.
 //!
-//! Basalt's logprobs paths (`want_lp`, `logprob`, the `lps*` lists) are left out
-//! of this port: logprobs: followup (lane D). The `output_text` part still
-//! carries `"logprobs": []`, which the Python writes unconditionally.
+//! Basalt's logprobs paths are ported too: `want_lp` gates the reasoning and
+//! call item/event fields, while content entries ride output-text deltas, done
+//! events and parts unconditionally. The `lps*` pending lists and finish
+//! leftovers preserve Python's placement of entries that arrive between events.
+//! With logprobs, a streamed call's closing-markup entries are already on its
+//! `output_item.done` item in Rust, where Python adds them to the item only at
+//! finish; the final body is the same.
 //!
 //! # When a call is whole (deviation, IR-5)
 //!
@@ -67,14 +71,15 @@
 //! `whole_custom_call_then_cancel` carry `"rust_differs"` with the reason, and
 //! `the_marked_cases_are_exactly_the_ir5_deviations` pins that list.
 
-use std::collections::hash_map::RandomState;
+use std::collections::{hash_map::RandomState, BTreeMap};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use flowtilla_engine::generate::{Delta, FinishReason, ToolCallDelta, Usage};
+use flowtilla_engine::generate::{Delta, FinishReason, LogprobEntry, LpChannel, ToolCallDelta, Usage};
+use flowtilla_engine::logprob_json::py_float;
 use serde_json::{Map, Number, Value};
 
 use crate::errors::py_string;
@@ -171,6 +176,8 @@ pub struct Start<'a> {
     pub id: String,
     /// The response's creation, in unix seconds.
     pub created_at: u64,
+    /// Whether the request asked for logprobs (`responses.py:420`).
+    pub want_lp: bool,
 }
 
 /// The open output item's own state, as the Assembler mutates it.
@@ -234,6 +241,10 @@ struct OpenItem {
     status: &'static str,
     /// Its state.
     body: Body,
+    /// Item-level logprobs for a reasoning or call item when requested.
+    logprobs: Option<Vec<Value>>,
+    /// The message part's logprobs, accumulated whether or not they were requested.
+    part_logprobs: Vec<Value>,
 }
 
 impl OpenItem {
@@ -261,13 +272,20 @@ impl OpenItem {
                         ("text", Value::String(text.clone())),
                     ])]),
                 );
+                if let Some(logprobs) = &self.logprobs {
+                    fields.insert("logprobs".to_owned(), Value::Array(logprobs.clone()));
+                }
                 if encrypted {
                     fields.insert("encrypted_content".to_owned(), Value::String(encrypted_content(text)));
                 }
             }
             Body::Message { text } => {
                 fields.insert("role".to_owned(), Value::String("assistant".into()));
-                let content = if part { vec![text_part(text)] } else { Vec::new() };
+                let content = if part {
+                    vec![text_part(text, &self.part_logprobs)]
+                } else {
+                    Vec::new()
+                };
                 fields.insert("content".to_owned(), Value::Array(content));
             }
             Body::Call {
@@ -294,9 +312,18 @@ impl OpenItem {
                 if let Some(namespace) = namespace.as_ref().filter(|namespace| !namespace.is_empty()) {
                     fields.insert("namespace".to_owned(), Value::String(namespace.clone()));
                 }
+                if let Some(logprobs) = &self.logprobs {
+                    fields.insert("logprobs".to_owned(), Value::Array(logprobs.clone()));
+                }
             }
         }
         Value::Object(fields)
+    }
+
+    fn push_item_logprobs(&mut self, entries: Vec<Value>) {
+        if let Some(logprobs) = self.logprobs.as_mut() {
+            logprobs.extend(entries);
+        }
     }
 }
 
@@ -339,6 +366,16 @@ pub struct Assembler {
     names: Vec<(String, CallName)>,
     /// Whether the request asked for `reasoning.encrypted_content`.
     encrypted: bool,
+    /// Whether the request asked for logprobs.
+    want_lp: bool,
+    /// Answer-token entries not yet carried by an output-text event.
+    lps: Vec<Value>,
+    /// Reasoning-token entries not yet carried by a reasoning event or item.
+    lps_reasoning: Vec<Value>,
+    /// Call-token entries, keyed by the index Python's `logprob` receives.
+    lps_tools: BTreeMap<u32, Vec<Value>>,
+    /// Output positions of call items, in Python's `calls` order.
+    calls: Vec<usize>,
     /// `prefix_` plus 32 hex characters, from the caller.
     new_id: Box<dyn FnMut(&str) -> String + Send>,
 }
@@ -359,6 +396,11 @@ impl Assembler {
             prompt_tokens: start.prompt_tokens,
             names: start.names,
             encrypted: start.encrypted,
+            want_lp: start.want_lp,
+            lps: Vec::new(),
+            lps_reasoning: Vec::new(),
+            lps_tools: BTreeMap::new(),
+            calls: Vec::new(),
             new_id: Box::new(new_id),
         }
     }
@@ -397,6 +439,9 @@ impl Assembler {
     #[must_use]
     pub fn delta(&mut self, delta: &Delta) -> Vec<Event> {
         let mut out = Vec::new();
+        for entry in &delta.lp {
+            self.logprob(entry.channel, &entry.entry);
+        }
         if !delta.reasoning.is_empty() {
             out.extend(self.feed_reasoning(&delta.reasoning));
         }
@@ -407,6 +452,16 @@ impl Assembler {
             out.extend(self.feed_call(call));
         }
         out
+    }
+
+    /// Record one generated token's entries before that token's events are fed.
+    fn logprob(&mut self, channel: LpChannel, entry: &LogprobEntry) {
+        let entry = logprob_value(entry);
+        match channel {
+            LpChannel::Content => self.lps.push(entry),
+            LpChannel::Reasoning => self.lps_reasoning.push(entry),
+            LpChannel::Tool(index) => self.lps_tools.entry(index).or_default().push(entry),
+        }
     }
 
     /// The end of the reply: the open items close, then `response.completed` -
@@ -457,6 +512,7 @@ impl Assembler {
             "completed"
         };
         let mut out = self.close(status, whole);
+        self.finish_logprobs();
         // Python: `done.get("prompt_tokens", self.prompt_tokens)` - the engine's
         // count, the counted prompt where it reported none.
         let prompt = if usage.prompt_tokens == 0 {
@@ -558,15 +614,25 @@ impl Assembler {
             out.extend(self.open("rs", Body::Reasoning { text: String::new() }));
         }
         if let Some((id, at)) = self.append(text, "reasoning") {
-            out.push(self.event(
-                "response.reasoning_text.delta",
-                vec![
-                    ("item_id", Value::String(id)),
-                    ("output_index", json_index(at)),
-                    ("content_index", number(0)),
-                    ("delta", Value::String(text.to_owned())),
-                ],
-            ));
+            let logprobs = if self.want_lp {
+                let entries = std::mem::take(&mut self.lps_reasoning);
+                if let Some(open) = self.open.as_mut() {
+                    open.push_item_logprobs(entries.clone());
+                }
+                Some(Value::Array(entries))
+            } else {
+                None
+            };
+            let mut fields = vec![
+                ("item_id", Value::String(id)),
+                ("output_index", json_index(at)),
+                ("content_index", number(0)),
+                ("delta", Value::String(text.to_owned())),
+            ];
+            if let Some(logprobs) = logprobs {
+                fields.push(("logprobs", logprobs));
+            }
+            out.push(self.event("response.reasoning_text.delta", fields));
         }
         out
     }
@@ -580,6 +646,10 @@ impl Assembler {
             out.extend(self.open("msg", Body::Message { text: String::new() }));
         }
         if let Some((id, at)) = self.append(text, "message") {
+            let entries = std::mem::take(&mut self.lps);
+            if let Some(open) = self.open.as_mut() {
+                open.part_logprobs.extend(entries.iter().cloned());
+            }
             out.push(self.event(
                 "response.output_text.delta",
                 vec![
@@ -587,9 +657,7 @@ impl Assembler {
                     ("output_index", json_index(at)),
                     ("content_index", number(0)),
                     ("delta", Value::String(text.to_owned())),
-                    // logprobs: followup (lane D) - the Python writes the empty
-                    // list on this event and on the part unconditionally.
-                    ("logprobs", Value::Array(Vec::new())),
+                    ("logprobs", Value::Array(entries)),
                 ],
             ));
         }
@@ -627,20 +695,29 @@ impl Assembler {
         if call.arguments.is_empty() {
             return out;
         }
-        // logprobs: followup (lane D) - the call's tokens ride its delta.
         let function = matches!(self.open_call(), Some((_, true)));
         let Some((id, at)) = self.append_call(&call.arguments) else {
             return out;
         };
         if function {
-            out.push(self.event(
-                "response.function_call_arguments.delta",
-                vec![
-                    ("item_id", Value::String(id)),
-                    ("output_index", json_index(at)),
-                    ("delta", Value::String(call.arguments.clone())),
-                ],
-            ));
+            let mut logprobs = None;
+            if announced && self.want_lp {
+                if let Some(entries) = self.take_call_logprobs(at) {
+                    if let Some(open) = self.open.as_mut() {
+                        open.push_item_logprobs(entries.clone());
+                    }
+                    logprobs = Some(Value::Array(entries));
+                }
+            }
+            let mut fields = vec![
+                ("item_id", Value::String(id)),
+                ("output_index", json_index(at)),
+                ("delta", Value::String(call.arguments.clone())),
+            ];
+            if let Some(logprobs) = logprobs {
+                fields.push(("logprobs", logprobs));
+            }
+            out.push(self.event("response.function_call_arguments.delta", fields));
         }
         out
     }
@@ -751,6 +828,12 @@ impl Assembler {
         }
     }
 
+    fn take_call_logprobs(&mut self, output_index: usize) -> Option<Vec<Value>> {
+        let position = self.calls.iter().position(|&at| at == output_index)?;
+        let key = u32::try_from(position).unwrap_or_default();
+        Some(self.lps_tools.remove(&key).unwrap_or_default())
+    }
+
     /// Open an item whose id comes from the id source as `prefix`:
     /// `response.output_item.added`, and `response.content_part.added` for a
     /// message.
@@ -763,8 +846,16 @@ impl Assembler {
             index,
             id: id.clone(),
             status: "in_progress",
+            logprobs: match &body {
+                Body::Reasoning { .. } | Body::Call { .. } if self.want_lp => Some(Vec::new()),
+                Body::Reasoning { .. } | Body::Call { .. } | Body::Message { .. } => None,
+            },
+            part_logprobs: Vec::new(),
             body,
         };
+        if self.want_lp && matches!(&item.body, Body::Call { .. }) {
+            self.calls.push(index);
+        }
         self.output_items.push(item.value(false, true));
         let mut out = vec![self.event(
             "response.output_item.added",
@@ -777,7 +868,7 @@ impl Assembler {
                     ("item_id", Value::String(id)),
                     ("output_index", json_index(index)),
                     ("content_index", number(0)),
-                    ("part", text_part(text)),
+                    ("part", text_part(text, &item.part_logprobs)),
                 ],
             ));
         }
@@ -812,10 +903,11 @@ impl Assembler {
             }
         }
         let at = open.index;
-        let item = open.value(self.encrypted, true);
-        self.output_items[at] = item.clone();
         let mut out = Vec::new();
         let id = Value::String(open.id.clone());
+        out.extend(self.close_logprobs(&mut open, &id, at));
+        let item = open.value(self.encrypted, true);
+        self.output_items[at] = item.clone();
         match &open.body {
             Body::Reasoning { text } => out.push(self.event(
                 "response.reasoning_text.done",
@@ -834,8 +926,7 @@ impl Assembler {
                         ("output_index", json_index(at)),
                         ("content_index", number(0)),
                         ("text", Value::String(text.clone())),
-                        // logprobs: followup (lane D)
-                        ("logprobs", Value::Array(Vec::new())),
+                        ("logprobs", Value::Array(open.part_logprobs.clone())),
                     ],
                 ));
                 out.push(self.event(
@@ -844,7 +935,7 @@ impl Assembler {
                         ("item_id", id),
                         ("output_index", json_index(at)),
                         ("content_index", number(0)),
-                        ("part", text_part(text)),
+                        ("part", text_part(text, &open.part_logprobs)),
                     ],
                 ));
             }
@@ -892,6 +983,103 @@ impl Assembler {
             vec![("output_index", json_index(at)), ("item", item)],
         ));
         out
+    }
+
+    /// The logprobs `close` flushes before the item's done events: a reasoning item's or a message's held entries as a delta-less delta, a call's entries onto its item (`serve/api/responses.py:480-497`).
+    fn close_logprobs(&mut self, open: &mut OpenItem, id: &Value, at: usize) -> Vec<Event> {
+        let mut out = Vec::new();
+        match open.body.type_name() {
+            "reasoning" if self.want_lp && !self.lps_reasoning.is_empty() => {
+                let entries = std::mem::take(&mut self.lps_reasoning);
+                open.push_item_logprobs(entries.clone());
+                out.push(self.event(
+                    "response.reasoning_text.delta",
+                    vec![
+                        ("item_id", id.clone()),
+                        ("output_index", json_index(at)),
+                        ("content_index", number(0)),
+                        ("delta", Value::String(String::new())),
+                        ("logprobs", Value::Array(entries)),
+                    ],
+                ));
+            }
+            "message" if !self.lps.is_empty() => {
+                let entries = std::mem::take(&mut self.lps);
+                open.part_logprobs.extend(entries.iter().cloned());
+                out.push(self.event(
+                    "response.output_text.delta",
+                    vec![
+                        ("item_id", id.clone()),
+                        ("output_index", json_index(at)),
+                        ("content_index", number(0)),
+                        ("delta", Value::String(String::new())),
+                        ("logprobs", Value::Array(entries)),
+                    ],
+                ));
+            }
+            _ => {}
+        }
+        if self.want_lp && matches!(&open.body, Body::Call { .. }) {
+            if let Some(entries) = self.take_call_logprobs(at) {
+                open.push_item_logprobs(entries);
+            }
+        }
+        out
+    }
+
+    fn finish_logprobs(&mut self) {
+        let content = std::mem::take(&mut self.lps);
+        if !content.is_empty() {
+            if let Some(at) = self
+                .output_items
+                .iter()
+                .rposition(|item| item.get("type").and_then(Value::as_str) == Some("message"))
+            {
+                self.append_stored_part_logprobs(at, content);
+            }
+        }
+        let reasoning = std::mem::take(&mut self.lps_reasoning);
+        if self.want_lp && !reasoning.is_empty() {
+            if let Some(at) = self
+                .output_items
+                .iter()
+                .rposition(|item| item.get("type").and_then(Value::as_str) == Some("reasoning"))
+            {
+                self.append_stored_item_logprobs(at, reasoning);
+            }
+        }
+        for (index, entries) in std::mem::take(&mut self.lps_tools) {
+            let index = usize::try_from(index).unwrap_or_default();
+            if let Some(&at) = self.calls.get(index) {
+                self.append_stored_item_logprobs(at, entries);
+            }
+        }
+    }
+
+    fn append_stored_item_logprobs(&mut self, at: usize, entries: Vec<Value>) {
+        if let Some(Value::Array(logprobs)) = self
+            .output_items
+            .get_mut(at)
+            .and_then(Value::as_object_mut)
+            .and_then(|item| item.get_mut("logprobs"))
+        {
+            logprobs.extend(entries);
+        }
+    }
+
+    fn append_stored_part_logprobs(&mut self, at: usize, entries: Vec<Value>) {
+        if let Some(Value::Array(logprobs)) = self
+            .output_items
+            .get_mut(at)
+            .and_then(Value::as_object_mut)
+            .and_then(|item| item.get_mut("content"))
+            .and_then(Value::as_array_mut)
+            .and_then(|content| content.first_mut())
+            .and_then(Value::as_object_mut)
+            .and_then(|part| part.get_mut("logprobs"))
+        {
+            logprobs.extend(entries);
+        }
     }
 
     /// The response as an event carries it: the stored object with the output
@@ -1018,16 +1206,43 @@ fn echoed(req: &Map<String, Value>, key: &str, fallback: Value) -> Value {
     }
 }
 
+fn logprob_value(entry: &LogprobEntry) -> Value {
+    let top_logprobs = entry
+        .top_logprobs
+        .iter()
+        .map(|alt| {
+            object(vec![
+                ("token", Value::String(alt.token.clone())),
+                ("logprob", float_number(alt.logprob)),
+                ("bytes", bytes_value(&alt.bytes)),
+            ])
+        })
+        .collect();
+    object(vec![
+        ("token", Value::String(entry.token.clone())),
+        ("logprob", float_number(entry.logprob)),
+        ("bytes", bytes_value(&entry.bytes)),
+        ("top_logprobs", Value::Array(top_logprobs)),
+    ])
+}
+
+fn float_number(value: f64) -> Value {
+    Value::Number(Number::from_f64(value).unwrap_or_else(|| Number::from(0)))
+}
+
+fn bytes_value(bytes: &[u8]) -> Value {
+    Value::Array(bytes.iter().map(|byte| number(u64::from(*byte))).collect())
+}
+
 /// A `message` item's one content part, as `_open` appends it.
 ///
 /// Python: `serve/api/responses.py:461-463`.
-fn text_part(text: &str) -> Value {
+fn text_part(text: &str, logprobs: &[Value]) -> Value {
     object(vec![
         ("type", Value::String("output_text".into())),
         ("text", Value::String(text.to_owned())),
         ("annotations", Value::Array(Vec::new())),
-        // logprobs: followup (lane D) - the Python writes the empty list.
-        ("logprobs", Value::Array(Vec::new())),
+        ("logprobs", Value::Array(logprobs.to_vec())),
     ])
 }
 
@@ -1096,11 +1311,10 @@ fn py_dumps(value: &Value) -> String {
             format!("[{}]", parts.join(", "))
         }
         Value::String(text) => py_string(text),
-        // `null`, `true`, `false` and a number: `json.dumps` writes them as JSON
-        // does. A float is the one place the two writers differ: `serde_json`
-        // renders a number the way it reads it (`1e30`), Python's `repr` writes
-        // `1e+30`. Followup: a request echoing such a float would come back
-        // spelled differently; no golden carries one.
+        // `null`, `true`, `false` and an integer: `json.dumps` writes them as
+        // JSON does. Python's float repr is different from serde_json's exponent
+        // spelling (`-1.5e-05`, not `-1.5e-5`), so floats use `py_float`.
+        Value::Number(number) if number.is_f64() => number.as_f64().map_or_else(|| number.to_string(), py_float),
         scalars @ (Value::Null | Value::Bool(_) | Value::Number(_)) => scalars.to_string(),
     }
 }
