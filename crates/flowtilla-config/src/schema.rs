@@ -473,14 +473,45 @@ fn kv_pool_words(where_: &str, key: &str, value: &Value, flag: &str) -> Result<V
     )
 }
 
-/// The `--vram-budget-mib` words of one config-file value: an integer MiB
-/// `> 0` only - a string, float, 0 or negative refuses.
+/// The `--vram-budget-mib` words of one config-file value: an integer MiB `> 0` (every card), or an object of card
+/// numbers (digits, no leading zero) to MiB `> 0`, rendered as `CARD:MIB` pairs sorted by card number.
 fn vram_budget_words(where_: &str, key: &str, value: &Value, flag: &str) -> Result<Vec<String>, ConfigError> {
-    let Some(mib) = value.as_u64().filter(|mib| *mib > 0) else {
-        return Err(error(format!(
-            "{where_}.{key}: an integer MiB > 0, not {}",
+    let refusal = || {
+        error(format!(
+            "{where_}.{key}: an integer MiB > 0 or an object of card numbers to MiB, not {}",
             placements::py_repr(value)
-        )));
+        ))
+    };
+    if let Some(object) = value.as_object() {
+        let mut cards = Vec::new();
+        for (card, mib) in object {
+            if card.is_empty()
+                || !card.bytes().all(|byte| byte.is_ascii_digit())
+                || (card.len() > 1 && card.starts_with('0'))
+            {
+                return Err(refusal());
+            }
+            let Ok(card) = card.parse::<u32>() else {
+                return Err(refusal());
+            };
+            let Some(mib) = mib.as_u64().filter(|mib| *mib > 0) else {
+                return Err(refusal());
+            };
+            cards.push((card, mib));
+        }
+        if cards.is_empty() {
+            return Err(refusal());
+        }
+        cards.sort_by_key(|(card, _)| *card);
+        let text = cards
+            .into_iter()
+            .map(|(card, mib)| format!("{card}:{mib}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        return Ok(vec![flag.to_string(), text]);
+    }
+    let Some(mib) = value.as_u64().filter(|mib| *mib > 0) else {
+        return Err(refusal());
     };
     Ok(vec![flag.to_string(), mib.to_string()])
 }

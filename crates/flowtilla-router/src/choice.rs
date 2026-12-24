@@ -86,10 +86,15 @@ fn over_budget_effects(core: &mut Core, snapshot: &Snapshot) -> Vec<Effect> {
         return Vec::new();
     }
     let mut effects = Vec::new();
-    let models: Vec<(ModelId, String, u64)> = core
+    let models: Vec<(ModelId, String, flowtilla_config::sampling::VramBudget)> = core
         .models
         .iter()
-        .filter_map(|(model, entry)| entry.vram_budget_mib.map(|budget| (*model, entry.name.clone(), budget)))
+        .filter_map(|(model, entry)| {
+            entry
+                .vram_budget
+                .clone()
+                .map(|budget| (*model, entry.name.clone(), budget))
+        })
         .collect();
     for (model, name, budget) in models {
         let pids = model_pids(core, model);
@@ -108,6 +113,9 @@ fn over_budget_effects(core: &mut Core, snapshot: &Snapshot) -> Vec<Effect> {
             continue;
         }
         for card in &snapshot.cards {
+            let Some(budget) = budget.on(card.nvml_index) else {
+                continue;
+            };
             let Some(rows) = &card.processes else {
                 continue;
             };
@@ -1074,7 +1082,7 @@ fn share_check(core: &Core, a: ModelId, a_cards: &Cards, b: ModelId, b_cards: &C
     let (Some(a_entry), Some(b_entry)) = (core.models.get(&a), core.models.get(&b)) else {
         return ShareCheck::NotApplicable;
     };
-    let (Some(budget_a), Some(budget_b)) = (a_entry.vram_budget_mib, b_entry.vram_budget_mib) else {
+    let (Some(budget_a), Some(budget_b)) = (a_entry.vram_budget.as_ref(), b_entry.vram_budget.as_ref()) else {
         return ShareCheck::NotApplicable;
     };
     let (Some(a_cards), Some(b_cards)) = (a_cards, b_cards) else {
@@ -1090,18 +1098,21 @@ fn share_check(core: &Core, a: ModelId, a_cards: &Cards, b: ModelId, b_cards: &C
         }
     }
     for card in &shared {
+        let (Some(a_mib), Some(b_mib)) = (budget_a.on(*card), budget_b.on(*card)) else {
+            return ShareCheck::Refused(*card, format!("no budget for card {card}"));
+        };
         let Some(total) = core.free.get(card).and_then(|reading| reading.total_mib) else {
             return ShareCheck::Refused(*card, format!("card {card} total unknown"));
         };
-        if budget_a
-            .saturating_add(budget_b)
+        if a_mib
+            .saturating_add(b_mib)
             .saturating_add(core.config.card_share_reserve_mib)
             > total
         {
             return ShareCheck::Refused(
                 *card,
                 format!(
-                    "budgets {budget_a}+{budget_b}+{} MiB > card {total} MiB",
+                    "budgets {a_mib}+{b_mib}+{} MiB > card {total} MiB",
                     core.config.card_share_reserve_mib
                 ),
             );
@@ -1113,6 +1124,9 @@ fn share_check(core: &Core, a: ModelId, a_cards: &Cards, b: ModelId, b_cards: &C
     if a_on != b_on {
         let budget = if a_on { budget_b } else { budget_a };
         for card in &shared {
+            let Some(budget) = budget.on(*card) else {
+                return ShareCheck::Refused(*card, format!("no budget for card {card}"));
+            };
             let Some(free) = free_vram(core, *card) else {
                 return ShareCheck::Refused(*card, format!("card {card} free unknown"));
             };

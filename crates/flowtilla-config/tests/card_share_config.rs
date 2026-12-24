@@ -1,12 +1,14 @@
 //! Card-share config keys: `kv-pool` Basalt 0.8+ values, the
 //! `card-share` server switch and the `vram-budget-mib` model option.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
 use flowtilla_config::cli;
+use flowtilla_config::sampling::VramBudget;
 use flowtilla_config::schema;
 
 const KV_POOL_USAGE: &str =
@@ -412,4 +414,93 @@ fn vram_budget_never_in_engine_words() {
         entry.shared_words
     );
     assert_eq!(schema::flag_value(&entry.argv, "--vram-budget-mib"), Some("48000"));
+}
+
+#[test]
+fn vram_budget_per_card_entry() {
+    let a = file_settings(
+        "per_card_entry",
+        &json!({"models": [{"model": "a.basalt", "vram-budget-mib": {"0": 94000, "1": 40000}}]}),
+        &[],
+    );
+    assert_eq!(
+        schema::flag_value(&a.argv, "--vram-budget-mib"),
+        Some("0:94000,1:40000")
+    );
+    assert_eq!(
+        a.vram_budget(),
+        Some(VramBudget::PerCard(BTreeMap::from([(0, 94_000), (1, 40_000)])))
+    );
+    assert_eq!(a.vram_budget().map(|b| b.on(1)), Some(Some(40_000)));
+    assert_eq!(a.vram_budget().map(|b| b.on(2)), Some(None));
+    assert_eq!(a.vram_budget_mib(), None);
+}
+
+#[test]
+fn vram_budget_per_card_sorted_by_number() {
+    let a = file_settings(
+        "per_card_sorted",
+        &json!({"models": [{"model": "a.basalt", "vram-budget-mib": {"10": 5, "2": 7}}]}),
+        &[],
+    );
+    assert_eq!(schema::flag_value(&a.argv, "--vram-budget-mib"), Some("2:7,10:5"));
+}
+
+#[test]
+fn vram_budget_per_card_cli() {
+    let a = line_settings(&["--vram-budget-mib", "1:40000"]);
+    assert_eq!(
+        a.vram_budget(),
+        Some(VramBudget::PerCard(BTreeMap::from([(1, 40_000)])))
+    );
+}
+
+#[test]
+fn vram_budget_all_reads_as_all() {
+    let a = file_settings(
+        "all_reads_as_all",
+        &json!({"models": [{"model": "a.basalt", "vram-budget-mib": 48000}]}),
+        &[],
+    );
+    assert_eq!(a.vram_budget(), Some(VramBudget::All(48_000)));
+}
+
+#[test]
+fn vram_budget_per_card_bad_file_refused() {
+    for (tag, value) in [
+        ("bad_card_key", json!({"x": 1})),
+        ("zero_card_mib", json!({"0": 0})),
+        ("empty_card_object", json!({})),
+        ("float_card_mib", json!({"0": 1.5})),
+        ("leading_zero_card", json!({"01": 5})),
+    ] {
+        let msg = refusal(
+            tag,
+            &[],
+            Some(&json!({"models": [{"model": "a.basalt", "vram-budget-mib": value}]})),
+        );
+        assert!(
+            msg.contains("vram-budget-mib") && msg.contains("object of card numbers"),
+            "got: {msg}"
+        );
+    }
+}
+
+#[test]
+fn vram_budget_per_card_bad_cli_refused() {
+    for (tag, value) in [
+        ("zero", "0:0"),
+        ("duplicate", "0:5,0:6"),
+        ("missing_mib", "0:"),
+        ("missing_card", ":5"),
+        ("bad_card", "a:5"),
+        ("leading_zero", "01:5"),
+        ("plus_card", "+1:5"),
+        ("plus_mib", "0:+5"),
+        ("space_mib", "0: 5"),
+        ("trailing_comma", "0:5,"),
+    ] {
+        let msg = refusal(tag, &["--vram-budget-mib", value], None);
+        assert!(msg.contains("CARD:MIB pairs"), "got: {msg}");
+    }
 }

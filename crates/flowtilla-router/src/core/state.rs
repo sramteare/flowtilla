@@ -241,9 +241,9 @@ pub struct Model {
     /// where the row no longer says `loaded` (2026-12-19, the shrink that ended
     /// the model 0.1 ms after the load).
     pub loads_done: u64,
-    /// The most VRAM this model may hold on each of its cards, in MiB
-    /// (docs/card-share-design.md); `None` never shares a card.
-    pub vram_budget_mib: Option<u64>,
+    /// The most VRAM this model may hold on its cards, in MiB (docs/card-share-design.md): one figure for every card or
+    /// one per card; a card it names no budget for is never shared. `None` never shares a card.
+    pub vram_budget: Option<flowtilla_config::sampling::VramBudget>,
     /// What this model serves (P6.10 slice 2a): read only when `Config::services` is on.
     pub kind: flowtilla_config::schema::ModelKind,
     /// Whether this model takes part in a grow-evict (P6.7 extension, no
@@ -297,7 +297,7 @@ impl Model {
             flags: None,
             requests_done: 0,
             loads_done: 0,
-            vram_budget_mib: None,
+            vram_budget: None,
             kind: flowtilla_config::schema::ModelKind::Chat,
             grow_evict: true,
         }

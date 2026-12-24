@@ -820,7 +820,7 @@ impl std::error::Error for Outcome {}
 pub struct CardUsage {
     /// The resident's name.
     pub model: String,
-    /// Its VRAM budget per card in MiB (`vram-budget-mib`); `None` when it has none.
+    /// Its VRAM budget on this card in MiB (`vram-budget-mib`); `None` when it has none there.
     pub budget_mib: Option<u64>,
     /// What its engine processes hold on this card in MiB, from the last
     /// machine reading; `None` where the card's process list is unknown or a

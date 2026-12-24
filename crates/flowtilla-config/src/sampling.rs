@@ -3,6 +3,8 @@
 //! file and the model file share, the slot count, the budgets and the answer
 //! room a start accepts, and the startup texts.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value};
 
 use crate::placements::py_repr;
@@ -484,15 +486,84 @@ pub fn budget_count(text: &str) -> Result<Seed, String> {
     }
 }
 
-/// A `--vram-budget-mib` value: a whole number of MiB `> 0`.
+/// A model's VRAM budget (docs/card-share-design.md): one figure for every card it uses, or one per card. A card a
+/// per-card budget does not name has no budget there, so the model never shares that card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VramBudget {
+    /// The same MiB on every card.
+    All(u64),
+    /// MiB per card number (the router's card numbers).
+    PerCard(BTreeMap<u32, u64>),
+}
+
+impl VramBudget {
+    /// The budget on `card`, or `None` where it has none.
+    #[must_use]
+    pub fn on(&self, card: u32) -> Option<u64> {
+        match self {
+            Self::All(mib) => Some(*mib),
+            Self::PerCard(cards) => cards.get(&card).copied(),
+        }
+    }
+}
+
+/// A `--vram-budget-mib` value: a whole number of MiB `> 0` for every card, or `CARD:MIB` pairs joined by commas
+/// (`0:94000,1:40000`), each MiB `> 0`, each card named once.
+///
+/// # Errors
+/// The refusal text for anything else.
+pub fn vram_budget_value(text: &str) -> Result<VramBudget, String> {
+    let refusal = || format!("expected an integer MiB > 0 or CARD:MIB pairs such as 0:94000,1:40000, not '{text}'");
+    if !text.contains(':') {
+        return match text.parse::<u64>() {
+            Ok(mib) if mib > 0 => Ok(VramBudget::All(mib)),
+            _ => Err(refusal()),
+        };
+    }
+
+    let mut cards = BTreeMap::new();
+    for piece in text.split(',') {
+        let Some((card, mib)) = piece.split_once(':') else {
+            return Err(refusal());
+        };
+        if card.is_empty()
+            || !card.bytes().all(|byte| byte.is_ascii_digit())
+            || (card.len() > 1 && card.starts_with('0'))
+        {
+            return Err(refusal());
+        }
+        if mib.is_empty() || !mib.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(refusal());
+        }
+        let Ok(card) = card.parse::<u32>() else {
+            return Err(refusal());
+        };
+        let Ok(mib) = mib.parse::<u64>() else {
+            return Err(refusal());
+        };
+        if mib == 0 {
+            return Err(refusal());
+        }
+        if cards.insert(card, mib).is_some() {
+            return Err(refusal());
+        }
+    }
+    Ok(VramBudget::PerCard(cards))
+}
+
+/// A `--vram-budget-mib` value that must be one whole number of MiB `> 0`; a per-card value is refused here (read it
+/// with [`vram_budget_value`]).
 ///
 /// # Errors
 /// The refusal text for anything else (0, negative, float, non-number).
 pub fn vram_budget_count(text: &str) -> Result<u64, String> {
-    match text.parse::<u64>() {
-        Ok(n) if n > 0 => Ok(n),
-        Ok(n) => Err(format!("expected an integer MiB > 0, not {n}")),
-        Err(_) => Err(format!("expected an integer MiB > 0, not '{text}'")),
+    match vram_budget_value(text) {
+        Ok(VramBudget::All(mib)) => Ok(mib),
+        Ok(VramBudget::PerCard(_)) => Err(format!("expected an integer MiB > 0, not '{text}'")),
+        Err(_) => match text.parse::<u64>() {
+            Ok(mib) => Err(format!("expected an integer MiB > 0, not {mib}")),
+            Err(_) => Err(format!("expected an integer MiB > 0, not '{text}'")),
+        },
     }
 }
 
@@ -531,7 +602,7 @@ pub fn check_launch_values(words: &[String]) -> Result<(), ConfigError> {
         } else if name == "answer-room" {
             schema::answer_room(value).map_err(|e| refused(name, e))?;
         } else if name == "vram-budget-mib" {
-            vram_budget_count(value).map_err(|e| refused(name, e))?;
+            vram_budget_value(value).map_err(|e| refused(name, e))?;
         } else if name == "kind" {
             model_kind(value).map_err(|e| refused(name, e))?;
         }

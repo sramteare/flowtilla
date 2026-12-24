@@ -420,7 +420,7 @@ fn card_rows(core: &Core) -> Vec<CardRow> {
             if core.config.card_share {
                 usage_by.entry(card).or_default().push(CardUsage {
                     model: entry.name.clone(),
-                    budget_mib: entry.vram_budget_mib,
+                    budget_mib: entry.vram_budget.as_ref().and_then(|budget| budget.on(card)),
                     used_mib: used_on(core, *resident, card),
                 });
             }

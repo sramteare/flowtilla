@@ -181,7 +181,7 @@ the Overview's GPU line: the same cards and residents, with VRAM detail, budgets
 | placement per resident (`single`, split, peer) and its cards | state stream `slots[].resident`, `slots[].cards`, `slots[].gpu_mode` |
 | util, temperature, PCIe, total VRAM | state stream `hardware`, `hardware_static` |
 | loaded / unloaded / loading / asleep | state stream `models[]` (or `/v1/models`) |
-| budgets, holds and waiting placements | `/v1/cards` with `--card-share`: each row's `usage` lists every resident on the card as `{"model", "budget_mib", "used_mib"}` (W2, shipped in P7.3; `budget_mib` is `vram-budget-mib` or null, `used_mib` what its engine pids hold on the card from the last reading, null when unknown). Holds stay the card's `reserved_by`; with `--placed-holds` the answer's `places` and `place_errors` (P6.10) list the placements still waiting, which Cards shows under the boxes |
+| budgets, holds and waiting placements | `/v1/cards` with `--card-share`: each row's `usage` lists every resident on the card as `{"model", "budget_mib", "used_mib"}` (W2, shipped in P7.3; `budget_mib` is that card's `vram-budget-mib` figure, or null where the model has none for the card, `used_mib` what its engine pids hold on the card from the last reading, null when unknown). Holds stay the card's `reserved_by`; with `--placed-holds` the answer's `places` and `place_errors` (P6.10) list the placements still waiting, which Cards shows under the boxes |
 
 ### 2.3 Timeline `/timeline` (P7.4)
 
