@@ -1,7 +1,10 @@
-//! `KoboldCpp`'s routes: `/api/extra/tokencount` and `/api/v1/generate` now;
-//! `/api/extra/generate/stream` streams.
+//! `KoboldCpp`'s routes: the version probe `GET /api/extra/version`, the token
+//! count `POST /api/extra/tokencount`, and the generate routes
+//! `POST /api/v1/generate` (collected) and `POST /api/extra/generate/stream`
+//! (SSE).
 //!
-//! Translated from `serve/handler.py:828-832` and `serve/handler.py:1483-1553`.
+//! Translated from `serve/handler.py:584-585`, `serve/handler.py:828-832` and
+//! `serve/handler.py:1483-1553`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +27,15 @@ use super::{
     util::{raw_front, text_error, text_front},
     Shared,
 };
+
+/// Python: `serve/handler.py:584-585` `/api/extra/version` - `KoboldCpp`'s
+/// version probe.
+pub(crate) async fn version() -> Response {
+    json_response(
+        StatusCode::OK,
+        &py_dumps(&json!({"result": "KoboldCpp", "version": "1.122.1-basalt-raw"})),
+    )
+}
 
 /// Python: `serve/handler.py:1483-1553` `_kobold_generate` - `KoboldCpp`'s
 /// generate routes; `/api/extra/generate/stream` streams, `/api/v1/generate`

@@ -454,6 +454,7 @@ fn mount_kobold(router: Router<Shared>, shared: &Shared) -> Router<Shared> {
     let drain = (*shared.cfg.drain).clone();
     let shared = Shared::clone(shared);
     router
+        .route("/api/extra/version", get(kobold::version))
         .route("/api/extra/tokencount", post(kobold::tokencount))
         .route(
             "/api/v1/generate",
