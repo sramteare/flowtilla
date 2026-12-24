@@ -303,7 +303,7 @@ LOW review findings that did not block a commit. Newest first.
 
 - integration-todo: park/wake.rs:72 a failed Wake from `Waking` re-parks with held_mib 0 (the cache book holds 0 MiB); read the figure from `Swap::waking` or the claim, or guard it — MEDIUM — DONE p1/a9 (the branch was unreachable and is removed)
 - integration-todo: the VRAM reserve (`Core::vram_reserve`, /vram) reaches no engine: core/transitions.rs:154 `reserve_note` only logs "applying/re-applying", no Effect or Backend call carries it (start, restart, wake) — MEDIUM — DONE p1/a10 (`Backend::vram`)
-- integration-todo: RAM-needs ledger start-up wiring: nothing calls `ram::load_ledger` at start and the only persist hook is `LogPersist` (actor/backend.rs:166), so ram-needs.json is never read or written; belongs to LC5 wiring — LOW — DONE LC5a (`startup::read_ledger` at start, `startup::production_hooks` persists via `LedgerFile`)
+- integration-todo: RAM-needs ledger start-up wiring: nothing calls `ram::load_ledger` at start and the only persist hook is `LogPersist` (actor/backend.rs:166), so ram-needs.json is never read or written; belongs to LC5 wiring — LOW — DONE LC5a (`startup::read_ledger` at start, `startup::production_hooks` persists via `LedgerFile`); CORRECTED 2026-12-23: the write half never runs, because nothing calls `ram::save_measured_need` (plan P6.14)
 - integration-todo: `Capabilities::can_unload` has no Core home; holds/booking.rs:665-669 reads `ReplicaState::Stuck` as its proxy; add a capability field on Replica — LOW
 - integration-todo: the single-model half of F10 /v1/unload (Python keeps the model resident, clears `active` only) has no Core path (no multi flag); tests/placements.rs:399 `emulate_single_unload` still moves state by hand — LOW
 - integration-todo: flowtilla-api openai.rs `prompt_of` (moved from server routes/chat.rs by C3) is a placeholder for the chat template (phase 2, Basalt adapter) — LOW
@@ -574,7 +574,8 @@ LA8. Python is basalt @ 0db0a4faa, `serve/`.
 
 Closed by LC5a
 - The RAM-needs ledger start-up wiring (the integration-todo item above): `startup::read_ledger` reads
-  `ram-needs.json` at start and `startup::production_hooks` persists it through `LedgerFile` (atomic temp + rename).
+  `ram-needs.json` at start and `startup::production_hooks` persists it through `LedgerFile` (atomic temp + rename). Corrected
+  2026-12-23: no production code emits the persist effect, so the file is never written (plan P6.14).
 - `ServerConfig.host_names` is computed at start with `security::host_names_for` (the LC5 brief item above, LC3 LOW 7),
   and the security.rs start-up helpers lost their `dead_code` allows.
 
