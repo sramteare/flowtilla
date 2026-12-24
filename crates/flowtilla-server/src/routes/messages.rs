@@ -400,7 +400,7 @@ struct MessagesFormat {
     /// The prompt's count for `message_start`, None where the server has no
     /// text port for the model (IR-4) or is not streaming.
     input_tokens: Option<u32>,
-    /// Whether Basalt's logprobs ride on the answer (`serve/api/anthropic.py` 29).
+    /// Whether Basalt's logprobs ride on the answer (`serve/api/anthropic.py::anthropic_events`'s `want_lp`).
     want_lp: bool,
     /// Whether the router is stopping, for `_died`'s words.
     stopping: error_map::Stopping,

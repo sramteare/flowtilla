@@ -176,7 +176,7 @@ pub struct Start<'a> {
     pub id: String,
     /// The response's creation, in unix seconds.
     pub created_at: u64,
-    /// Whether the request asked for logprobs (`responses.py:420`).
+    /// Whether the request asked for logprobs (`serve/api/responses.py::Assembler.__init__`'s `want_lp`).
     pub want_lp: bool,
 }
 
@@ -985,7 +985,7 @@ impl Assembler {
         out
     }
 
-    /// The logprobs `close` flushes before the item's done events: a reasoning item's or a message's held entries as a delta-less delta, a call's entries onto its item (`serve/api/responses.py:480-497`).
+    /// The logprobs `close` flushes before the item's done events: a reasoning item's or a message's held entries as a delta-less delta, a call's entries onto its item (`serve/api/responses.py::Assembler.close`).
     fn close_logprobs(&mut self, open: &mut OpenItem, id: &Value, at: usize) -> Vec<Event> {
         let mut out = Vec::new();
         match open.body.type_name() {

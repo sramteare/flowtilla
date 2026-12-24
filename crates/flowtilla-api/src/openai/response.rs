@@ -51,7 +51,7 @@ pub struct Collected<'a> {
     /// The finish word ([`openai_finish`]'s).
     pub finish: &'a str,
     /// The Python `logprobs_part` JSON text, after `finish_reason` when the
-    /// request asked for logprobs (`serve/api/openai.py` 211-216).
+    /// request asked for logprobs (`serve/api/openai.py::openai_collect`).
     pub logprobs: Option<&'a str>,
     /// What the generation cost, the engine's `Done` counts.
     pub usage: Usage,

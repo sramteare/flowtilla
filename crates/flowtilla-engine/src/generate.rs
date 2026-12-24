@@ -381,7 +381,7 @@ pub struct TokenLogprob {
     pub logprob: f32,
 }
 
-/// One alternative of a logprobs entry: `OpenAI`'s `top_logprobs` item (serve/api/logprobs.py 58-60 `one`).
+/// One alternative of a logprobs entry: `OpenAI`'s `top_logprobs` item (`serve/api/logprobs.py::entry`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogprobAlt {
     pub token: String,
@@ -389,7 +389,7 @@ pub struct LogprobAlt {
     pub bytes: Vec<u8>,
 }
 
-/// `OpenAI`'s logprobs entry for one generated token (serve/api/logprobs.py 56-63 `entry`).
+/// `OpenAI`'s logprobs entry for one generated token (`serve/api/logprobs.py::entry`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogprobEntry {
     pub token: String,
@@ -398,7 +398,7 @@ pub struct LogprobEntry {
     pub top_logprobs: Vec<LogprobAlt>,
 }
 
-/// Which text an entry belongs to (serve/api/logprobs.py 76-79): the thinking, the answer, or tool call `i`.
+/// Which text an entry belongs to (`serve/api/logprobs.py::_BETWEEN_TOKENS`): the thinking, the answer, or tool call `i`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LpChannel {
     Reasoning,
@@ -406,7 +406,7 @@ pub enum LpChannel {
     Tool(u32),
 }
 
-/// One `("logprobs", (channel, entry, index))` item of Service.run (serve/service.py 1723-1725).
+/// One `("logprobs", (channel, entry, index))` item of `serve/service.py::Service.run`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChannelEntry {
     pub channel: LpChannel,
@@ -835,7 +835,7 @@ pub struct Delta {
     pub logprobs: Vec<TokenLogprob>,
     /// The generated tokens' logprob entries, each with the text it belongs to, in the order
     /// `Service.run` yields its `("logprobs", (channel, entry, index))` items (basalt @ 0db0a4faa
-    /// serve/service.py 2017-2021, 2231-2233, 2370-2374): empty unless the request asked for logprobs.
+    /// `serve/service.py::Service.run`): empty unless the request asked for logprobs.
     pub lp: Vec<ChannelEntry>,
     /// The engine's prompt read time at the first delivered token, in ms: set
     /// only on the FIRST Delta that carries a token or text (Python's `_note`,

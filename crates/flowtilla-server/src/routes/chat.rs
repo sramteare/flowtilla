@@ -245,7 +245,7 @@ struct ChatFormat {
     /// `stream_options.include_usage`: whether a streamed answer ends with
     /// `OpenAI`'s usage-only chunk (`serve/api/openai.py` 33-44).
     include_usage: bool,
-    /// Whether the request asked for logprobs (`openai.py` 63).
+    /// Whether the request asked for logprobs (`serve/api/openai.py::openai_chunks`'s `want_lp`).
     want_lp: bool,
     /// Whether the router is stopping, for `_died`'s words.
     stopping: error_map::Stopping,
@@ -327,13 +327,13 @@ struct ChatAnswer {
     /// `stream_options.include_usage`: whether a streamed answer ends with
     /// `OpenAI`'s usage-only chunk (`serve/api/openai.py` 33-44).
     include_usage: bool,
-    /// Whether the request asked for logprobs (`openai.py` 63).
+    /// Whether the request asked for logprobs (`serve/api/openai.py::openai_chunks`'s `want_lp`).
     want_lp: bool,
-    /// Entries not yet sent with a chunk, by channel (`openai.py` 64-66).
+    /// Entries not yet sent with a chunk, by channel (`serve/api/openai.py::openai_chunks`'s `lists`).
     lps: Vec<LogprobEntry>,
     lps_reasoning: Vec<LogprobEntry>,
     lps_tools: BTreeMap<u32, Vec<LogprobEntry>>,
-    /// All entries, for the collected body (`openai.py` 211-216).
+    /// All entries, for the collected body (`serve/api/openai.py::openai_collect`).
     all_lps: Vec<LogprobEntry>,
     all_lps_reasoning: Vec<LogprobEntry>,
     all_lps_tools: BTreeMap<u32, Vec<LogprobEntry>>,

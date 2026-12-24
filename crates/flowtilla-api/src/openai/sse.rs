@@ -34,7 +34,7 @@ pub fn chunk(id: &str, model: &str, created: u64, delta: &str, finish: &str, log
 /// (`serve/api/openai.py` 151-155: `last["usage"] = None if include_usage else
 /// usage`). `usage_json` is [`flowtilla_api::openai::response::usage_json`]'s
 /// text or the literal `null`. `logprobs` follows `finish_reason` in the
-/// choice, as in `serve/api/openai.py` 70-78 and 146-148.
+/// choice, as in `serve/api/openai.py::openai_chunks`'s `chunk` and residual `chunk`.
 #[must_use]
 pub fn finish_chunk(
     id: &str,

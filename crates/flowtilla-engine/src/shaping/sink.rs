@@ -128,7 +128,7 @@ struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapePar
     /// An ended pass's extra events, held for the next Delta (S2236-2237: the driver yields
     /// them before its next request, S2254-2256 even when a stop hit ends the reply).
     held: Vec<Event>,
-    /// service.py 1743: the tracker exists only when the request asked for logprobs.
+    /// `serve/service.py::Service.run`: the tracker exists only when the request asked for logprobs.
     lp: Option<LogprobChannels>,
     /// The ended pass's extras' entries, riding the next Delta ahead of its own, as `held` does.
     held_lp: Vec<ChannelEntry>,

@@ -182,7 +182,7 @@ impl EventWriter {
         }
     }
 
-    /// Whether Basalt's logprobs ride on the stream (`serve/api/anthropic.py` 29).
+    /// Whether Basalt's logprobs ride on the stream (`serve/api/anthropic.py::anthropic_events`'s `want_lp`).
     #[must_use]
     pub fn with_logprobs(mut self, want: bool) -> Self {
         self.want_lp = want;

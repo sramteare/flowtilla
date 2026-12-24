@@ -274,7 +274,7 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         Next::Done
     }
 
-    /// Takes the per-extra-token parser states and cut events recorded by `feed_extras` (service.py 2223-2236).
+    /// Takes the per-extra-token parser states and cut events recorded by `feed_extras` (`serve/service.py::Service.run`).
     pub fn take_extra_steps(&mut self) -> Vec<(PState, PState, Vec<Event>)> {
         std::mem::take(&mut self.extra_steps)
     }

@@ -1,5 +1,5 @@
-//! Logprob tracker hooks mirroring `serve/service.py` lines 1743, 1981-2021, 2231-2233,
-//! 2367-2374 and the held-tail rule at the end of the token loop.
+//! Logprob tracker hooks mirroring `serve/service.py::Service.run`'s token loop
+//! and the held-tail rule at the end of it.
 
 use crate::basalt::wire::Logprobs;
 use crate::generate::ChannelEntry;

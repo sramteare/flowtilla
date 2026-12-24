@@ -186,7 +186,7 @@ fn responses_events_match_python() {
                 assert_eq!(got.1, want.1, "{name}: event {at} data");
                 continue;
             }
-            // IR-5: responses.py 612-614 adds these entries after close.
+            // IR-5: `serve/api/responses.py::Assembler.finish` adds these entries after close.
             assert!(!accepted_call_done, "{name}: multiple call done events");
             accepted_call_done = true;
             let got_event: Value = serde_json::from_str(&got.1).expect("Rust event data is JSON");

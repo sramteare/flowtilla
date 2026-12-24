@@ -206,7 +206,7 @@ pub struct DoneInfo {
     /// and every call that streamed (`tool_start`) also got its closing `tool_call`.
     pub tool_calls_whole: bool,
     /// How many of `finish`'s events are `cut(parser.finish())` (S2367): the rest is the held
-    /// stop tail (S2377-2378), which the logprobs tracker never sees (service.py 2370-2374).
+    /// stop tail (S2377-2378), which the logprobs tracker never sees (`serve/service.py::Service.run`).
     pub parser_events: usize,
 }
 
@@ -390,7 +390,7 @@ pub struct Shaper<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> {
     /// the close's ids `end_pass` queues for the next pass (S2258).
     pub(crate) pending_ext: Vec<u32>,
     /// The last `end_pass`'s extras, one entry per server-written token: the parser state before
-    /// and after its feed and its cut events (service.py 2227-2233), for the logprobs tracker.
+    /// and after its feed and its cut events (`serve/service.py::Service.run`), for the logprobs tracker.
     pub(crate) extra_steps: Vec<(PState, PState, Vec<Event>)>,
     /// the running `len(prompt)` (S2257): starts at the prompt's length and
     /// grows by every extension `end_pass` hands the next pass.
