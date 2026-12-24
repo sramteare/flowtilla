@@ -57,7 +57,10 @@ fn requests_stop(body: &Value, stop: &str) -> bool {
 pub(super) fn script_for(case: &Value, constants: &Value) -> Script {
     let name = case["name"].as_str().expect("case name");
     let body = &case["body"];
-    let full_script = constants["SCRIPT"].as_str().expect("SCRIPT is a string");
+    let full_script = case["script"]
+        .as_str()
+        .or_else(|| constants["SCRIPT"].as_str())
+        .expect("script or SCRIPT is a string");
     let stop = constants["STOP"].as_str().expect("STOP is a string");
     let successful = case["status"].as_u64() == Some(200);
     let final_frame = case["answer"].as_array().and_then(|frames| frames.last());

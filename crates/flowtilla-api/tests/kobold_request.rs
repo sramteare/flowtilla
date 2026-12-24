@@ -23,7 +23,7 @@ fn golden_kobold_requests() {
             )
         })
         .collect();
-    assert_eq!(selected.len(), 63, "generate and stream case count");
+    assert_eq!(selected.len(), 65, "generate and stream case count");
 
     let gaps = ["off_tfs", "off_dynatemp", "s_stop_int_item", "s_stop_five"];
     for name in gaps {

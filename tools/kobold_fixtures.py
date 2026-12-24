@@ -53,6 +53,7 @@ REL_SCRIPT = "tools/kobold_fixtures.py"
 COMMAND = "$BASALT_REF/.venv/bin/python -I tools/kobold_fixtures.py"
 
 SCRIPT = "Once upon a time, in a village STOP BY THE WELL, there lived a cat."
+UNICODE = "Caf\u00e9 \u2615 \U0001d11e \x7f end."
 STOP = "STOP BY THE WELL"
 ON = {"more_samplers": True, "gbnf_grammar": True}
 OFF = {}
@@ -77,7 +78,7 @@ def dumps(obj):
 def run_case(case):
     tok = ByteTokenizer()
     engine = ResidentEngine(tok)
-    engine.reply = MockEngine(tok, SCRIPT, max_context=4096)
+    engine.reply = MockEngine(tok, case["script"], max_context=4096)
     template = ChatTemplate.from_file(ROOT / "serve/chat_template.jinja")
     svc = Service(engine, tok, template, **case["flags"])
     httpd = serve(svc, port=0)
@@ -118,6 +119,7 @@ def run_case(case):
             "path": case["path"],
             "flags": case["flags"],
             "body": case["body"],
+            "script": case["script"],
             "status": status,
             "answer": answer,
             "raw": raw,
@@ -129,12 +131,12 @@ def run_case(case):
         engine.close()
 
 
-def make_case(name, path, flags, extra=None, exact=False):
+def make_case(name, path, flags, extra=None, exact=False, script=None):
     if exact:
         body = extra if extra is not None else {}
     else:
         body = {**BASE, **(extra or {})}
-    return {"name": name, "path": path, "flags": flags, "body": body}
+    return {"name": name, "path": path, "flags": flags, "body": body, "script": script or SCRIPT}
 
 
 CASES = [
@@ -187,6 +189,7 @@ CASES = [
     make_case("g_prompt_missing", GEN, ON, {"max_length": 8}, exact=True),
     make_case("g_prompt_int", GEN, ON, {"prompt": 5, "max_length": 8}, exact=True),
     make_case("g_prompt_list", GEN, ON, {"prompt": ["Hi"], "max_length": 8}, exact=True),
+    make_case("g_unicode", GEN, ON, {"prompt": "Hi", "max_length": 80}, exact=True, script=UNICODE),
     make_case("off_tfs", GEN, OFF, {"tfs": 0.9}),
     make_case("off_dynatemp", GEN, OFF, {"dynatemp_min": 0.5, "dynatemp_max": 1.5}),
     make_case("off_grammar", GEN, OFF, {"grammar": "root ::= \"yes\""}),
@@ -201,6 +204,7 @@ CASES = [
     make_case("s_trim_yes", STREAM, ON, {"trim_stop": "yes"}),
     make_case("s_prompt_missing", STREAM, ON, {"max_length": 8}, exact=True),
     make_case("s_order_bad", STREAM, ON, {"sampler_order": [6, 0]}),
+    make_case("s_unicode", STREAM, ON, {"prompt": "Hi", "max_length": 80}, exact=True, script=UNICODE),
     make_case("t_prompt", COUNT, ON, {"prompt": "Tell me a story."}, exact=True),
     make_case("t_empty", COUNT, ON, {"prompt": ""}, exact=True),
     make_case("t_missing", COUNT, ON, {}, exact=True),

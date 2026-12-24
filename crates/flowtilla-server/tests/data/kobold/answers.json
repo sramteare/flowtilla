@@ -32,6 +32,7 @@
    "name": "g_basic",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upo\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -62,6 +63,7 @@
    "name": "g_range0",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -92,6 +94,7 @@
    "name": "g_range0_pen_one",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -120,6 +123,7 @@
    "name": "g_range0_no_pen",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -154,6 +158,7 @@
    "name": "g_stop_default",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village \"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -189,6 +194,7 @@
    "name": "g_stop_trim_true",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village \"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -222,6 +228,7 @@
    "name": "g_stop_trim_false",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -255,6 +262,7 @@
    "name": "g_trim_false_no_hit",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -287,6 +295,7 @@
    "name": "g_stop_partial",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -313,6 +322,7 @@
    "name": "g_stop_empty",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -339,6 +349,7 @@
    "name": "g_stop_null",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -361,6 +372,7 @@
    "name": "g_stop_string",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"stop_sequence: a list of strings\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -385,6 +397,7 @@
    "name": "g_stop_int_item",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"stop must be a string or a list of strings\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -413,6 +426,7 @@
    "name": "g_stop_five",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"stop takes at most 4 strings\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -447,6 +461,7 @@
    "name": "g_stop_empty_item",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village \"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -469,6 +484,7 @@
    "name": "g_trim_yes",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"trim_stop: true or false\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -495,6 +511,7 @@
    "name": "g_trim_null",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -542,6 +559,7 @@
    "name": "g_horde",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -576,6 +594,7 @@
    "name": "g_order_enum",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -610,6 +629,7 @@
    "name": "g_order_names",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -644,6 +664,7 @@
    "name": "g_orders_enum",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -678,6 +699,7 @@
    "name": "g_orders_names",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -708,6 +730,7 @@
    "name": "g_order_bad_1",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -738,6 +761,7 @@
    "name": "g_order_bad_2",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -768,6 +792,7 @@
    "name": "g_order_bad_3",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -793,6 +818,7 @@
    "name": "g_order_bad_4",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -815,6 +841,7 @@
    "name": "g_order_bad_5",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -853,6 +880,7 @@
    "name": "g_order_both",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -875,6 +903,7 @@
    "name": "g_mirostat_1",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"mirostat: not supported (its state spans the reply, which the speculative windows cannot follow); use top_k/top_p/min_p or the horde list filters\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -897,6 +926,7 @@
    "name": "g_mirostat_2",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"mirostat: not supported (its state spans the reply, which the speculative windows cannot follow); use top_k/top_p/min_p or the horde list filters\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -923,6 +953,7 @@
    "name": "g_mirostat_0",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -946,6 +977,7 @@
    "name": "g_dynatemp_crossed",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"dynatemp_min must not exceed dynatemp_max\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -968,6 +1000,7 @@
    "name": "g_temperature_bad",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"temperature: expected a number >= 0 (0 = greedy), not -1\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -990,6 +1023,7 @@
    "name": "g_rep_pen_bad",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"repetition_penalty: expected a number > 0 (1 = off), not 0\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -1012,6 +1046,7 @@
    "name": "g_rep_pen_range_bad",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"penalty_last_n: expected an integer 0..4096 (the engine's penalty window), not 5000\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -1034,6 +1069,7 @@
    "name": "g_sampler_seed_bad",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"seed: expected an integer, not 'x'\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -1059,6 +1095,7 @@
    "name": "g_max_3",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Onc\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1084,6 +1121,7 @@
    "name": "g_max_float",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Onc\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1109,6 +1147,7 @@
    "name": "g_max_string",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Onc\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1130,6 +1169,7 @@
    "name": "g_max_word",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"invalid literal for int() with base 10: 'abc'\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -1155,6 +1195,7 @@
    "name": "g_max_true",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"O\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1180,6 +1221,7 @@
    "name": "g_max_negative",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1205,6 +1247,7 @@
    "name": "g_max_null",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1237,6 +1280,7 @@
    "name": "g_grammar",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1273,6 +1317,7 @@
    "name": "g_grammar_schema",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1299,6 +1344,7 @@
    "name": "g_model_other",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1319,6 +1365,7 @@
    "name": "g_prompt_missing",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -1340,6 +1387,7 @@
    "name": "g_prompt_int",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -1363,7 +1411,34 @@
    "name": "g_prompt_list",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
+  },
+  {
+   "answer": {
+    "results": [
+     {
+      "text": "Café ☕ 𝄞  end."
+     }
+    ]
+   },
+   "body": {
+    "max_length": 80,
+    "prompt": "Hi"
+   },
+   "engine": {
+    "prompt": "Hi",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "g_unicode",
+   "path": "/api/v1/generate",
+   "raw": "{\"results\": [{\"text\": \"Café ☕ 𝄞  end.\"}]}",
+   "script": "Café ☕ 𝄞  end.",
+   "status": 200
   },
   {
    "answer": {
@@ -1382,6 +1457,7 @@
    "name": "off_tfs",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"tfs: start the server with --more-samplers on\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -1402,6 +1478,7 @@
    "name": "off_dynatemp",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"dynatemp_min: start the server with --more-samplers on\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -1421,6 +1498,7 @@
    "name": "off_grammar",
    "path": "/api/v1/generate",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"grammar, grammar_schema: start the server with --gbnf-grammar on\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -1448,6 +1526,7 @@
    "name": "off_plain",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1481,6 +1560,7 @@
    "name": "off_neutral",
    "path": "/api/v1/generate",
    "raw": "{\"results\": [{\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\"}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1707,6 +1787,7 @@
    "name": "s_plain",
    "path": "/api/extra/generate/stream",
    "raw": "data: {\"token\": \"O\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \"c\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"u\"}\n\ndata: {\"token\": \"p\"}\n\ndata: {\"token\": \"o\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"t\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"m\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \",\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"v\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \"g\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"S\"}\n\ndata: {\"token\": \"T\"}\n\ndata: {\"token\": \"O\"}\n\ndata: {\"token\": \"P\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"B\"}\n\ndata: {\"token\": \"Y\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"T\"}\n\ndata: {\"token\": \"H\"}\n\ndata: {\"token\": \"E\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"W\"}\n\ndata: {\"token\": \"E\"}\n\ndata: {\"token\": \"L\"}\n\ndata: {\"token\": \"L\"}\n\ndata: {\"token\": \",\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"t\"}\n\ndata: {\"token\": \"h\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \"r\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"v\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \"d\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"c\"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \"t\"}\n\ndata: {\"token\": \".\"}\n\ndata: {\"text\": \"Once upon a time, in a village STOP BY THE WELL, there lived a cat.\", \"events\": null, \"finish_reason\": \"stop\"}\n\n",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1741,6 +1822,7 @@
    "name": "s_max3",
    "path": "/api/extra/generate/stream",
    "raw": "data: {\"token\": \"O\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \"c\"}\n\ndata: {\"text\": \"Onc\", \"events\": null, \"finish_reason\": \"length\"}\n\n",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1866,6 +1948,7 @@
    "name": "s_stop",
    "path": "/api/extra/generate/stream",
    "raw": "data: {\"token\": \"O\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \"c\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"u\"}\n\ndata: {\"token\": \"p\"}\n\ndata: {\"token\": \"o\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"t\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"m\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \",\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"v\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \"g\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"text\": \"Once upon a time, in a village \", \"events\": null, \"finish_reason\": \"stop\"}\n\n",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -1992,6 +2075,7 @@
    "name": "s_stop_trim_false",
    "path": "/api/extra/generate/stream",
    "raw": "data: {\"token\": \"O\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \"c\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"u\"}\n\ndata: {\"token\": \"p\"}\n\ndata: {\"token\": \"o\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"t\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"m\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \",\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"v\"}\n\ndata: {\"token\": \"i\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"l\"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \"g\"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"text\": \"Once upon a time, in a village STOP BY THE WELL\", \"events\": null, \"finish_reason\": \"stop\"}\n\n",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -2019,6 +2103,7 @@
    "name": "s_stop_int_item",
    "path": "/api/extra/generate/stream",
    "raw": "data: {\"error\": {\"type\": \"invalid_request_error\", \"message\": \"stop must be a string or a list of strings\"}}\n\ndata: [DONE]\n\n",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -2050,6 +2135,7 @@
    "name": "s_stop_five",
    "path": "/api/extra/generate/stream",
    "raw": "data: {\"error\": {\"type\": \"invalid_request_error\", \"message\": \"stop takes at most 4 strings\"}}\n\ndata: [DONE]\n\n",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -2072,6 +2158,7 @@
    "name": "s_trim_yes",
    "path": "/api/extra/generate/stream",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"trim_stop: true or false\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -2092,6 +2179,7 @@
    "name": "s_prompt_missing",
    "path": "/api/extra/generate/stream",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -2117,7 +2205,79 @@
    "name": "s_order_bad",
    "path": "/api/extra/generate/stream",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"samplers_order: only the default order (koboldcpp's [6,0,1,3,4,2,5] = rep_pen,top_k,top_a,tfs,typical,top_p,temp) is supported; the engine's chain is fixed\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
+  },
+  {
+   "answer": [
+    {
+     "token": "C"
+    },
+    {
+     "token": "a"
+    },
+    {
+     "token": "f"
+    },
+    {
+     "token": "é"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "☕"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "𝄞"
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": ""
+    },
+    {
+     "token": " "
+    },
+    {
+     "token": "e"
+    },
+    {
+     "token": "n"
+    },
+    {
+     "token": "d"
+    },
+    {
+     "token": "."
+    },
+    {
+     "events": null,
+     "finish_reason": "stop",
+     "text": "Café ☕ 𝄞  end."
+    }
+   ],
+   "body": {
+    "max_length": 80,
+    "prompt": "Hi"
+   },
+   "engine": {
+    "prompt": "Hi",
+    "sampling": {}
+   },
+   "flags": {
+    "gbnf_grammar": true,
+    "more_samplers": true
+   },
+   "name": "s_unicode",
+   "path": "/api/extra/generate/stream",
+   "raw": "data: {\"token\": \"C\"}\n\ndata: {\"token\": \"a\"}\n\ndata: {\"token\": \"f\"}\n\ndata: {\"token\": \"\\u00e9\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"\\u2615\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"\\ud834\\udd1e\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"\\u007f\"}\n\ndata: {\"token\": \" \"}\n\ndata: {\"token\": \"e\"}\n\ndata: {\"token\": \"n\"}\n\ndata: {\"token\": \"d\"}\n\ndata: {\"token\": \".\"}\n\ndata: {\"text\": \"Caf\\u00e9 \\u2615 \\ud834\\udd1e \\u007f end.\", \"events\": null, \"finish_reason\": \"stop\"}\n\n",
+   "script": "Café ☕ 𝄞  end.",
+   "status": 200
   },
   {
    "answer": {
@@ -2138,6 +2298,7 @@
    "name": "t_prompt",
    "path": "/api/extra/tokencount",
    "raw": "{\"results\": [{\"value\": 16}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -2159,6 +2320,7 @@
    "name": "t_empty",
    "path": "/api/extra/tokencount",
    "raw": "{\"results\": [{\"value\": 0}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   },
   {
@@ -2177,6 +2339,7 @@
    "name": "t_missing",
    "path": "/api/extra/tokencount",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -2197,6 +2360,7 @@
    "name": "t_int",
    "path": "/api/extra/tokencount",
    "raw": "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"prompt: a string\"}}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 400
   },
   {
@@ -2219,6 +2383,7 @@
    "name": "t_model",
    "path": "/api/extra/tokencount",
    "raw": "{\"results\": [{\"value\": 2}]}",
+   "script": "Once upon a time, in a village STOP BY THE WELL, there lived a cat.",
    "status": 200
   }
  ],

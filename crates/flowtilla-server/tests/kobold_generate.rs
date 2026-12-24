@@ -83,7 +83,7 @@ async fn golden_generate_cases() {
         .filter(|case| case["path"].as_str() == Some("/api/v1/generate"))
         .filter(|case| !matches!(case["name"].as_str(), Some("off_tfs" | "off_dynatemp")))
         .collect();
-    assert_eq!(selected.len(), 52, "the non-streamed KoboldCpp golden count");
+    assert_eq!(selected.len(), 53, "the non-streamed KoboldCpp golden count");
     for case in selected {
         run_case(case, constants).await;
     }

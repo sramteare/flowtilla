@@ -194,6 +194,8 @@ impl KoboldAnswer {
     }
 }
 
+use super::body::json_ascii;
+
 impl turn::AnswerWriter for KoboldAnswer {
     /// Python writes no opening frame (`serve/handler.py::Handler._kobold_generate`).
     fn opening(&mut self) -> Vec<String> {
@@ -202,24 +204,26 @@ impl turn::AnswerWriter for KoboldAnswer {
 
     /// Python writes each piece as `data: {"token": ...}`
     /// (`serve/handler.py::Handler._kobold_generate`).
+    /// ASCII-escaped: Python's bare `json.dumps`.
     fn delta(&mut self, d: &Delta) -> Vec<String> {
         let piece = format!("{}{}", d.reasoning, d.content);
         if piece.is_empty() {
             return Vec::new();
         }
         self.text.push_str(&piece);
-        vec![format!("data: {{\"token\": {}}}\n\n", q(&piece))]
+        vec![format!("data: {{\"token\": {}}}\n\n", json_ascii(&piece))]
     }
 
     /// Python writes the final text and the engine's finish word, with no
     /// `[DONE]` (`serve/handler.py::Handler._kobold_generate`).
+    /// ASCII-escaped: Python's bare `json.dumps`.
     fn finish(&mut self, end: &turn::End) -> Vec<String> {
         self.end = end.clone();
         let full = format!("{}{}", self.text, self.kept());
         vec![format!(
             "data: {{\"text\": {}, \"events\": null, \"finish_reason\": {}}}\n\n",
-            q(&full),
-            q(kobold_finish(end.finish_reason))
+            json_ascii(&full),
+            json_ascii(kobold_finish(end.finish_reason))
         )]
     }
 

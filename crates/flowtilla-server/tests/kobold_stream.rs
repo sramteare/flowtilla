@@ -136,7 +136,7 @@ async fn kobold_stream_matches_python_goldens() {
         .iter()
         .filter(|case| case["path"].as_str() == Some(STREAM_PATH))
         .collect();
-    assert_eq!(stream.len(), 9, "the streamed KoboldCpp golden count");
+    assert_eq!(stream.len(), 10, "the streamed KoboldCpp golden count");
     for gap in ["s_stop_int_item", "s_stop_five"] {
         assert!(
             stream.iter().any(|case| case["name"].as_str() == Some(gap)),
@@ -149,7 +149,7 @@ async fn kobold_stream_matches_python_goldens() {
         .into_iter()
         .filter(|case| !matches!(case["name"].as_str(), Some("s_stop_int_item" | "s_stop_five")))
         .collect();
-    assert_eq!(selected.len(), 7, "the streamed golden cases outside the gaps");
+    assert_eq!(selected.len(), 8, "the streamed golden cases outside the gaps");
     for case in selected {
         run_stream_case(case, constants).await;
     }
