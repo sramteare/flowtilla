@@ -938,7 +938,7 @@ ref = "v0.10.0"
 outputs = ["crates/flowtilla-models/tests/data/gemma4/spm_corpus.json"]
 args = []
 family = "models"
-python = ["tools/tokenizer.py::Tokenizer", "serve/server.py::tokenizer_of"]
+python = ["serve/server.py::tokenizer_of"]
 rust = ["crates/flowtilla-models/src/bpe.rs"]
 
 [goldens.hy4flash_fixtures]

@@ -94,6 +94,10 @@ def pack_vocab():
     for t in ("ab", "bc", " a", " ab", "de"):
         tokens.append(spell(t))
         types.append(1)
+    tokens.append(spell("y")); types.append(2)          # a one-character entry of type 2 (UNKNOWN): still a start symbol
+    tokens.append("\u00fc"); types.append(1)            # "ü" NOT spelled in the byte alphabet: byte 0xFC alone is no character, never a start symbol
+    tokens.append("a<0xC3>"); types.append(1)           # the join of a character and a byte-fallback symbol
+    tokens.append("<0xC3><0xA4>"); types.append(1)      # the join of two byte-fallback symbols ("ä")
     merges = [
         f"{spell('b')} {spell('c')}",
         f"{spell('a')} {spell('b')}",
@@ -101,7 +105,17 @@ def pack_vocab():
         f"{spell(' a')} {spell('b')}",
         f"{spell('d')} {spell('e')}",
         f"{spell('c')} {spell('d')}",
+        "a <0xC3>",
+        "<0xC3> <0xA4>",
     ]
+    return tokens, merges, types
+
+
+def dup_bytes_vocab():
+    """The pack vocabulary plus a second type-6 token for byte 0x41: the later one wins for encoding."""
+    tokens, merges, types = pack_vocab()
+    tokens = tokens + ["<0x41dup>"]
+    types = types + [6]
     return tokens, merges, types
 
 
@@ -128,6 +142,13 @@ def refused_vocabs():
     types = types.copy()
     types.pop()
     result.append(("types_shorter_than_tokens", tokens, merges, types))
+
+    tokens, merges, types = pack_vocab()
+    tokens = tokens.copy()
+    merges = merges.copy()
+    types = types.copy()
+    types.append(6)
+    result.append(("types_beyond_tokens", tokens, merges, types))
 
     return result
 
@@ -175,23 +196,47 @@ PACK_CASES = [
     ("<|turn>a b<turn|>", True),
     ("ab " * 40, False),             # over 64 start symbols: the heap merge path
     ("abcde" * 20, False),
+    ("y", False),
+    ("aü", False),                  # "a <0xC3>" merges a character with a byte-fallback symbol
+    ("ä", False),                   # "<0xC3> <0xA4>" merges two byte-fallback symbols
+    ("bä ü", False),
+    ("ab" * 32, False),             # exactly 64 start symbols: the short merge path
+    ("ab" * 32 + "a", False),       # 65 start symbols: the heap merge path
     ("cd", False),                   # Python raises: the join "cd" is outside the vocabulary
 ]
 
+DUP_CASES = [("A", False), ("BAB", False)]
+
 DECODE_IDS = [
-    ["<0xC3>"],
-    ["<0xC3>", "<0xBC>"],
-    ["<0xF0>", "<0x9F>", "<0x98>", "<0x80>"],
-    ["<eos>"],
-    ["<mask>"],
-    [spell("\u2581")],
-    [spell("a"), "<0x20>", spell("é")],
-    ["<0xBC>", spell("a")],
+    ("pack", ["<0xC3>"]),
+    ("pack", ["<0xC3>", "<0xBC>"]),
+    ("pack", ["<0xF0>", "<0x9F>", "<0x98>", "<0x80>"]),
+    ("pack", ["<eos>"]),
+    ("pack", ["<mask>"]),
+    ("pack", [spell("\u2581")]),
+    ("pack", [spell("a"), "<0x20>", spell("é")]),
+    ("pack", ["<0xBC>", spell("a")]),
+    ("pack", [spell("y")]),
+    ("pack", ["\u00fc"]),
+    ("pack", ["a<0xC3>", "<0xBC>"]),
+    ("pack", ["<0xC3><0xA4>"]),
+    ("dup_bytes", ["<0x41>"]),
+    ("dup_bytes", ["<0x41dup>"]),
+]
+
+
+CUT_CASES = [
+    ("aé ab", False, [2], []),
+    ("ab ab", False, [1, 3], []),
+    ("é中ab", False, [1], []),
+    ("ab<|turn>ab", True, [], [[2, 9]]),    # the literal inside a plain span stays ordinary text
+    ("ab<|turn>ab", True, [1, 10], []),
+    ("ab" * 40, False, [33], []),
 ]
 
 
 def corpus() -> dict:
-    vocabs = {"basalt_test": basalt_test_vocab(), "pack": pack_vocab()}
+    vocabs = {"basalt_test": basalt_test_vocab(), "pack": pack_vocab(), "dup_bytes": dup_bytes_vocab()}
     out_vocabs = {}
     toks = {}
     for name, (tokens, merges, types) in vocabs.items():
@@ -202,7 +247,7 @@ def corpus() -> dict:
         toks[name] = tk
 
     encode_cases = []
-    for vname, cases in (("basalt_test", BASALT_TEST_CASES), ("pack", PACK_CASES)):
+    for vname, cases in (("basalt_test", BASALT_TEST_CASES), ("pack", PACK_CASES), ("dup_bytes", DUP_CASES)):
         tk = toks[vname]
         for text, ps in cases:
             row = {"vocab": vname, "text": text, "parse_special": ps}
@@ -217,9 +262,16 @@ def corpus() -> dict:
             encode_cases.append(row)
 
     decode_cases = []
-    for names in DECODE_IDS:
-        ids = [toks["pack"].ids[n] for n in names]
-        decode_cases.append({"vocab": "pack", "ids": ids, "text": toks["pack"].decode(ids)})
+    for vname, names in DECODE_IDS:
+        tk = toks[vname]
+        ids = [tk.ids[n] for n in names]
+        decode_cases.append({"vocab": vname, "ids": ids, "text": tk.decode(ids)})
+
+    cut_cases = []
+    for text, ps, cuts, plain in CUT_CASES:
+        tk = toks["pack"]
+        ids = tk.encode(text, parse_special=ps, plain=[tuple(p) for p in plain], cuts=cuts)
+        cut_cases.append({"vocab": "pack", "text": text, "parse_special": ps, "cuts": cuts, "plain": plain, "ids": ids})
 
     refusals = []
     for name, tokens, merges, types in refused_vocabs():
@@ -246,6 +298,7 @@ def corpus() -> dict:
         "vocabularies": out_vocabs,
         "encode_cases": encode_cases,
         "decode_cases": decode_cases,
+        "cut_cases": cut_cases,
         "refusals": refusals,
         "kit": kit,
     }
@@ -256,17 +309,18 @@ def main() -> int:
     data = json.loads(want)
     n_enc = len(data["encode_cases"])
     n_dec = len(data["decode_cases"])
+    n_cut = len(data["cut_cases"])
     n_ref = len(data["refusals"])
     if "--check" in sys.argv[1:]:
         have = OUT.read_text(encoding="utf-8") if OUT.exists() else None
         if have != want:
             print(f"{OUT.name}: not up to date with the reference; regenerate it", file=sys.stderr)
             return 1
-        print(f"{OUT.name}: up to date ({n_enc} encode cases, {n_dec} decode cases, {n_ref} refusals)")
+        print(f"{OUT.name}: up to date ({n_enc} encode cases, {n_dec} decode cases, {n_cut} cut cases, {n_ref} refusals)")
         return 0
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(want, encoding="utf-8")
-    print(f"wrote {OUT} ({n_enc} encode cases, {n_dec} decode cases, {n_ref} refusals)")
+    print(f"wrote {OUT} ({n_enc} encode cases, {n_dec} decode cases, {n_cut} cut cases, {n_ref} refusals)")
     return 0
 
 
