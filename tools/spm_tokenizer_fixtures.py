@@ -8,7 +8,6 @@ section texts a pack carries and loaded with serve.server.tokenizer_of, as the r
     $BASALT_REF/.venv/bin/python -I tools/spm_tokenizer_fixtures.py --check
 """
 
-import hashlib
 import json
 import os
 import subprocess

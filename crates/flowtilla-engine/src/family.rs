@@ -58,8 +58,8 @@ pub enum KitError {
     /// The pack's `pre` names a pre-tokenizer the tokenizer port does not
     /// cover: [`Bpe::from_parts`] refuses it ([`BpeError::UnsupportedPre`])
     /// and the kit maps that refusal unchanged. Which pres are allowed is the
-    /// tokenizer's call (`flowtilla-models/src/bpe.rs`: `"qwen4"` and
-    /// `"qwen35"` today), not this kit's - a new pre needs no change here
+    /// tokenizer's call (`flowtilla-models/src/bpe.rs`: the pres its
+    /// `PRE_TOKENIZERS` lists), not this kit's - a new pre needs no change here
     /// (integrator decision 2026-12-10: more pres are coming, joyai-llm in
     /// `MF2b`).
     UnsupportedPre(String),

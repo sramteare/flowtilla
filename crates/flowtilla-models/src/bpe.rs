@@ -16,7 +16,11 @@
 //! `tools/tokenizer.py::GLM4_PATTERNS`) - with `ignore_merges` on (all names
 //! ARE in `IGNORE_MERGES`, `tools/tokenizer.py::IGNORE_MERGES`).
 //! And the `"gemma4"` pre, the Python's `SentencePiece` path
-//! (`tools/tokenizer.py::SENTENCEPIECE`): the span between special tokens is one piece, which starts from its characters - each a one-character entry, else its bytes' `<0xNN>` fallback tokens (type 6), U+2581 read as a space - and merges by rank; a `<0xNN>` token decodes to that byte.
+//! (`tools/tokenizer.py::SENTENCEPIECE`): the span between special tokens is
+//! one piece, which starts from its characters - each a one-character entry,
+//! else its bytes' `<0xNN>` fallback tokens (type 6), U+2581 read as a space -
+//! and merges by rank; a `<0xNN>` token decodes to that byte. Pinned by
+//! `tests/gemma4_spm.rs` against `tools/spm_tokenizer_fixtures.py`'s goldens.
 //!
 //! Function map (Python lines of `tools/tokenizer.py`, basalt @ 0db0a4faa):
 //! * [`bytes_to_unicode`] — `bytes_to_unicode` (17-28).
@@ -424,8 +428,16 @@ fn one_character(spelled: &str) -> bool {
     }
 }
 
+/// [`sentencepiece_parts`]'s answer: the byte-fallback tokens (index = byte),
+/// the one-character entries, and every type-6 id with its byte.
 type SentencePieceParts = (Vec<String>, HashSet<String>, Vec<(usize, u8)>);
 
+/// The `SentencePiece` setup of `Tokenizer.__init__`
+/// (`tools/tokenizer.py::SENTENCEPIECE`): `self.byte_tokens` from the type-6
+/// tokens (`int(tokens[i][3:5], 16)`, a later token for a byte wins), the
+/// refusal unless all 256 bytes are covered, then `self.chars`, the
+/// one-character entries whose type is not 3, 4 or 6. All three are empty
+/// when `enabled` is false (every byte-level pre).
 fn sentencepiece_parts(
     tokens: &[Option<String>],
     types: &[i64],

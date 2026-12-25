@@ -1,4 +1,9 @@
-//! A Gemma 4-shaped pack (synthetic `SentencePiece` vocabulary of `tools/spm_tokenizer_fixtures.py`: `<0xNN>` byte-fallback tokens, control literals, pre "gemma4") builds through `kit::tokenizer_of` and the Gemma 4 kit, which refused the gemma4 pre before the `SentencePiece` path was ported. No Gemma 4 pack exists here, so this is the kit-level check; the real-vocabulary tokenizer corpus is still a gap (`tests/corpus_coverage.rs`).
+//! A Gemma 4-shaped pack (the synthetic `SentencePiece` vocabulary of
+//! `tools/spm_tokenizer_fixtures.py`: `<0xNN>` byte-fallback tokens, control
+//! literals, pre "gemma4") builds through `kit::tokenizer_of` and the Gemma 4
+//! kit, which refused the gemma4 pre before the `SentencePiece` path was
+//! ported. No Gemma 4 pack exists here, so this is the kit-level check; the
+//! real-vocabulary tokenizer corpus is still a gap (`tests/corpus_coverage.rs`).
 
 use std::collections::BTreeMap;
 
