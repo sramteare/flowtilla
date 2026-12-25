@@ -390,6 +390,25 @@ rust = [
   "crates/flowtilla-families/src/kit.rs",
 ]
 
+[goldens.hy4flash_tokenizer_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/hy4flash/tokenizer_corpus.json",
+]
+args = ["--pack"]
+family = "models"
+python = [
+  "serve/server.py::tokenizer_of",
+  "serve/util/text.py::control_literals",
+  "serve/prompt.py::PromptText.ids",
+  "serve/models/hy4flash.py::Hy4Flash.literal_tags",
+]
+rust = [
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-families/src/kit.rs",
+  "crates/flowtilla-families/src/hy4flash/dialect.rs",
+]
+
 [goldens.grammar_open_fixtures]
 ref = "v0.10.0"
 outputs = ["crates/flowtilla-api/tests/data/grammar_open/cases.json"]

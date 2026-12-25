@@ -195,6 +195,11 @@ lints = ["clippy::expect_used", "clippy::unwrap_used"]
 reason = "tests may unwrap and expect, like the sibling glm5next_tokenizer.rs entry"
 
 [[allow]]
+path = "crates/flowtilla-families/tests/hy4flash_tokenizer.rs"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap and expect, like the sibling inkling2_tokenizer.rs entry"
+
+[[allow]]
 path = "crates/flowtilla-hw/src/card_stats.rs"
 lints = ["clippy::disallowed_types"]
 reason = "KeptCards' std Mutex guards only the kept card list; no await is held under it; its only caller is the card_stats sampler on TM7's own thread"

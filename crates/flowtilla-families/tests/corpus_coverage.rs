@@ -127,7 +127,10 @@ const ROWS: &[Row] = &[
             "crates/flowtilla-families/tests/data/hy4flash/parser_corpus.json",
             "flowtilla-families --test hy4flash_dialect",
         ),
-        tokenizer: gap("no Hy4-flash pack on this machine; the hy_v4 split alone is pinned by flowtilla-models --test hy4flash_split"),
+        tokenizer: present(
+            "crates/flowtilla-families/tests/data/hy4flash/tokenizer_corpus.json",
+            "flowtilla-families --test hy4flash_tokenizer",
+        ),
     },
     Row {
         name: "inkling2",
