@@ -369,8 +369,8 @@ const GEMMA4_TEMPLATE: &str = "{% if enable_thinking %}<|think|>{% else %}<|chan
 /// the model, the model's cache folder exists and the chat render builds off
 /// the pack's own template - the shaping kit builds off the pack's tokenizer
 /// sections, so nothing is half-booted. (A real `gemma4` pack's `pre` is the
-/// Python's `SentencePiece` path, `tools/tokenizer.py` 88, which the tokenizer
-/// port refuses until that path lands; the synthetic pack rides the tiny
+/// Python's `SentencePiece` path, now ported and pinned by
+/// `flowtilla-models/tests/gemma4_spm.rs`; this synthetic pack rides the tiny
 /// qwen4 tokenizer the other boots use.)
 #[test]
 fn a_gemma4_pack_boots_as_gemma4() {

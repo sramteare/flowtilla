@@ -281,13 +281,18 @@ fn encode_routes_the_pieces_through_the_merges_not_the_whole_vocab() {
 #[test]
 fn every_other_pre_is_still_refused() {
     // "hy_v4" shares JOYAI_PATTERNS (tools/tokenizer.py:55,91,97) and is ported
-    // (tests/hy4flash_split.rs); "gemma4" is the SentencePiece path - it is
-    // refused with UnsupportedPre, not encoded as if it were a ported pre.
+    // (tests/hy4flash_split.rs); "gemma3" is unported and is refused with
+    // UnsupportedPre, not encoded as if it were a ported pre.
     let (vocab, merges, types) = tiny_parts();
     assert_eq!(
+        Bpe::from_parts(&vocab, &merges, &types, "gemma3").unwrap_err(),
+        BpeError::UnsupportedPre("gemma3".to_string()),
+        "pre \"gemma3\" must be refused"
+    );
+    // "gemma4" is ported (the SentencePiece path); these byte-level parts have no <0xNN> tokens, so it is refused for that.
+    assert_eq!(
         Bpe::from_parts(&vocab, &merges, &types, "gemma4").unwrap_err(),
-        BpeError::UnsupportedPre("gemma4".to_string()),
-        "pre \"gemma4\" must be refused"
+        BpeError::NoByteFallback(0)
     );
     // The ported pres build on the same parts.
     for pre in ["qwen4", "qwen35", "joyai-llm", "hy_v4"] {

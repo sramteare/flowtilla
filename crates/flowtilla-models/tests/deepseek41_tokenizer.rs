@@ -89,9 +89,14 @@ fn bpe_accepts_joyai_llm() {
     // The acceptance is about the pre name, not the sections: the same parts
     // still refuse the unported pres.
     assert_eq!(
+        Bpe::from_parts(&vocab, &merges, &types, "gemma3").unwrap_err(),
+        BpeError::UnsupportedPre("gemma3".to_string()),
+        "pre \"gemma3\" must stay refused"
+    );
+    // "gemma4" is ported (the SentencePiece path); these byte-level parts have no <0xNN> tokens, so it is refused for that.
+    assert_eq!(
         Bpe::from_parts(&vocab, &merges, &types, "gemma4").unwrap_err(),
-        BpeError::UnsupportedPre("gemma4".to_string()),
-        "pre \"gemma4\" must stay refused"
+        BpeError::NoByteFallback(0)
     );
 }
 
