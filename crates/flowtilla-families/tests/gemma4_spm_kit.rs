@@ -94,5 +94,5 @@ fn gemma4_spm_kit_tokenizer_encodes_like_python() {
         );
         count += 1;
     }
-    assert_eq!(count, 31);
+    assert_eq!(count, 37);
 }

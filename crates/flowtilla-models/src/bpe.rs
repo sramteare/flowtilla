@@ -286,8 +286,9 @@ pub enum BpeError {
     /// BPE produced a token outside the vocabulary, the Python's `KeyError`
     /// in `_encode_plain` (`tools/tokenizer.py:274-279`).
     TokenOutsideVocab(String),
-    /// `token_type.json` holds a type 3/4 entry at an index without a token:
-    /// the Python's `IndexError` in `__init__`.
+    /// `token_type.json` holds a type 3/4 entry (or, under a `SentencePiece`
+    /// pre, a type 6 entry) at an index without a token: the Python's
+    /// `IndexError` in `__init__`.
     TypesBeyondTokens(usize),
     /// `a SentencePiece vocabulary needs a byte-fallback token for every byte`:
     /// the type-6 tokens cover this many distinct bytes, not 256.
@@ -570,10 +571,10 @@ pub struct Bpe {
     /// pair of token strings -> merge rank, lower merges first (`self.ranks`).
     ranks: HashMap<(String, String), u32>,
     /// `self.ignore_merges` (`tools/tokenizer.py:137`): `from_parts` sets it
-    /// per pre — `"qwen4"`, `"museglimmer"`, `"mistral5"`, `"tekken"`,
-    /// `"glm4"` and `"glm5"` are in the Python's `IGNORE_MERGES`
-    /// (`tools/tokenizer.py::IGNORE_MERGES`),
-    /// `"qwen35"` and `"joyai-llm"` are not.
+    /// per pre — `"qwen4"`, `"museglimmer"`, `"inkling2"`, `"mistral5"`,
+    /// `"tekken"`, `"glm4"` and `"glm5"` are in the Python's `IGNORE_MERGES`
+    /// (`tools/tokenizer.py::IGNORE_MERGES`), while `"qwen35"`, `"joyai-llm"`,
+    /// `"hy_v4"` and `"gemma4"` are not.
     ignore_merges: bool,
     /// `self.sentencepiece` (`tools/tokenizer.py::SENTENCEPIECE`).
     sentencepiece: bool,
