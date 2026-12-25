@@ -108,9 +108,10 @@ pub fn render_model(tok: &'static Bpe, template_source: &str) -> Option<RenderMo
 /// pre check is the dialect's call (`dialect_for`, P4: the arch `gemma4`
 /// decides), not this kit's - every pre the tokenizer builds is a `Gemma4`
 /// pre here, exactly as every pre is a Qwen pre there. (The `gemma4` pack's
-/// own pre - the Python's `SentencePiece` path, `tools/tokenizer.py` 88 - is
-/// the tokenizer port's refusal, [`KitError::UnsupportedPre`], until that
-/// path lands.)
+/// own pre is the Python's `SentencePiece` path,
+/// `tools/tokenizer.py::SENTENCEPIECE`, ported in `flowtilla-models/src/bpe.rs`;
+/// `tests/gemma4_spm_kit.rs` builds this kit off a synthetic `SentencePiece`
+/// pack.)
 pub fn shape_model(
     tokenizer: &BTreeMap<String, Vec<u8>>,
     settings: KitSettings,

@@ -280,12 +280,17 @@ fn tokens_outside_the_byte_alphabet_load_and_refuse_only_their_own_ids() {
 fn from_parts_refuses_other_pre_tokenizers() {
     // Fix 4: only "qwen4" and "qwen35" are ported ("qwen35" is the same split
     // with ignore_merges off; its acceptance and behaviour are tested in
-    // tests/qwen_tokenizer.rs). Any other pre, such as "gemma4" (the SentencePiece path),
+    // tests/qwen_tokenizer.rs). Any other pre, such as "gemma3",
     // is a different split, so accepting its name would silently encode the wrong way.
     let (vocab, merges, types) = tiny_parts();
     assert_eq!(
+        Bpe::from_parts(&vocab, &merges, &types, "gemma3").unwrap_err(),
+        BpeError::UnsupportedPre("gemma3".to_string())
+    );
+    // "gemma4" is ported (the SentencePiece path); these byte-level parts have no <0xNN> tokens, so it is refused for that.
+    assert_eq!(
         Bpe::from_parts(&vocab, &merges, &types, "gemma4").unwrap_err(),
-        BpeError::UnsupportedPre("gemma4".to_string())
+        BpeError::NoByteFallback(0)
     );
     assert_eq!(
         Bpe::from_parts(&vocab, &merges, &types, "").unwrap_err(),
