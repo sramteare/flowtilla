@@ -139,7 +139,10 @@ const ROWS: &[Row] = &[
             "crates/flowtilla-families/tests/data/inkling2/parser_corpus.json",
             "flowtilla-families --test inkling2_parser",
         ),
-        tokenizer: gap("no Inkling 2 pack on this machine (its download is not approved); the inkling2 pre-tokenizer split is pinned by flowtilla-models tests/inkling2_split.rs"),
+        tokenizer: present(
+            "crates/flowtilla-families/tests/data/inkling2/tokenizer_corpus.json",
+            "flowtilla-families --test inkling2_tokenizer",
+        ),
     },
     Row {
         name: "mistral5",
