@@ -15,7 +15,8 @@
 //! `ChatGLM` 4's one regex (`tools/tokenizer.py::MISTRAL5_PATTERNS` or
 //! `tools/tokenizer.py::GLM4_PATTERNS`) - with `ignore_merges` on (all names
 //! ARE in `IGNORE_MERGES`, `tools/tokenizer.py::IGNORE_MERGES`).
-//! The `SentencePiece` path of the Python is out of scope.
+//! And the `"gemma4"` pre, the Python's `SentencePiece` path
+//! (`tools/tokenizer.py::SENTENCEPIECE`): the span between special tokens is one piece, which starts from its characters - each a one-character entry, else its bytes' `<0xNN>` fallback tokens (type 6), U+2581 read as a space - and merges by rank; a `<0xNN>` token decodes to that byte.
 //!
 //! Function map (Python lines of `tools/tokenizer.py`, basalt @ 0db0a4faa):
 //! * [`bytes_to_unicode`] — `bytes_to_unicode` (17-28).
@@ -25,11 +26,12 @@
 //! * `Bpe::encode_run` — `_encode_run` (294-301); `Bpe::encode_plain` —
 //!   `_encode_plain` (256-281); `Bpe::split` — `_split` (237-254).
 //! * `Bpe::bpe_short` — `_bpe` (180-197); `Bpe::bpe_heap` — `_bpe_heap` (199-233).
+//! * `Bpe::spm_symbols` — `_spm_symbols`.
 //! * [`Bpe::token_bytes`] — `token_bytes` (343-363); [`Bpe::decode`] —
 //!   `decode` (365-366).
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// The `qwen35` pre-tokenizer, verbatim from `tools/tokenizer.py:36-45
 /// (QWEN35_PATTERN)` — the split both ported pres use
@@ -136,6 +138,10 @@ const JOYAI_PATTERNS: [&str; 3] = [
     r##"[!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"##,
 ];
 
+/// The `gemma4` pre-tokenizer, verbatim from `tools/tokenizer.py::PRE_PATTERNS["gemma4"]`: the whole span between
+/// special tokens is one piece.
+pub const GEMMA4_PATTERN: &str = r"(?s).+";
+
 /// One pre-tokenizer this port runs: Python's `PRE_PATTERNS` entry (or the
 /// `QWEN35_PATTERN` fallback) and whether the name is in `IGNORE_MERGES`
 /// (`tools/tokenizer.py`).
@@ -143,10 +149,14 @@ pub struct PreTokenizer {
     pub name: &'static str,
     pub patterns: &'static [&'static str],
     pub ignore_merges: bool,
+    /// The name is in the Python's `SENTENCEPIECE`
+    /// (`tools/tokenizer.py::SENTENCEPIECE`): pieces start from one-character
+    /// entries or `<0xNN>` byte-fallback tokens.
+    pub sentencepiece: bool,
 }
 
-/// The ported pre-tokenizers. Python also has gemma4
-/// (phase 4).
+/// The ported pre-tokenizers. `"gemma4"` is the `SentencePiece` path
+/// (`sentencepiece: true`).
 ///
 /// `self._res = [regex.compile(p) for p in PRE_PATTERNS.get(pre,
 /// [QWEN35_PATTERN])]` (`tools/tokenizer.py:136`): the qwen35 split is the
@@ -168,59 +178,74 @@ pub struct PreTokenizer {
 /// `"qwen35"`
 /// and `"joyai-llm"` are NOT, so a
 /// piece that is a vocabulary entry still goes through the ranked merges.
-/// The `SentencePiece` path is out of scope, so any other pre is refused
-/// instead of silently encoding the wrong way.
+/// Any other pre is refused instead of silently encoding the wrong way.
 pub const PRE_TOKENIZERS: &[PreTokenizer] = &[
     PreTokenizer {
         name: "qwen4",
         patterns: &[QWEN35_PATTERN],
         ignore_merges: true,
+        sentencepiece: false,
     },
     PreTokenizer {
         name: "qwen35",
         patterns: &[QWEN35_PATTERN],
         ignore_merges: false,
+        sentencepiece: false,
     },
     PreTokenizer {
         name: "joyai-llm",
         patterns: &JOYAI_PATTERNS,
         ignore_merges: false,
+        sentencepiece: false,
     },
     // hy_v4 shares JOYAI_PATTERNS and is not in IGNORE_MERGES (tools/tokenizer.py:55,91,97).
     PreTokenizer {
         name: "hy_v4",
         patterns: &JOYAI_PATTERNS,
         ignore_merges: false,
+        sentencepiece: false,
     },
     PreTokenizer {
         name: "museglimmer",
         patterns: &[MUSEGLIMMER_PATTERN],
         ignore_merges: true,
+        sentencepiece: false,
     },
     PreTokenizer {
         name: "inkling2",
         patterns: &[MUSEGLIMMER_PATTERN],
         ignore_merges: true,
+        sentencepiece: false,
     },
     PreTokenizer {
         name: "mistral5",
         patterns: &[MISTRAL5_PATTERN],
         ignore_merges: true,
+        sentencepiece: false,
     },
     PreTokenizer {
         name: "tekken",
         patterns: &[MISTRAL5_PATTERN],
         ignore_merges: true,
+        sentencepiece: false,
     },
     PreTokenizer {
         name: "glm4",
         patterns: &[GLM4_PATTERN],
         ignore_merges: true,
+        sentencepiece: false,
     },
     PreTokenizer {
         name: "glm5",
         patterns: &[GLM4_PATTERN],
         ignore_merges: true,
+        sentencepiece: false,
+    },
+    PreTokenizer {
+        name: "gemma4",
+        patterns: &[GEMMA4_PATTERN],
+        ignore_merges: false,
+        sentencepiece: true,
     },
 ];
 
@@ -260,6 +285,15 @@ pub enum BpeError {
     /// `token_type.json` holds a type 3/4 entry at an index without a token:
     /// the Python's `IndexError` in `__init__`.
     TypesBeyondTokens(usize),
+    /// `a SentencePiece vocabulary needs a byte-fallback token for every byte`:
+    /// the type-6 tokens cover this many distinct bytes, not 256.
+    NoByteFallback(usize),
+    /// A type-6 token whose characters 3..5 are not a hex byte: the Python's
+    /// `ValueError` from `int(tokens[i][3:5], 16)`.
+    BadByteToken(usize, String),
+    /// `token_type.json` is shorter than the vocabulary under a `SentencePiece`
+    /// pre: the Python's `IndexError` at `types[i]`.
+    TypesShorterThanTokens(usize),
     /// An index that must become a `u32` token id does not fit.
     IdOverflow(usize),
     /// A `plain` endpoint or a cut of [`Bpe::encode`] lies past the end of
@@ -269,14 +303,14 @@ pub enum BpeError {
     /// The `pre` of [`Bpe::from_parts`] names a pre-tokenizer this port does
     /// not cover: `"qwen4"` and `"qwen35"` (the same `QWEN35_PATTERN` split,
     /// the first with `ignore_merges` on and the second off), `"joyai-llm"`
-    /// (the three `JOYAI_PATTERNS` regexes applied in turn), `"museglimmer"`
-    /// (the one `MUSEGLIMMER_PATTERN` regex, the o200k split) and
-    /// `"mistral5"`, `"tekken"`, `"glm4"` and `"glm5"` (the one
-    /// `MISTRAL5_PATTERN` or `GLM4_PATTERN` regex, respectively
+    /// and `"hy_v4"` (the three `JOYAI_PATTERNS` regexes applied in turn),
+    /// `"museglimmer"` and `"inkling2"` (the one `MUSEGLIMMER_PATTERN` regex,
+    /// the o200k split), `"mistral5"`, `"tekken"`, `"glm4"` and `"glm5"`
+    /// (the one `MISTRAL5_PATTERN` or `GLM4_PATTERN` regex, respectively
     /// `tools/tokenizer.py::MISTRAL5_PATTERNS` or
-    /// `tools/tokenizer.py::GLM4_PATTERNS`, `ignore_merges` on) are
-    /// ported; every other pre is refused, not encoded as if it were one
-    /// of them.
+    /// `tools/tokenizer.py::GLM4_PATTERNS`, `ignore_merges` on), and
+    /// `"gemma4"` (the `SentencePiece` path) are ported; every other pre is
+    /// refused, not encoded as if it were one of them.
     UnsupportedPre(String),
 }
 
@@ -298,6 +332,16 @@ impl std::fmt::Display for BpeError {
             Self::TypesBeyondTokens(i) => {
                 write!(f, "token_type.json entry {i} has no token in the vocabulary")
             }
+            Self::NoByteFallback(n) => {
+                write!(
+                    f,
+                    "a SentencePiece vocabulary needs a byte-fallback token for every byte ({n} of 256)"
+                )
+            }
+            Self::BadByteToken(i, token) => {
+                write!(f, "token {i} is a byte-fallback token with a bad spelling: {token:?}")
+            }
+            Self::TypesShorterThanTokens(i) => write!(f, "token_type.json has no entry for token {i}"),
             Self::IdOverflow(i) => write!(f, "index {i} does not fit a u32 token id"),
             Self::BadOffset(x) => write!(f, "offset {x} is past the end of the text or not on a char boundary"),
             Self::UnsupportedPre(pre) => write!(f, "unsupported pre-tokenizer: {pre:?}"),
@@ -360,6 +404,66 @@ fn unicode_to_byte(c: char) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// `_one_character` (`tools/tokenizer.py`): a token spelled in the byte alphabet that is one whole UTF-8 character.
+fn one_character(spelled: &str) -> bool {
+    if spelled.is_empty() {
+        return false;
+    }
+    let mut raw = Vec::with_capacity(spelled.len());
+    for c in spelled.chars() {
+        let Some(b) = unicode_to_byte(c) else {
+            return false;
+        };
+        raw.push(b);
+    }
+    match std::str::from_utf8(&raw) {
+        Ok(text) => text.chars().count() == 1,
+        Err(_) => false,
+    }
+}
+
+type SentencePieceParts = (Vec<String>, HashSet<String>, Vec<(usize, u8)>);
+
+fn sentencepiece_parts(
+    tokens: &[Option<String>],
+    types: &[i64],
+    enabled: bool,
+) -> Result<SentencePieceParts, BpeError> {
+    if !enabled {
+        return Ok((Vec::new(), HashSet::new(), Vec::new()));
+    }
+    let mut by_byte: Vec<Option<String>> = vec![None; 256];
+    let mut byte_of_id = Vec::new();
+    let mut chars = HashSet::new();
+    for (i, ty) in types.iter().enumerate() {
+        if *ty != 6 {
+            continue;
+        }
+        let Some(Some(token)) = tokens.get(i) else {
+            return Err(BpeError::TypesBeyondTokens(i));
+        };
+        let hex: String = token.chars().skip(3).take(2).collect();
+        let b = u8::from_str_radix(&hex, 16).map_err(|_| BpeError::BadByteToken(i, token.clone()))?;
+        by_byte[usize::from(b)] = Some(token.clone());
+        byte_of_id.push((i, b));
+    }
+    let covered = by_byte.iter().filter(|token| token.is_some()).count();
+    if covered != 256 {
+        return Err(BpeError::NoByteFallback(covered));
+    }
+    for (i, token) in tokens.iter().enumerate() {
+        let token = token
+            .as_deref()
+            .ok_or_else(|| BpeError::BadJson(format!("id {i} has no token")))?;
+        let ty = *types.get(i).ok_or(BpeError::TypesShorterThanTokens(i))?;
+        if ty != 3 && ty != 4 && ty != 6 && one_character(token) {
+            chars.insert(token.to_string());
+        }
+    }
+    let byte_tokens = by_byte.into_iter().flatten().collect();
+    Ok((byte_tokens, chars, byte_of_id))
 }
 
 /// The Python's `regex.escape` for the alternation literals.
@@ -459,6 +563,13 @@ pub struct Bpe {
     /// (`tools/tokenizer.py::IGNORE_MERGES`),
     /// `"qwen35"` and `"joyai-llm"` are not.
     ignore_merges: bool,
+    /// `self.sentencepiece` (`tools/tokenizer.py::SENTENCEPIECE`).
+    sentencepiece: bool,
+    /// `self.byte_tokens`: index = byte, 256 entries under a `SentencePiece` pre,
+    /// empty otherwise.
+    byte_tokens: Vec<String>,
+    /// `self.chars`: the one-character entries a piece starts from.
+    chars: HashSet<String>,
     /// token -> id of the type 3/4 literals (`self.special_tokens`).
     special_ids: HashMap<String, u32>,
     /// The special literals in the Python dict's order, `Tokenizer.__init__`
@@ -499,8 +610,9 @@ impl Bpe {
     /// # Errors
     ///
     /// [`BpeError::UnsupportedPre`] when `pre` names a pre-tokenizer other
-    /// than `"qwen4"`, `"qwen35"`, `"joyai-llm"`, `"museglimmer"`,
-    /// `"mistral5"`, `"tekken"`, `"glm4"` or `"glm5"`;
+    /// than `"qwen4"`, `"qwen35"`, `"joyai-llm"`, `"hy_v4"`, `"museglimmer"`,
+    /// `"inkling2"`, `"mistral5"`, `"tekken"`, `"glm4"`, `"glm5"` or
+    /// `"gemma4"`;
     /// [`BpeError::BadJson`] when
     /// a file is not the JSON shape or the vocab ids do not cover `0..len`
     /// once each;
@@ -509,7 +621,12 @@ impl Bpe {
     /// bad merge line; [`BpeError::TypesBeyondTokens`] when `token_type.json`
     /// holds a type 3/4 entry past the vocabulary; [`BpeError::IdOverflow`]
     /// when a token index does not fit a `u32` id; [`BpeError::BadPattern`]
-    /// when the pre-tokenizer or a special alternation does not compile.
+    /// when the pre-tokenizer or a special alternation does not compile;
+    /// [`BpeError::NoByteFallback`] when a `SentencePiece` vocabulary does not
+    /// have a byte-fallback token for every byte;
+    /// [`BpeError::BadByteToken`] when a type-6 token has a bad byte spelling;
+    /// [`BpeError::TypesShorterThanTokens`] when `token_type.json` is shorter
+    /// than the vocabulary under a `SentencePiece` pre.
     pub fn from_parts(vocab_json: &str, merges_txt: &str, token_type_json: &str, pre: &str) -> Result<Bpe, BpeError> {
         let Some(entry) = PRE_TOKENIZERS.iter().find(|entry| entry.name == pre) else {
             return Err(BpeError::UnsupportedPre(pre.to_string()));
@@ -570,6 +687,8 @@ impl Bpe {
 
         let types: Vec<i64> = serde_json::from_str(token_type_json).map_err(|e| BpeError::BadJson(e.to_string()))?;
 
+        let (byte_tokens, chars, byte_of_id) = sentencepiece_parts(&tokens, &types, entry.sentencepiece)?;
+
         // The special tokens: GGUF token types 3 (CONTROL, matched only with
         // parse_special) and 4 (USER_DEFINED, always), __init__ 140-151. The
         // alternation is longest literal first.
@@ -602,11 +721,18 @@ impl Bpe {
             all_entries.push(SpecialLiteral { text: token.clone() });
         }
 
+        let mut token_bytes_table = build_token_bytes(&tokens, &special_ids);
+        for (i, b) in byte_of_id {
+            token_bytes_table[i] = Ok(vec![b]);
+        }
         let bpe = Bpe {
             encoder,
-            token_bytes_table: build_token_bytes(&tokens, &special_ids),
+            token_bytes_table,
             ranks,
             ignore_merges,
+            sentencepiece: entry.sentencepiece,
+            byte_tokens,
+            chars,
             special_ids,
             special_order,
             always_re: alt(&always_entries)?,
@@ -770,6 +896,15 @@ impl Bpe {
         let mut out: Vec<u32> = Vec::new();
         let table = bytes_to_unicode();
         for part in self.split(piece)? {
+            if self.sentencepiece {
+                for tok in self.bpe_symbols(self.spm_symbols(part)) {
+                    let Some(&id) = self.encoder.get(&tok) else {
+                        return Err(BpeError::TokenOutsideVocab(tok));
+                    };
+                    out.push(id);
+                }
+                continue;
+            }
             let mapped: String = part.as_bytes().iter().map(|&b| table[usize::from(b)]).collect();
             let mut got: Vec<u32> = Vec::new();
             if self.ignore_merges {
@@ -859,17 +994,25 @@ impl Bpe {
     /// at U+0080 or above is 2 bytes in UTF-8, so the heap threshold counts
     /// characters, not bytes.
     fn bpe(&self, word: &str) -> Vec<String> {
-        if word.chars().count() > HEAP_MIN {
-            self.bpe_heap(word)
+        self.bpe_symbols(word.chars().map(String::from).collect())
+    }
+
+    /// Merge a list of symbols by lowest rank first, leftmost pair on ties.
+    /// The symbols are the characters of a byte-mapped word or, on the
+    /// `SentencePiece` path, `spm_symbols`.
+    fn bpe_symbols(&self, parts: Vec<String>) -> Vec<String> {
+        if parts.len() > HEAP_MIN {
+            self.bpe_heap(parts)
         } else {
-            self.bpe_short(word)
+            self.bpe_short(parts)
         }
     }
 
     /// `_bpe` (`tools/tokenizer.py:180-197`): rescan, lowest rank first, and
-    /// on equal ranks the leftmost pair (strict `<`).
-    fn bpe_short(&self, word: &str) -> Vec<String> {
-        let mut parts: Vec<String> = word.chars().map(String::from).collect();
+    /// on equal ranks the leftmost pair (strict `<`). The symbols are the
+    /// characters of a byte-mapped word or, on the `SentencePiece` path,
+    /// `spm_symbols`.
+    fn bpe_short(&self, mut parts: Vec<String>) -> Vec<String> {
         while parts.len() > 1 {
             let mut best: Option<(u32, usize)> = None;
             for i in 0..parts.len() - 1 {
@@ -889,14 +1032,15 @@ impl Bpe {
 
     /// `_bpe_heap` (`tools/tokenizer.py:199-242`): the same result in O(n log n):
     /// a linked list of symbols and a heap of ranked pairs keyed (rank,
-    /// position); stale pairs are skipped.
-    fn bpe_heap(&self, word: &str) -> Vec<String> {
+    /// position); stale pairs are skipped. The symbols are the characters of
+    /// a byte-mapped word or, on the `SentencePiece` path, `spm_symbols`.
+    fn bpe_heap(&self, parts: Vec<String>) -> Vec<String> {
         let mut syms: Vec<String> = Vec::new();
         let mut names: HashMap<String, usize> = HashMap::new();
-        let count = word.chars().count();
+        let count = parts.len();
         let mut at: Vec<usize> = Vec::with_capacity(count);
-        for c in word.chars() {
-            let id = intern(&mut syms, &mut names, c.to_string());
+        for part in parts {
+            let id = intern(&mut syms, &mut names, part);
             at.push(id);
         }
         let mut next: Vec<usize> = (1..=count).collect();
@@ -944,6 +1088,28 @@ impl Bpe {
             .filter(|&idx| !dead[idx])
             .map(|idx| syms.get(at[idx]).cloned().unwrap_or_default())
             .collect()
+    }
+
+    /// `_spm_symbols` (`tools/tokenizer.py`): each character of the piece
+    /// (U+2581 read as a space) as its one-character entry, else its bytes'
+    /// fallback tokens.
+    fn spm_symbols(&self, piece: &str) -> Vec<String> {
+        let table = bytes_to_unicode();
+        let mut out: Vec<String> = Vec::new();
+        for ch in piece.chars() {
+            let ch = if ch == '\u{2581}' { ' ' } else { ch };
+            let mut buf = [0u8; 4];
+            let raw = ch.encode_utf8(&mut buf).as_bytes();
+            let spelled: String = raw.iter().map(|&b| table[usize::from(b)]).collect();
+            if self.chars.contains(&spelled) {
+                out.push(spelled);
+            } else {
+                for &b in raw {
+                    out.push(self.byte_tokens[usize::from(b)].clone());
+                }
+            }
+        }
+        out
     }
 
     /// `token_bytes` (`tools/tokenizer.py:343-363`): the raw bytes of one
@@ -1068,6 +1234,9 @@ mod tests {
             token_bytes_table: Vec::new(),
             ranks: HashMap::new(),
             ignore_merges: false,
+            sentencepiece: false,
+            byte_tokens: Vec::new(),
+            chars: HashSet::new(),
             special_ids: HashMap::new(),
             special_order: Vec::new(),
             always_re: None,
@@ -1106,6 +1275,7 @@ mod tests {
                 "tekken",
                 "glm4",
                 "glm5",
+                "gemma4",
             ]
         );
         let ignoring: Vec<&str> = PRE_TOKENIZERS
@@ -1117,6 +1287,12 @@ mod tests {
             ignoring,
             ["qwen4", "museglimmer", "inkling2", "mistral5", "tekken", "glm4", "glm5"]
         );
+        let spm: Vec<&str> = PRE_TOKENIZERS
+            .iter()
+            .filter(|e| e.sentencepiece)
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(spm, ["gemma4"]);
         let mut seen: Vec<&str> = Vec::new();
         for entry in PRE_TOKENIZERS {
             assert!(
