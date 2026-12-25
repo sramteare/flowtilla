@@ -120,6 +120,64 @@
   "video_pad": "<|video|>",
   "vision_layers_key": ""
  },
+ "hy4flash": {
+  "answer_lead": "",
+  "call_newlines": 0,
+  "caps": {
+   "supports_parallel_tool_calls": true,
+   "supports_preserve_reasoning": true,
+   "supports_reasoning_effort": true,
+   "supports_system_role": true,
+   "supports_tool_calls": true
+  },
+  "forced_call_ends_reply": false,
+  "image_pad": "<｜hy_image▁pad:opensource｜>",
+  "image_start": "<｜hy_image▁start:opensource｜>",
+  "marked_controls": [],
+  "minimal_effort": false,
+  "name": "hy4flash",
+  "nothink_lead": "",
+  "reasoning_ban": "",
+  "reasoning_close": "</think:opensource>",
+  "reasoning_wrap_up": "",
+  "stop_texts": [
+   "<｜hy_end:opensource｜>"
+  ],
+  "thinks_in_blocks": false,
+  "video_marker": "",
+  "video_max_tokens": 0,
+  "video_pad": "",
+  "vision_layers_key": ""
+ },
+ "inkling2": {
+  "answer_lead": "<|message_model|>",
+  "call_newlines": 0,
+  "caps": {
+   "supports_parallel_tool_calls": true,
+   "supports_preserve_reasoning": true,
+   "supports_reasoning_effort": true,
+   "supports_system_role": true,
+   "supports_tool_calls": true
+  },
+  "forced_call_ends_reply": false,
+  "image_pad": "<|unused_200054|>",
+  "image_start": "<|content_image|>",
+  "marked_controls": [],
+  "minimal_effort": true,
+  "name": "inkling2",
+  "nothink_lead": "",
+  "reasoning_ban": "<|content_thinking|>",
+  "reasoning_close": "<|end_message|>",
+  "reasoning_wrap_up": "",
+  "stop_texts": [
+   "<|content_model_end_sampling|>"
+  ],
+  "thinks_in_blocks": true,
+  "video_marker": "",
+  "video_max_tokens": 0,
+  "video_pad": "",
+  "vision_layers_key": ""
+ },
  "mistral5": {
   "answer_lead": "",
   "call_newlines": 0,

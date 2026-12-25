@@ -328,6 +328,34 @@ rust = [
   "crates/flowtilla-families/src/glm5next/engines/basalt.rs",
 ]
 
+[goldens.inkling2_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/inkling2/dialect_corpus.json",
+  "crates/flowtilla-families/tests/data/inkling2/render_corpus.json",
+  "crates/flowtilla-families/tests/data/inkling2/parser_corpus.json",
+  "crates/flowtilla-families/tests/data/inkling2/vision_corpus.json",
+]
+args = []
+family = "render"
+python = [
+  "serve/service_prompt.py::ServicePrompt._expand_images",
+  "serve/models/inkling2.py::_Blocks.feed",
+  "serve/models/inkling2.py::_Blocks.finish",
+  "serve/models/inkling2.py::Inkling2Parser.feed",
+  "serve/models/inkling2.py::Inkling2Parser.finish",
+  "serve/models/inkling2.py::Inkling2.effort_level",
+  "serve/models/inkling2.py::Inkling2.template_kwargs",
+  "serve/models/inkling2.py::Inkling2.forced_opening",
+  "serve/models/inkling2.py::Inkling2.literal_tags",
+  "serve/models/inkling2.py::_Renderer.render",
+  "serve/frontend.py::ChatTemplate.render",
+]
+rust = [
+  "crates/flowtilla-families/src/inkling2/dialect.rs",
+  "crates/flowtilla-families/src/inkling2/engines/basalt.rs",
+]
+
 [goldens.glm5next_tokenizer_fixtures]
 ref = "v0.10.0"
 outputs = [
@@ -343,6 +371,42 @@ python = [
 rust = [
   "crates/flowtilla-models/src/bpe.rs",
   "crates/flowtilla-families/src/kit.rs",
+]
+
+[goldens.inkling2_tokenizer_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/inkling2/tokenizer_corpus.json",
+]
+args = ["--pack"]
+family = "models"
+python = [
+  "serve/server.py::tokenizer_of",
+  "serve/util/text.py::control_literals",
+  "serve/prompt.py::PromptText.ids",
+]
+rust = [
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-families/src/kit.rs",
+]
+
+[goldens.hy4flash_tokenizer_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/hy4flash/tokenizer_corpus.json",
+]
+args = ["--pack"]
+family = "models"
+python = [
+  "serve/server.py::tokenizer_of",
+  "serve/util/text.py::control_literals",
+  "serve/prompt.py::PromptText.ids",
+  "serve/models/hy4flash.py::Hy4Flash.literal_tags",
+]
+rust = [
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-families/src/kit.rs",
+  "crates/flowtilla-families/src/hy4flash/dialect.rs",
 ]
 
 [goldens.grammar_open_fixtures]
@@ -852,6 +916,44 @@ args = []
 family = "models"
 python = ["serve/server.py::tokenizer_of"]
 rust = ["crates/flowtilla-models/src/bpe.rs"]
+
+[goldens.inkling2_split_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-models/tests/data/inkling2/split_corpus.json"]
+args = []
+family = "models"
+python = ["serve/server.py::tokenizer_of"]
+rust = ["crates/flowtilla-models/src/bpe.rs"]
+
+[goldens.hy4flash_split_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-models/tests/data/hy4flash/split_corpus.json"]
+args = []
+family = "models"
+python = ["serve/server.py::tokenizer_of"]
+rust = ["crates/flowtilla-models/src/bpe.rs"]
+
+[goldens.hy4flash_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-families/tests/data/hy4flash/parser_corpus.json",
+  "crates/flowtilla-families/tests/data/hy4flash/render_corpus.json",
+]
+args = []
+family = "render"
+python = [
+  "serve/models/hy4flash.py::Hy4Parser.feed",
+  "serve/models/hy4flash.py::Hy4Parser.finish",
+  "serve/models/hy4flash.py::Hy4Flash.effort_level",
+  "serve/models/hy4flash.py::Hy4Flash.template_kwargs",
+  "serve/models/hy4flash.py::Hy4Flash.forced_opening",
+  "serve/models/hy4flash.py::Hy4Flash.literal_tags",
+  "serve/frontend.py::ChatTemplate.render",
+]
+rust = [
+  "crates/flowtilla-families/src/hy4flash/dialect.rs",
+  "crates/flowtilla-families/src/hy4flash/engines/basalt.rs",
+]
 
 [goldens.mistral5_tokenizer_fixtures]
 ref = "v0.10.0"

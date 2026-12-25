@@ -1,0 +1,419 @@
+{
+ "constants": {
+  "END": "<|end_message|>",
+  "END_TURN": "<|content_model_end_sampling|>",
+  "HEADER": "<|message_model|>",
+  "IMAGE": "<|content_image|>",
+  "IMAGE_PAD": "<|unused_200054|>",
+  "MARK0": 992256,
+  "MAX_EFFORT": 0.99,
+  "OWN_TOKENS": [
+   "<|endoftext|>",
+   "<|message_user|>",
+   "<|message_model|>",
+   "<|message_system|>",
+   "<|message_tool|>",
+   "<|content_text|>",
+   "<|content_image|>",
+   "<|content_model_end_sampling|>",
+   "<|content_thinking|>",
+   "<|end_message|>",
+   "<|content_tool_error|>",
+   "<|content_xml|>",
+   "<|begin_of_text|>",
+   "<|content_invoke_tool_json|>",
+   "<|content_invoke_tool_text|>",
+   "<|unused_200054|>"
+  ],
+  "TEXT": "<|content_text|>",
+  "THINK": "<|content_thinking|>",
+  "TOOL_ERROR": "<|content_tool_error|>",
+  "TOOL_JSON": "<|content_invoke_tool_json|>",
+  "TOOL_TEXT": "<|content_invoke_tool_text|>"
+ },
+ "dialect": {
+  "answer_lead": "<|message_model|>",
+  "call_newlines": 0,
+  "caps": {
+   "supports_parallel_tool_calls": true,
+   "supports_preserve_reasoning": true,
+   "supports_reasoning_effort": true,
+   "supports_system_role": true,
+   "supports_tool_calls": true
+  },
+  "effort_turn": "",
+  "forced_call_ends_reply": false,
+  "grammar_bans_thinking": false,
+  "image_pad": "<|unused_200054|>",
+  "image_start": "<|content_image|>",
+  "in_engine_vision": true,
+  "marked_controls": [],
+  "minimal_effort": true,
+  "name": "inkling2",
+  "none_effort": true,
+  "nothink_lead": "",
+  "reasoning_ban": "<|content_thinking|>",
+  "reasoning_close": "<|end_message|>",
+  "reasoning_wrap_up": "",
+  "stop_texts": [
+   "<|content_model_end_sampling|>"
+  ],
+  "thinks_in_blocks": true,
+  "video_marker": "",
+  "video_max_tokens": 0,
+  "video_pad": "",
+  "vision_layers_key": ""
+ },
+ "effort_level": [
+  {
+   "input": "minimal",
+   "result": "minimal"
+  },
+  {
+   "input": "low",
+   "result": "low"
+  },
+  {
+   "input": "medium",
+   "result": "medium"
+  },
+  {
+   "input": "high",
+   "result": "high"
+  },
+  {
+   "input": "max",
+   "result": "max"
+  },
+  {
+   "input": "xhigh",
+   "result": "xhigh"
+  },
+  {
+   "input": "none",
+   "result": "none"
+  },
+  {
+   "input": "bogus",
+   "result": "bogus"
+  },
+  {
+   "input": 0,
+   "result": 0.0
+  },
+  {
+   "input": 1,
+   "result": 0.01
+  },
+  {
+   "input": 50,
+   "result": 0.5
+  },
+  {
+   "input": 99,
+   "result": 0.99
+  },
+  {
+   "input": 100,
+   "result": 0.99
+  },
+  {
+   "input": 101,
+   "result": 0.99
+  },
+  {
+   "input": 2048,
+   "result": 0.99
+  }
+ ],
+ "forced_opening": [
+  {
+   "input": null,
+   "result": "<|message_model|>"
+  },
+  {
+   "input": "",
+   "result": "<|message_model|><|content_invoke_tool_json|>{\"name\":\"\",\"args\":"
+  },
+  {
+   "input": "get_weather",
+   "result": "<|message_model|>get_weather<|content_invoke_tool_json|>{\"name\":\"get_weather\",\"args\":"
+  },
+  {
+   "input": "ns.fn",
+   "result": "<|message_model|>ns.fn<|content_invoke_tool_json|>{\"name\":\"ns.fn\",\"args\":"
+  },
+  {
+   "input": "a\"b",
+   "result": "<|message_model|>a\"b<|content_invoke_tool_json|>{\"name\":\"a\\\"b\",\"args\":"
+  },
+  {
+   "input": "東京",
+   "result": "<|message_model|>東京<|content_invoke_tool_json|>{\"name\":\"東京\",\"args\":"
+  }
+ ],
+ "header": {
+  "basalt_commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/inkling2_fixtures.py",
+  "controls_note": "stand-in: OWN_TOKENS of serve/models/inkling2.py; the release vocabulary is not downloaded",
+  "generated_by": "tools/inkling2_fixtures.py",
+  "template_sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+  "template_source": "Basalt v0.10.0 serve/tests/fixtures/inkling2_chat_template.jinja (MIT)"
+ },
+ "literal_tags": [
+  [
+   "<|content_model_end_sampling|>",
+   992263
+  ],
+  [
+   "<|content_invoke_tool_json|>",
+   992269
+  ],
+  [
+   "<|content_invoke_tool_text|>",
+   992270
+  ],
+  [
+   "<|content_tool_error|>",
+   992266
+  ],
+  [
+   "<|content_thinking|>",
+   992264
+  ],
+  [
+   "<|message_system|>",
+   992259
+  ],
+  [
+   "<|message_model|>",
+   992258
+  ],
+  [
+   "<|content_image|>",
+   992262
+  ],
+  [
+   "<|begin_of_text|>",
+   992268
+  ],
+  [
+   "<|unused_200054|>",
+   992271
+  ],
+  [
+   "<|vision_start|>",
+   986627
+  ],
+  [
+   "</tool_response>",
+   986634
+  ],
+  [
+   "<|message_user|>",
+   992257
+  ],
+  [
+   "<|message_tool|>",
+   992260
+  ],
+  [
+   "<|content_text|>",
+   992261
+  ],
+  [
+   "<tool_response>",
+   986633
+  ],
+  [
+   "<|end_message|>",
+   992265
+  ],
+  [
+   "<|content_xml|>",
+   992267
+  ],
+  [
+   "<|vision_end|>",
+   986629
+  ],
+  [
+   "<|image_pad|>",
+   986628
+  ],
+  [
+   "<|video_pad|>",
+   986630
+  ],
+  [
+   "<|endoftext|>",
+   992256
+  ],
+  [
+   "</tool_call>",
+   986631
+  ],
+  [
+   "<tool_call>",
+   986632
+  ],
+  [
+   "</think>",
+   986626
+  ],
+  [
+   "<think>",
+   986625
+  ]
+ ],
+ "literal_tags_empty": [
+  [
+   "<|content_model_end_sampling|>",
+   992263
+  ],
+  [
+   "<|content_invoke_tool_json|>",
+   992269
+  ],
+  [
+   "<|content_invoke_tool_text|>",
+   992270
+  ],
+  [
+   "<|content_tool_error|>",
+   992266
+  ],
+  [
+   "<|content_thinking|>",
+   992264
+  ],
+  [
+   "<|message_system|>",
+   992259
+  ],
+  [
+   "<|message_model|>",
+   992258
+  ],
+  [
+   "<|content_image|>",
+   992262
+  ],
+  [
+   "<|begin_of_text|>",
+   992268
+  ],
+  [
+   "<|unused_200054|>",
+   992271
+  ],
+  [
+   "<|vision_start|>",
+   986627
+  ],
+  [
+   "</tool_response>",
+   986634
+  ],
+  [
+   "<|message_user|>",
+   992257
+  ],
+  [
+   "<|message_tool|>",
+   992260
+  ],
+  [
+   "<|content_text|>",
+   992261
+  ],
+  [
+   "<tool_response>",
+   986633
+  ],
+  [
+   "<|end_message|>",
+   992265
+  ],
+  [
+   "<|content_xml|>",
+   992267
+  ],
+  [
+   "<|vision_end|>",
+   986629
+  ],
+  [
+   "<|image_pad|>",
+   986628
+  ],
+  [
+   "<|video_pad|>",
+   986630
+  ],
+  [
+   "<|endoftext|>",
+   992256
+  ],
+  [
+   "</tool_call>",
+   986631
+  ],
+  [
+   "<tool_call>",
+   986632
+  ],
+  [
+   "</think>",
+   986626
+  ],
+  [
+   "<think>",
+   986625
+  ]
+ ],
+ "template_kwargs": [
+  {
+   "input": {},
+   "result": {}
+  },
+  {
+   "input": {
+    "enable_thinking": false
+   },
+   "result": {
+    "reasoning_effort": "none"
+   }
+  },
+  {
+   "input": {
+    "enable_thinking": true
+   },
+   "result": {}
+  },
+  {
+   "input": {
+    "preserve_reasoning": true
+   },
+   "result": {}
+  },
+  {
+   "input": {
+    "enable_thinking": false,
+    "preserve_reasoning": false,
+    "reasoning_effort": "high"
+   },
+   "result": {
+    "reasoning_effort": "none"
+   }
+  },
+  {
+   "input": {
+    "reasoning_effort": 0.5
+   },
+   "result": {
+    "reasoning_effort": 0.5
+   }
+  }
+ ]
+}

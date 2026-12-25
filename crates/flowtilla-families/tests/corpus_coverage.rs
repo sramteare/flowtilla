@@ -118,6 +118,36 @@ const ROWS: &[Row] = &[
         ),
     },
     Row {
+        name: "hy4flash",
+        render: present(
+            "crates/flowtilla-families/tests/data/hy4flash/render_corpus.json",
+            "flowtilla-families --test hy4flash_render",
+        ),
+        parser: present(
+            "crates/flowtilla-families/tests/data/hy4flash/parser_corpus.json",
+            "flowtilla-families --test hy4flash_dialect",
+        ),
+        tokenizer: present(
+            "crates/flowtilla-families/tests/data/hy4flash/tokenizer_corpus.json",
+            "flowtilla-families --test hy4flash_tokenizer",
+        ),
+    },
+    Row {
+        name: "inkling2",
+        render: present(
+            "crates/flowtilla-families/tests/data/inkling2/render_corpus.json",
+            "flowtilla-families --test inkling2_render",
+        ),
+        parser: present(
+            "crates/flowtilla-families/tests/data/inkling2/parser_corpus.json",
+            "flowtilla-families --test inkling2_parser",
+        ),
+        tokenizer: present(
+            "crates/flowtilla-families/tests/data/inkling2/tokenizer_corpus.json",
+            "flowtilla-families --test inkling2_tokenizer",
+        ),
+    },
+    Row {
         name: "mistral5",
         render: present(
             "crates/flowtilla-families/tests/data/mistral5/render_corpus.json",

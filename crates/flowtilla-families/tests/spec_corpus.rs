@@ -8,13 +8,15 @@ use std::collections::BTreeSet;
 use flowtilla_families::registry::FAMILIES;
 use serde_json::Value;
 
-const FAMILY_NAMES: [&str; 8] = [
+const FAMILY_NAMES: [&str; 10] = [
     "qwen",
     "qwen4",
     "deepseek41",
     "ernie55",
     "gemma4",
     "glm5next",
+    "hy4flash",
+    "inkling2",
     "mistral5",
     "museglimmer",
 ];

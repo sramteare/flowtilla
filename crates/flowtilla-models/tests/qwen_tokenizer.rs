@@ -64,13 +64,14 @@ fn from_parts_accepts_qwen35_and_qwen4_and_refuses_everything_else() {
     // "qwen4"} (82-84), and both qwen pres split through QWEN35_PATTERN
     // (123). "joyai-llm" is the third ported pre since MF2b (b) - the three
     // JOYAI_PATTERNS regexes applied in turn (47-53,79), ignore_merges off -
-    // pinned by tests/joyai_split.rs and tests/deepseek41_tokenizer.rs. Of
+    // pinned by tests/joyai_split.rs and tests/deepseek41_tokenizer.rs.
+    // hy_v4 shares JOYAI_PATTERNS (tests/hy4flash_split.rs). Of
     // the rest: qwen3 is not even a pre the Python names, and the other
     // pattern-listed and SentencePiece pres stay out of scope.
-    for ok in ["qwen4", "qwen35", "joyai-llm"] {
+    for ok in ["qwen4", "qwen35", "joyai-llm", "hy_v4"] {
         assert!(Bpe::from_parts(&vocab, &merges, &types, ok).is_ok(), "{ok:?}");
     }
-    for refused in ["qwen3", "qwen", "", "qwen4x", "qwen35 ", "inkling2", "gemma4", "hy_v4"] {
+    for refused in ["qwen3", "qwen", "", "qwen4x", "qwen35 ", "gemma4"] {
         assert_eq!(
             Bpe::from_parts(&vocab, &merges, &types, refused).unwrap_err(),
             BpeError::UnsupportedPre(refused.to_string()),

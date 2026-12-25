@@ -42,7 +42,7 @@
  {
   "arch": "hy4flash",
   "expected": {
-   "error": "not_ported"
+   "ok": "hy4flash"
   },
   "protocol": null,
   "template": null
@@ -50,7 +50,7 @@
  {
   "arch": "hy_v4_flash",
   "expected": {
-   "error": "not_ported"
+   "ok": "hy4flash"
   },
   "protocol": null,
   "template": null
@@ -74,7 +74,7 @@
  {
   "arch": "inkling2",
   "expected": {
-   "error": "not_ported"
+   "ok": "inkling2"
   },
   "protocol": null,
   "template": null

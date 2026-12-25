@@ -377,11 +377,10 @@ impl GlmParser {
     }
 
     fn new_call(&mut self, name: &str) -> ToolCall {
-        self.next_id += 1;
         ToolCall {
             name: name.to_string(),
             arguments: Value::Object(Map::new()),
-            id: format!("call_{:024x}", self.next_id),
+            id: crate::kit::next_call_id(&mut self.next_id),
         }
     }
 

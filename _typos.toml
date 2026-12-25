@@ -54,6 +54,10 @@ channe = "channe"
 truely = "truely"
 
 [default.extend-words]
+# The generator's cut-off JSON test inputs come from `tools/inkling2_fixtures.py`
+# and Basalt's `test_inkling2_dialect.py` / `test_inkling2_calls.py`.
+hel = "hel"
+nam = "nam"
 # `sources.rs`'s invalid-base64 test text is "café" on purpose (the reference's
 # own test string); the escape spells `caf` in the source.
 caf = "caf"

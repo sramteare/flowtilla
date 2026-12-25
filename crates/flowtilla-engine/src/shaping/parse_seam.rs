@@ -11,11 +11,10 @@
 //! a thinking-in-blocks dialect's parser holds before its thinking block
 //! opens, and the Muse Glimmer parser adds `"header"` - between a message's
 //! start and its `<|message|>` (museglimmer.py 74-79), equal to none of the
-//! other states as the Python string comparisons read it. No ported dialect
-//! has a `"between"` parser (`thinks_in_blocks` is false for every one of
-//! them, `shaping/close.rs`), so [`PState::Between`] is not reachable through
-//! these implementations - it exists so the `may_think` rule (S1918-1919)
-//! keeps its Between arm exactly as the Python reads it.
+//! other states as the Python string comparisons read it. Inkling 2 is also a
+//! thinking-in-blocks dialect (`thinks_in_blocks`), so [`PState::Between`] is
+//! reachable through its implementation; it exists so the `may_think` rule
+//! (S1918-1919) keeps its Between arm exactly as the Python reads it.
 
 use flowtilla_models::parse::{Event, OutputParser, ParserState};
 
@@ -37,6 +36,12 @@ pub enum PState {
     /// against `"reasoning"`, `"content"`, `"between"` and `"call"` only
     /// (service.py 225-548), so Header equals none of the other states.
     Header,
+    /// `"literal_call"`: the Inkling 2 block parser inside a call the request
+    /// cannot make, passed on as text (`serve/models/inkling2.py::_Blocks`).
+    /// Python's logprob channels read it with `"content"` when a block ends
+    /// (`serve/api/logprobs.py::Channels.token`); every other comparison sees it equal to
+    /// none of the other states.
+    LiteralCall,
 }
 
 /// What the Shaper needs from the reply parser: the two feeds, the state, the

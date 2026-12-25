@@ -177,6 +177,7 @@ def trace(name, thinking, steps, finish_events=(), stop_hit=False) -> dict:
 
 
 R, C, K, B, H = "reasoning", "content", "call", "between", "header"
+L = "literal_call"
 
 HAND_TRACES = [
     trace("thinking_answer_and_held_tokens", True, [
@@ -228,6 +229,8 @@ HAND_TRACES = [
     trace("tool_args_with_text_shows", False, [
         ("<s>", K, K, [("tool_start", "")]), ("{", K, K, [("tool_args", "{")]), ("}", K, K, [("tool_args", "}")]),
         ("</s>", K, K, [("tool_call", "")]), ("\n", K, C, [])]),
+    trace("literal_call_close_drops_split_tag", False, [
+        ("x", L, L, [("content", "x")]), (" ", L, L, []), ("<|end", L, L, []), ("_message|>", L, B, [])]),
 ]
 
 FUZZ_ENTRIES = ["a", "Hi", " ", "\n\n", "<", "</th", "ink>", "<|end_message|>", "<|content_text|>",
