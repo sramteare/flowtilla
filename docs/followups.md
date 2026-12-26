@@ -236,7 +236,8 @@ LOW review findings that did not block a commit. Newest first.
   today for the Qwen family only.
 - `has_grammar` is `is_some()` of the grammar the thinking-off guard leaves (`serve/service.py` 113 reads it after the
   guard, 57-64): Python also requires a JSON object (`isinstance(dict)`), so a request grammar that is not one differs.
-- `grammar_at0` is always 0: Python's pass-0 grammar offset into the assembled prompt (LE1b).
+- `grammar_at0` is always 0: Python's pass-0 grammar offset into the assembled prompt (LE1b). Until it lands, the
+  thinking-off grammar guard is held back for a forced call with thinking off (`request_shape`'s `forced_now`).
 - Unannounced `tool_args` (no `tool_start` first) open a new call index; Python raises KeyError (openai.py 137).
 - An engine error before the first token drops a forced call's held opening; Python yields it before the error.
 - The raw path reports the engine's own Stop when no stop string or stop id ended it; run_raw keeps "length"
