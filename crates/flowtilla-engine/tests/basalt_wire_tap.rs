@@ -13,7 +13,7 @@ use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Sp
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::lines::Lines;
-use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkEnd, SinkMaker, TokenSink};
+use flowtilla_engine::basalt::backend::session_task::{ByteSink, PassWords, SinkEnd, SinkMaker, TokenSink};
 use flowtilla_engine::basalt::wire::Logprobs;
 use flowtilla_engine::generate::{Delta, FinishReason, GenEvent, GenRequest, Lease, Prompt};
 use flowtilla_engine::process::tree;
@@ -66,6 +66,7 @@ fn sinks() -> SinkMaker {
 struct GuardedSink {
     inner: ByteSink,
     grammar: Option<String>,
+    extra_pass: bool,
 }
 
 impl TokenSink for GuardedSink {
@@ -80,13 +81,29 @@ impl TokenSink for GuardedSink {
     fn guarded_grammar(&self) -> Option<String> {
         self.grammar.clone()
     }
+
+    fn next_pass(&mut self, _engine: FinishReason) -> Option<PassWords> {
+        if self.extra_pass {
+            self.extra_pass = false;
+            Some(PassWords {
+                prompt: Some(vec![104, 105, 9, 9]),
+                cap: 8,
+                ban_ids: Vec::new(),
+                reply_at: None,
+                grammar_at: None,
+            })
+        } else {
+            None
+        }
+    }
 }
 
-fn guarded_sinks(grammar: Option<&'static str>) -> SinkMaker {
+fn guarded_sinks(grammar: Option<&'static str>, extra_pass: bool) -> SinkMaker {
     std::sync::Arc::new(move |_, _| {
         Box::new(GuardedSink {
             inner: ByteSink::new(),
             grammar: grammar.map(str::to_string),
+            extra_pass,
         })
     })
 }
@@ -329,7 +346,7 @@ async fn a_guarded_grammar_reaches_the_gen_line() {
         "guarded-grammar",
         "tapmodel",
         Some(tap_dir),
-        guarded_sinks(Some(r#"{"kind":"text","calls":false,"think":false}"#)),
+        guarded_sinks(Some(r#"{"kind":"text","calls":false,"think":false}"#), false),
     )
     .await;
     assert_eq!(engine.generate().await, "ok, done.");
@@ -346,10 +363,47 @@ async fn a_guarded_grammar_reaches_the_gen_line() {
 }
 
 #[tokio::test]
+async fn a_guarded_grammar_rides_every_pass() {
+    let dir = scratch("guarded-two-pass");
+    let tap_dir = dir.join("tap");
+    let engine = Engine::start_with(
+        "guarded-two-pass",
+        "tapmodel",
+        Some(tap_dir),
+        guarded_sinks(Some(r#"{"kind":"text","calls":false,"think":false}"#), true),
+    )
+    .await;
+    engine.generate().await;
+    engine.unload().await;
+    let text = engine.transcript();
+    let gen_lines: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            line.strip_prefix("> ")
+                .and_then(|rest| rest.split_whitespace().next())
+                .is_some_and(|command| command.contains("GEN"))
+        })
+        .collect();
+    assert!(gen_lines.len() >= 2, "the guarded grammar rides every pass: {text}");
+    assert!(
+        gen_lines
+            .iter()
+            .all(|line| line.contains(r#" grammar={"kind":"text","calls":false,"think":false}"#)),
+        "every GEN line contains the guarded grammar: {text}"
+    );
+}
+
+#[tokio::test]
 async fn no_guarded_grammar_sends_no_grammar_word() {
     let dir = scratch("no-guarded-grammar");
     let tap_dir = dir.join("tap");
-    let engine = Engine::start_with("no-guarded-grammar", "tapmodel", Some(tap_dir), guarded_sinks(None)).await;
+    let engine = Engine::start_with(
+        "no-guarded-grammar",
+        "tapmodel",
+        Some(tap_dir),
+        guarded_sinks(None, false),
+    )
+    .await;
     assert_eq!(engine.generate().await, "ok, done.");
     engine.unload().await;
     let text = engine.transcript();
