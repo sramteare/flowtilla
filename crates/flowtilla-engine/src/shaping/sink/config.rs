@@ -47,6 +47,14 @@ pub struct ShapeModel<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: Shap
     /// The service's `answer_room` setting (Python's `svc.answer_room`, "auto"
     /// by default, `basalt @ 0db0a4faa, serve/service.py 275`).
     pub answer_room: AnswerRoom,
+    /// Python `Service.grammar_engine` (`serve/service_core.py:325`): the
+    /// engine understands the request's grammar key. The kit copies
+    /// [`KitSettings::grammar_engine`](crate::family::KitSettings).
+    pub grammar_engine: bool,
+    /// Python `Dialect.grammar_bans_thinking` (`serve/models/__init__.py:41`):
+    /// with thinking off a request's own grammar is told, so its think tag
+    /// never opens. Qwen, Qwen4 and Gemma4 set it.
+    pub grammar_bans_thinking: bool,
 }
 
 /// The shaped request's config and the tools value the parser is built with.
@@ -246,6 +254,8 @@ mod tests {
             thinking_loop_tokens: 256,
             reasoning_budget_tokens: None,
             answer_room: AnswerRoom::Fixed(0),
+            grammar_engine: false,
+            grammar_bans_thinking: false,
         }
     }
 

@@ -388,6 +388,7 @@ fn shape_model_falls_back_to_the_official_tags() {
             thinking_loop_tokens: 64,
             reasoning_budget_tokens: None,
             answer_room: flowtilla_engine::shaping::AnswerRoom::Auto,
+            grammar_engine: true,
         },
     )
     .expect("a missing template must fall back to the official tags");

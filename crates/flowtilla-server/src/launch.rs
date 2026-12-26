@@ -2,7 +2,7 @@
 //! flag probe, the booked facts and the vision/cache helpers, kept apart
 //! from the stop wiring in `main.rs`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -695,8 +695,12 @@ pub(crate) fn basalt_backend(
     // and NEVER removed. `XDG_CACHE_HOME` is NOT read.
     let cache_dir = basalt_cache_dir(&|key| std::env::var(key).ok(), &info)
         .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
-    let selection = select_and_build(&info, kit_settings(model), basalt_vision_word(spec, model))
-        .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
+    let selection = select_and_build(
+        &info,
+        kit_settings(model, known.as_ref()),
+        basalt_vision_word(spec, model),
+    )
+    .map_err(|err| format!("--config: model {}: {err}", spec.name))?;
     let dialect_name = selection.dialect_name;
     let sinks = selection.sinks;
     let kit_tok = selection.tok;
@@ -1016,7 +1020,8 @@ pub(crate) fn grammar_on(model: Option<&ModelSettings>) -> bool {
 /// `serve/config.py:864`), the default reasoning budget
 /// (`--reasoning-budget-tokens`, `serve/config.py:851`) and the answer room
 /// (`--answer-room`, `serve/config.py:867`).
-fn kit_settings(model: Option<&ModelSettings>) -> KitSettings {
+/// `known` is the engine's `--list-flags` set (EU8's probe), which decides `grammar_engine`.
+fn kit_settings(model: Option<&ModelSettings>, known: Option<&BTreeSet<String>>) -> KitSettings {
     // The merge has already checked both budgets and the answer room as whole
     // numbers >= 0 (`flowtilla_config::sampling::check_launch_values`), so a
     // value past `i64` clamps to the largest `i64` - a real reserve either
@@ -1031,6 +1036,9 @@ fn kit_settings(model: Option<&ModelSettings>) -> KitSettings {
             .and_then(ModelSettings::reasoning_budget_tokens)
             .map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
         answer_room: kit_answer_room(model.map_or(AnswerRoom::Auto, ModelSettings::answer_room)),
+        // `serve/server.py:473`: the engine takes a grammar when its
+        // `--list-flags` set names `--grammar`; an unprobed engine does not.
+        grammar_engine: known.is_some_and(|flags| flags.contains("--grammar")),
     }
 }
 
@@ -1150,7 +1158,7 @@ fn basalt_cache_dir(var: &impl Fn(&str) -> Option<String>, info: &PackInfo) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::{basalt_cache_dir, cache_root, lazy_vision, merge_launched};
+    use super::{basalt_cache_dir, cache_root, kit_settings, lazy_vision, merge_launched};
     use flowtilla_engine::basalt::argv::Vision;
     use flowtilla_engine::basalt::pack::PackInfo;
     use flowtilla_router::api::ReplicaId;
@@ -1397,5 +1405,16 @@ mod tests {
             "the dir carries the pack's name verbatim: {name}"
         );
         Ok(())
+    }
+
+    /// `grammar_engine` follows the engine's `--list-flags` set
+    /// (`serve/server.py:473`): on only when the set names `--grammar`.
+    #[test]
+    fn kit_settings_grammar_engine_follows_the_listed_flags() {
+        let with: std::collections::BTreeSet<String> = ["--grammar".to_string()].into_iter().collect();
+        let without: std::collections::BTreeSet<String> = ["--more-samplers".to_string()].into_iter().collect();
+        assert!(kit_settings(None, Some(&with)).grammar_engine);
+        assert!(!kit_settings(None, Some(&without)).grammar_engine);
+        assert!(!kit_settings(None, None).grammar_engine);
     }
 }

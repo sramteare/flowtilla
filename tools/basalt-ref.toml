@@ -1610,3 +1610,14 @@ rust = [
   "crates/flowtilla-api/src/anthropic/collect.rs",
   "crates/flowtilla-api/src/responses/assembler.rs",
 ]
+
+[goldens.think_off_guard_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-engine/tests/data/think_off_guard/guard.json"]
+args = []
+family = "engine"
+python = ["serve/service.py::Service.run"]
+rust = [
+  "crates/flowtilla-engine/src/shaping/sink/config.rs",
+  "crates/flowtilla-engine/src/shaping/think_guard.rs",
+]
