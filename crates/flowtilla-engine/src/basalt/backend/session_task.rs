@@ -147,6 +147,15 @@ pub trait TokenSink: Send {
         None
     }
 
+    /// `serve/service.py::Service.run`'s `forced_now and has_grammar` (basalt v0.10.0): a
+    /// forced call with thinking off under an object grammar - the guarded one. Asked of a
+    /// fresh sink before the first GEN: the session then resolves a rendered text prompt that
+    /// ends with the forced opening to ids, as Python's `PromptText.resolve`. `false` - the
+    /// default - leaves the prompt as it is.
+    fn forced_call_under_grammar(&self) -> bool {
+        false
+    }
+
     /// A pass ended; `engine` is that pass's own finish. The session task asks this BEFORE
     /// [`TokenSink::finish`] (`LE1b` r1b wires that caller; r1a ships the hook): `Some` runs
     /// another GEN with these words - `prompt: Some`, the whole prompt so far - instead of

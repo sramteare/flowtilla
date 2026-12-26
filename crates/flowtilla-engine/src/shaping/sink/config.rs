@@ -14,6 +14,7 @@ use crate::generate::{GenRequest, ToolChoice};
 use crate::shaping::budget::{reasoning_budget, request_budget, AnswerRoom, RequestBudget};
 use crate::shaping::close::ShapeEncode;
 use crate::shaping::detok::ShapeTok;
+use crate::shaping::gprompt0::{first_pass_grammar_at, forced_under_grammar};
 use crate::shaping::parse_seam::ShapeParser;
 use crate::shaping::shaper::{ShapeCaps, ShapeConfig, ShapeDialect, ShapePrompt};
 use crate::shaping::{think_off_grammar, ThinkGuard};
@@ -70,6 +71,10 @@ pub(crate) struct RequestShape {
     /// (`serve/service.py::Service.run` 57-64): the request's own when the
     /// guard does not fire.
     pub(crate) grammar: Option<String>,
+    /// `serve/service.py::Service.run`'s `forced_now and has_grammar`, over
+    /// the guarded grammar: the session resolves a rendered prompt that ends
+    /// with the forced opening to ids before the first GEN.
+    pub(crate) forced_grammar: bool,
 }
 
 /// The request's `thinking`: Python's `ServicePrompt.thinking_on`
@@ -136,15 +141,18 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
     let has_tools = tools
         .as_ref()
         .is_some_and(|value| value.as_array().is_none_or(|list| !list.is_empty()));
-    // Not ported yet: Python's first-pass grammar offset for a forced call under a
-    // grammar (`Service.run`'s `forced_now and has_grammar`; `grammar_at0` is 0 here).
-    // Until it is, a forced call with thinking off keeps the request's own grammar:
-    // a new one would start before the call the prompt already opened.
-    let forced_now = force.as_deref().is_some_and(|opening| !opening.is_empty()) && !thinking;
-    let grammar = if forced_now {
-        req.grammar.clone()
-    } else {
-        think_off_grammar(req.grammar.as_deref(), thinking, has_tools, guard)
+    let grammar = think_off_grammar(req.grammar.as_deref(), thinking, has_tools, guard);
+    // `serve/service.py::Service.run`: `forced_now and has_grammar`, over the guarded grammar.
+    let forced_grammar = forced_under_grammar(force.as_deref(), thinking, grammar.as_deref());
+    // The ids branch of the same block: the prompt ends with Python's `opening_text`
+    // (`nothink_lead + force`), whose token count is `tail_n`. A text prompt has no ids
+    // here; the session resolves one that ends with the opening to ids first.
+    let grammar_at0 = match (facts.prompt_ids.as_deref(), force.as_deref()) {
+        (Some(ids), Some(force)) if forced_grammar => {
+            let opening_text = format!("{}{force}", model.dialect.no_think_lead);
+            first_pass_grammar_at(ids.len(), ShapeEncode::encode(model.tok, &opening_text, true).len())
+        }
+        _ => 0,
     };
     // The small sampling map `request_budget`/`reasoning_budget` read, from
     // the request's own budget field (S345-373; mapping.rs 34-42 does the
@@ -189,11 +197,12 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
                 prompt_len: i64::from(facts.prompt_len),
                 max_context: i64::from(facts.max_context),
                 clip_text_prompt: false,
-                grammar_at0: 0,
+                grammar_at0,
             },
         },
         tools,
         grammar,
+        forced_grammar,
     }
 }
 
@@ -234,8 +243,10 @@ fn tools_json(req: &GenRequest) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
     use crate::basalt::backend::session_task::TokenSink;
-    use crate::generate::ToolSpec;
+    use crate::generate::{Prompt, ToolSpec};
     use crate::shaping::close::DialectTexts;
     use flowtilla_models::byte_tok::ByteTokenizer;
     use flowtilla_models::parse::{OutputParser, CALL_START};
@@ -417,9 +428,8 @@ mod tests {
         );
     }
 
-    /// Until the first-pass grammar offset is ported, a forced call with thinking off keeps the request's own grammar.
     #[test]
-    fn request_shape_keeps_a_forced_calls_grammar_with_thinking_off() {
+    fn request_shape_guards_a_forced_call_with_thinking_off() {
         let mut model = kit();
         model.grammar_engine = true;
         model.dialect.texts.thinks_in_blocks = true;
@@ -429,23 +439,108 @@ mod tests {
 
         req.tool_choice = ToolChoice::Named("f".to_string());
         let shaped = request_shape(&model, &req, &facts());
-        assert_eq!(shaped.grammar, None);
-        assert!(!shaped.cfg.caps.has_grammar);
+        assert_eq!(
+            shaped.grammar,
+            Some(r#"{"kind":"text","calls":true,"think":false}"#.to_string())
+        );
+        assert!(shaped.cfg.caps.has_grammar);
+        assert!(shaped.forced_grammar);
 
         req.tool_choice = ToolChoice::Required;
         let shaped = request_shape(&model, &req, &facts());
-        assert_eq!(shaped.grammar, None);
-        assert!(!shaped.cfg.caps.has_grammar);
+        assert_eq!(
+            shaped.grammar,
+            Some(r#"{"kind":"text","calls":true,"think":false}"#.to_string())
+        );
+        assert!(shaped.cfg.caps.has_grammar);
+        assert!(shaped.forced_grammar);
 
         req.tool_choice = ToolChoice::Named("f".to_string());
         req.grammar = Some(r#"{"kind":"json_object"}"#.to_string());
         let shaped = request_shape(&model, &req, &facts());
-        assert_eq!(shaped.grammar, Some(r#"{"kind":"json_object"}"#.to_string()));
+        assert_eq!(
+            shaped.grammar,
+            Some(r#"{"kind":"json_object","think":false}"#.to_string())
+        );
+        assert!(shaped.forced_grammar);
 
         req.reasoning.thinking = true;
         req.grammar = None;
         let shaped = request_shape(&model, &req, &facts());
         assert_eq!(shaped.grammar, None);
+        assert!(!shaped.forced_grammar);
+    }
+
+    #[test]
+    fn request_shape_sends_the_first_pass_offset_for_an_ids_prompt() {
+        let mut model = kit();
+        model.grammar_engine = true;
+        model.dialect.texts.thinks_in_blocks = true;
+        let hello = ShapeEncode::encode(model.tok, "hello world", true).len();
+        let Ok(hello_i64) = i64::try_from(hello) else {
+            panic!("the offset fits an i64");
+        };
+        let ids = ShapeEncode::encode(model.tok, "hello world<tool_call>\n<function=f>\n", true);
+        let mut req = GenRequest::new(Prompt::Tokens(ids.clone()), 64);
+        req.reasoning.thinking = false;
+        req.tools = vec![ToolSpec::new("f".to_string(), "{}".to_string())];
+        req.tool_choice = ToolChoice::Named("f".to_string());
+        let ids_facts = SinkFacts {
+            prompt_len: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+            prompt_ids: Some(Arc::from(ids.as_slice())),
+            ..facts()
+        };
+
+        let shaped = request_shape(&model, &req, &ids_facts);
+        assert_eq!(shaped.cfg.prompt.grammar_at0, hello_i64);
+
+        model.grammar_engine = false;
+        let shaped = request_shape(&model, &req, &ids_facts);
+        assert_eq!(shaped.cfg.prompt.grammar_at0, 0);
+
+        model.grammar_engine = true;
+        req.tool_choice = ToolChoice::Auto;
+        let shaped = request_shape(&model, &req, &ids_facts);
+        assert_eq!(shaped.cfg.prompt.grammar_at0, 0);
+
+        let mut text = GenRequest::text("hi".to_string(), 64);
+        text.reasoning.thinking = false;
+        text.tools = vec![ToolSpec::new("f".to_string(), "{}".to_string())];
+        text.tool_choice = ToolChoice::Named("f".to_string());
+        let shaped = request_shape(&model, &text, &facts());
+        assert_eq!(shaped.cfg.prompt.grammar_at0, 0);
+    }
+
+    #[test]
+    fn shaper_sink_hands_the_forced_offset_to_the_first_pass() {
+        let mut model = kit();
+        model.grammar_engine = true;
+        model.dialect.texts.thinks_in_blocks = true;
+        let hello = ShapeEncode::encode(model.tok, "hello world", true).len();
+        let Ok(hello_u32) = u32::try_from(hello) else {
+            panic!("the offset fits a u32");
+        };
+        let ids = ShapeEncode::encode(model.tok, "hello world<tool_call>\n<function=f>\n", true);
+        let mut req = GenRequest::new(Prompt::Tokens(ids.clone()), 64);
+        req.reasoning.thinking = false;
+        req.tools = vec![ToolSpec::new("f".to_string(), "{}".to_string())];
+        req.tool_choice = ToolChoice::Named("f".to_string());
+        let ids_facts = SinkFacts {
+            prompt_len: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+            prompt_ids: Some(Arc::from(ids.as_slice())),
+            ..facts()
+        };
+
+        let mut sink = crate::shaping::ShaperSink::for_request(&model, &req, &ids_facts);
+        assert!(sink.forced_call_under_grammar());
+        let Some(words) = sink.first_pass() else {
+            panic!("the fresh sink has first-pass words");
+        };
+        assert_eq!(words.grammar_at, Some(hello_u32));
+        assert_eq!(
+            sink.guarded_grammar(),
+            Some(r#"{"kind":"text","calls":true,"think":false}"#.to_string())
+        );
     }
 
     /// `thinking_on` over the Python golden: every row's `thinking_on`

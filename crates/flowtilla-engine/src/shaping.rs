@@ -44,6 +44,7 @@
 mod budget;
 mod close;
 mod detok;
+mod gprompt0;
 mod logprobs;
 mod parse_seam;
 mod shaper;
