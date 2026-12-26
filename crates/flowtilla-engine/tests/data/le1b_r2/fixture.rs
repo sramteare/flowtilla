@@ -445,6 +445,8 @@ fn kit(ban: &str) -> ShapeModel<ByteTokenizer, OutputParser> {
         thinking_loop_tokens: 256,
         reasoning_budget_tokens: Some(BUDGET),
         answer_room: AnswerRoom::Fixed(0),
+        grammar_engine: false,
+        grammar_bans_thinking: false,
     }
 }
 

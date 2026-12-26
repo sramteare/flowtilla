@@ -59,6 +59,8 @@ fn model(tok: ByteTokenizer) -> ShapeModel<ByteTokenizer, OutputParser> {
         thinking_loop_tokens: 256,
         reasoning_budget_tokens: None,
         answer_room: AnswerRoom::Fixed(0),
+        grammar_engine: false,
+        grammar_bans_thinking: false,
     }
 }
 

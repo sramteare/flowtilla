@@ -103,6 +103,10 @@ struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapePar
     /// The request's own words (`PassWords::of_request`): a plan answering them
     /// changes nothing on the wire, so `first_pass` leaves the request alone.
     own: PassWords,
+    /// The guarded grammar when the thinking-off guard changed the request's
+    /// (`RequestShape::grammar` differing from `GenRequest::grammar`); `None`
+    /// keeps the request's own. `guarded_grammar` hands it to the session.
+    guarded_grammar: Option<String>,
     /// `SinkFacts.prompt_ids`: S2258's `prompt`. None for a text prompt, where the sink has
     /// nothing to extend and the reply ends as the single-pass one does (LE4 brings ids).
     prompt_ids: Option<Vec<u32>>,
@@ -169,7 +173,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 )))),
             };
         }
-        let RequestShape { cfg, tools } = request_shape(model, req, facts);
+        let RequestShape { cfg, tools, grammar } = request_shape(model, req, facts);
         let thinking = cfg.thinking;
         // S1719: `Service.run`'s parser flag `stream_tools` defaults to True;
         // IR-9 carries the request's own word (S1719 default, the routes'
@@ -190,6 +194,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 calls: CallStream::new(),
                 plan,
                 own: PassWords::of_request(req),
+                guarded_grammar: if grammar == req.grammar { None } else { grammar },
                 prompt_ids: facts.prompt_ids.as_deref().map(<[u32]>::to_vec),
                 prompt_ids_later: facts.prompt_ids_later.clone(),
                 pass_one: if facts.prompt_ids_later.is_some() && !facts.prompt_clips {
@@ -316,6 +321,14 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
         match self.inner.as_ref() {
             Some(Inner::Shaped(s)) => s.soft.asked,
             Some(Inner::Raw(_)) | None => false,
+        }
+    }
+
+    /// The thinking-off guard's grammar (S57-64), when it changed the request's.
+    fn guarded_grammar(&self) -> Option<String> {
+        match self.inner.as_ref() {
+            Some(Inner::Shaped(s)) => s.guarded_grammar.clone(),
+            Some(Inner::Raw(_)) | None => None,
         }
     }
 
