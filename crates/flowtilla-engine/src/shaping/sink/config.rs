@@ -16,6 +16,7 @@ use crate::shaping::close::ShapeEncode;
 use crate::shaping::detok::ShapeTok;
 use crate::shaping::parse_seam::ShapeParser;
 use crate::shaping::shaper::{ShapeCaps, ShapeConfig, ShapeDialect, ShapePrompt};
+use crate::shaping::{think_off_grammar, ThinkGuard};
 
 /// One model's shaping kit, built ONCE per configured model at start-up
 /// (`LC5b`) from flowtilla-models. `sink.rs` re-exports it (the module graph
@@ -65,6 +66,10 @@ pub(crate) struct RequestShape {
     /// serve/frontend.py 1013-1035` passes them to the parser, and a `none`
     /// choice means the parser sees no tools at all.
     pub(crate) tools: Option<Value>,
+    /// The request's grammar after the thinking-off grammar guard
+    /// (`serve/service.py::Service.run` 57-64): the request's own when the
+    /// guard does not fire.
+    pub(crate) grammar: Option<String>,
 }
 
 /// The request's `thinking`: Python's `ServicePrompt.thinking_on`
@@ -121,6 +126,17 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
     // `thinking_on` needs the force, so it runs after `forced_call`; the
     // budget below reads it, with the same results as before.
     let thinking = thinking_of(req, model.dialect.none_effort, force.as_deref());
+    // S57-64: the thinking-off grammar guard, over `thinking_on` and the
+    // forced call's tools (Python's `bool(tools)`: an empty list is none).
+    let guard = ThinkGuard {
+        grammar_engine: model.grammar_engine,
+        thinks_in_blocks: model.dialect.texts.thinks_in_blocks,
+        grammar_bans_thinking: model.grammar_bans_thinking,
+    };
+    let has_tools = tools
+        .as_ref()
+        .is_some_and(|value| value.as_array().is_none_or(|list| !list.is_empty()));
+    let grammar = think_off_grammar(req.grammar.as_deref(), thinking, has_tools, guard);
     // The small sampling map `request_budget`/`reasoning_budget` read, from
     // the request's own budget field (S345-373; mapping.rs 34-42 does the
     // same from the session's sampling dict). Their error is unreachable for
@@ -149,10 +165,10 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
             thinking_loop_tokens: model.thinking_loop_tokens,
             stops,
             force,
-            // S1767: `has_grammar` is whether THIS request carries a grammar;
+            // S113: `has_grammar` is whether THIS request carries a grammar after the guard;
             // the model's caps keep the rest.
             caps: ShapeCaps {
-                has_grammar: req.grammar.is_some(),
+                has_grammar: grammar.is_some(),
                 ..model.caps
             },
             prompt: ShapePrompt {
@@ -168,6 +184,7 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
             },
         },
         tools,
+        grammar,
     }
 }
 
@@ -208,6 +225,7 @@ fn tools_json(req: &GenRequest) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::basalt::backend::session_task::TokenSink;
     use crate::generate::ToolSpec;
     use crate::shaping::close::DialectTexts;
     use flowtilla_models::byte_tok::ByteTokenizer;
@@ -291,6 +309,75 @@ mod tests {
             prompt_clips: false,
             batched: false,
         }
+    }
+
+    /// S57-64 through `request_shape`: a thinks-in-blocks dialect on a grammar
+    /// engine gets the text grammar with thinking off, and it counts as the
+    /// request's grammar (S113); thinking on or no grammar engine leaves none.
+    #[test]
+    fn request_shape_runs_the_thinking_off_guard() {
+        let mut model = kit();
+        model.grammar_engine = true;
+        model.dialect.texts.thinks_in_blocks = true;
+        let mut req = GenRequest::text("hi".to_string(), 64);
+        req.reasoning.thinking = false;
+        let shaped = request_shape(&model, &req, &facts());
+        assert_eq!(
+            shaped.grammar,
+            Some(r#"{"kind":"text","calls":false,"think":false}"#.to_string())
+        );
+        assert!(shaped.cfg.caps.has_grammar);
+
+        req.reasoning.thinking = true;
+        let shaped = request_shape(&model, &req, &facts());
+        assert_eq!(shaped.grammar, None);
+        assert!(!shaped.cfg.caps.has_grammar);
+
+        req.reasoning.thinking = false;
+        model.grammar_engine = false;
+        let shaped = request_shape(&model, &req, &facts());
+        assert_eq!(shaped.grammar, None);
+    }
+
+    /// S57-64: a `grammar_bans_thinking` dialect tells the request's own
+    /// object grammar `think: false`, and adds none when there is none.
+    #[test]
+    fn request_shape_tells_a_request_grammar_on_a_bans_thinking_dialect() {
+        let mut model = kit();
+        model.grammar_engine = true;
+        model.grammar_bans_thinking = true;
+        let mut req = GenRequest::text("hi".to_string(), 64);
+        req.reasoning.thinking = false;
+        req.grammar = Some(r#"{"kind":"json_object"}"#.to_string());
+        let shaped = request_shape(&model, &req, &facts());
+        assert_eq!(
+            shaped.grammar,
+            Some(r#"{"kind":"json_object","think":false}"#.to_string())
+        );
+
+        req.grammar = None;
+        let shaped = request_shape(&model, &req, &facts());
+        assert_eq!(shaped.grammar, None);
+    }
+
+    /// The sink hands the session the guarded grammar only when the guard
+    /// changed the request's.
+    #[test]
+    fn shaper_sink_reports_only_a_changed_grammar() {
+        let mut model = kit();
+        model.grammar_engine = true;
+        model.dialect.texts.thinks_in_blocks = true;
+        let mut req = GenRequest::text("hi".to_string(), 64);
+        req.reasoning.thinking = false;
+        let sink = crate::shaping::ShaperSink::for_request(&model, &req, &facts());
+        assert_eq!(
+            sink.guarded_grammar(),
+            Some(r#"{"kind":"text","calls":false,"think":false}"#.to_string())
+        );
+
+        req.reasoning.thinking = true;
+        let sink = crate::shaping::ShaperSink::for_request(&model, &req, &facts());
+        assert_eq!(sink.guarded_grammar(), None);
     }
 
     /// `thinking_on` over the Python golden: every row's `thinking_on`

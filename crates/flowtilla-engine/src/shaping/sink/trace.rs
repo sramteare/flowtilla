@@ -265,6 +265,7 @@ mod tests {
                 calls: super::super::CallStream::new(),
                 plan,
                 own: crate::basalt::backend::session_task::PassWords::of_request(&req),
+                guarded_grammar: None,
                 prompt_ids: Some(Vec::new()),
                 prompt_ids_later: None,
                 pass_one: super::super::PassOne::Own,
