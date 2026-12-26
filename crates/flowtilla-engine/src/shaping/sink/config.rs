@@ -136,7 +136,16 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
     let has_tools = tools
         .as_ref()
         .is_some_and(|value| value.as_array().is_none_or(|list| !list.is_empty()));
-    let grammar = think_off_grammar(req.grammar.as_deref(), thinking, has_tools, guard);
+    // Not ported yet: Python's first-pass grammar offset for a forced call under a
+    // grammar (`Service.run`'s `forced_now and has_grammar`; `grammar_at0` is 0 here).
+    // Until it is, a forced call with thinking off keeps the request's own grammar:
+    // a new one would start before the call the prompt already opened.
+    let forced_now = force.as_deref().is_some_and(|opening| !opening.is_empty()) && !thinking;
+    let grammar = if forced_now {
+        req.grammar.clone()
+    } else {
+        think_off_grammar(req.grammar.as_deref(), thinking, has_tools, guard)
+    };
     // The small sampling map `request_budget`/`reasoning_budget` read, from
     // the request's own budget field (S345-373; mapping.rs 34-42 does the
     // same from the session's sampling dict). Their error is unreachable for
@@ -383,6 +392,60 @@ mod tests {
         req.grammar = Some(r#"{"kind":"json_object"}"#.to_string());
         let sink = crate::shaping::ShaperSink::for_request(&model, &req, &facts());
         assert_eq!(sink.guarded_grammar(), None);
+    }
+
+    /// S57-64's `bool(tools)` is the forced call's tools: offered tools give `calls: true`, a `none` choice offers none.
+    #[test]
+    fn request_shape_guard_calls_follow_the_offered_tools() {
+        let mut model = kit();
+        model.grammar_engine = true;
+        model.dialect.texts.thinks_in_blocks = true;
+        let mut req = GenRequest::text("hi".to_string(), 64);
+        req.reasoning.thinking = false;
+        req.tools = vec![ToolSpec::new("f".to_string(), "{}".to_string())];
+
+        req.tool_choice = ToolChoice::Auto;
+        assert_eq!(
+            request_shape(&model, &req, &facts()).grammar,
+            Some(r#"{"kind":"text","calls":true,"think":false}"#.to_string())
+        );
+
+        req.tool_choice = ToolChoice::None;
+        assert_eq!(
+            request_shape(&model, &req, &facts()).grammar,
+            Some(r#"{"kind":"text","calls":false,"think":false}"#.to_string())
+        );
+    }
+
+    /// Until the first-pass grammar offset is ported, a forced call with thinking off keeps the request's own grammar.
+    #[test]
+    fn request_shape_keeps_a_forced_calls_grammar_with_thinking_off() {
+        let mut model = kit();
+        model.grammar_engine = true;
+        model.dialect.texts.thinks_in_blocks = true;
+        let mut req = GenRequest::text("hi".to_string(), 64);
+        req.reasoning.thinking = false;
+        req.tools = vec![ToolSpec::new("f".to_string(), "{}".to_string())];
+
+        req.tool_choice = ToolChoice::Named("f".to_string());
+        let shaped = request_shape(&model, &req, &facts());
+        assert_eq!(shaped.grammar, None);
+        assert!(!shaped.cfg.caps.has_grammar);
+
+        req.tool_choice = ToolChoice::Required;
+        let shaped = request_shape(&model, &req, &facts());
+        assert_eq!(shaped.grammar, None);
+        assert!(!shaped.cfg.caps.has_grammar);
+
+        req.tool_choice = ToolChoice::Named("f".to_string());
+        req.grammar = Some(r#"{"kind":"json_object"}"#.to_string());
+        let shaped = request_shape(&model, &req, &facts());
+        assert_eq!(shaped.grammar, Some(r#"{"kind":"json_object"}"#.to_string()));
+
+        req.reasoning.thinking = true;
+        req.grammar = None;
+        let shaped = request_shape(&model, &req, &facts());
+        assert_eq!(shaped.grammar, None);
     }
 
     /// `thinking_on` over the Python golden: every row's `thinking_on`
