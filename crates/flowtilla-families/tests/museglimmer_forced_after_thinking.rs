@@ -40,6 +40,7 @@ fn settings() -> KitSettings {
         thinking_loop_tokens: 64,
         reasoning_budget_tokens: None,
         answer_room: AnswerRoom::Auto,
+        grammar_engine: true,
     }
 }
 

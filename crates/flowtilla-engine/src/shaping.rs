@@ -52,6 +52,7 @@ mod shaper_pass;
 mod shaper_token;
 mod sink;
 mod stops;
+mod think_guard;
 mod tool_calls;
 
 pub use budget::{
@@ -68,3 +69,4 @@ pub use shaper::{
 };
 pub use sink::{shaper_sinks, ShapeModel, ShaperSink};
 pub use stops::{cut, finish_stops, StopMatcher};
+pub use think_guard::{think_off_grammar, ThinkGuard};

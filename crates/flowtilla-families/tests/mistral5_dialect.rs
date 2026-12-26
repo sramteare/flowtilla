@@ -270,6 +270,7 @@ fn kit_forced_opening_matches_the_golden() {
         thinking_loop_tokens: 64,
         reasoning_budget_tokens: None,
         answer_room: AnswerRoom::Auto,
+        grammar_engine: true,
     };
     let Ok(kit) = shape_model(&base_sections(), settings) else {
         panic!("shape_model over lc5b_tok refused");
@@ -428,6 +429,7 @@ fn claims_and_render_model_without_a_template_section() {
         thinking_loop_tokens: 64,
         reasoning_budget_tokens: None,
         answer_room: AnswerRoom::Auto,
+        grammar_engine: true,
     };
     match shape_model(&base_sections(), settings) {
         Ok(kit) => {

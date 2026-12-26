@@ -137,6 +137,16 @@ pub trait TokenSink: Send {
         None
     }
 
+    /// The request's grammar as the thinking-off grammar guard leaves it
+    /// (basalt v0.10.0 `serve/service.py::Service.run` 57-64): asked of a fresh
+    /// sink right after the maker made it, BEFORE the session sends the first
+    /// GEN. `Some` - the guard changed the request's grammar - is the compact
+    /// JSON the session sends in place of the request's own for every pass;
+    /// `None` - the default - keeps the request's grammar.
+    fn guarded_grammar(&self) -> Option<String> {
+        None
+    }
+
     /// A pass ended; `engine` is that pass's own finish. The session task asks this BEFORE
     /// [`TokenSink::finish`] (`LE1b` r1b wires that caller; r1a ships the hook): `Some` runs
     /// another GEN with these words - `prompt: Some`, the whole prompt so far - instead of

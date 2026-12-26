@@ -136,6 +136,8 @@ pub fn shape_model(
         thinking_loop_tokens: settings.thinking_loop_tokens,
         reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
         answer_room: settings.answer_room,
+        grammar_engine: settings.grammar_engine,
+        grammar_bans_thinking: false,
     })
 }
 

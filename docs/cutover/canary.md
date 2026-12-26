@@ -143,9 +143,6 @@ and every non-2xx in Flowtilla's log by status; the incumbent's card list every 
 
 ## 9. Known gaps (do not judge the canary by these)
 
-- **`grammar_bans_thinking` is not ported**: the incumbent's Qwen dialect tells the engine when thinking is off and a
-  request carries a grammar (a forced tool call, a structured output); it shows only on a thinking-off request that also
-  carries a grammar.
 - **No vision on chat completions**: an image part is refused.
 - **Alias-less names differ** from the incumbent's, so the canary names its model explicitly.
 - **Sampling defaults**: a request that names no temperature, top_k or top_p gets them from the model's defaults only once
