@@ -214,7 +214,7 @@ impl Task {
         rendered: Option<RenderedText>,
     ) {
         let SessionRequest {
-            request,
+            mut request,
             producer,
             embeddings,
         } = request;
@@ -232,7 +232,7 @@ impl Task {
         let facts = self.sink_facts(&request, cell.clone(), prompt_clips);
         // A request `spec_of` refuses (a message list) ends before its sink is made: the maker
         // runs for accepted requests only (the sink maker's contract, review finding 3).
-        let own_spec = match spec_of(&request, own.as_ref()) {
+        let mut own_spec = match spec_of(&request, own.as_ref()) {
             Ok(mut spec) => {
                 // MV1b slice 6: a media request's spec carries its embeddings file.
                 if let Some(path) = &embeddings {
@@ -250,6 +250,19 @@ impl Task {
             }
         };
         let mut sink = (self.sinks)(&request, &facts);
+        // basalt v0.10.0 serve/service.py 57-64: the thinking-off grammar guard rewrites the
+        // request's grammar before the first GEN. The own spec is taken again from the guarded
+        // request (it was accepted above, so it is accepted again), the first pass's words below
+        // read it, and the RequestSide keeps it for every later pass.
+        if let Some(grammar) = sink.guarded_grammar() {
+            request.grammar = Some(grammar);
+            if let Ok(mut spec) = spec_of(&request, own.as_ref()) {
+                if let Some(path) = &embeddings {
+                    spec.embeddings = Some(path.display().to_string());
+                }
+                own_spec = spec;
+            }
+        }
         // The sink's first pass words (`LE1b`, `LE1b` r1c F3): pass 1 is the request's own
         // prompt, so a `Some` prompt in the words is dropped and ONLY that - the cap, the ban,
         // the reply and the grammar marks of the pass are kept (`PassWords.prompt: None`,

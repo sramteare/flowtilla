@@ -378,6 +378,11 @@ mod tests {
         req.reasoning.thinking = true;
         let sink = crate::shaping::ShaperSink::for_request(&model, &req, &facts());
         assert_eq!(sink.guarded_grammar(), None);
+
+        // A request grammar the guard leaves alone is not handed back either.
+        req.grammar = Some(r#"{"kind":"json_object"}"#.to_string());
+        let sink = crate::shaping::ShaperSink::for_request(&model, &req, &facts());
+        assert_eq!(sink.guarded_grammar(), None);
     }
 
     /// `thinking_on` over the Python golden: every row's `thinking_on`
