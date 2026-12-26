@@ -264,8 +264,13 @@ pub fn load_ledger(core: &mut Core, path: &str, text: &str) -> Vec<Effect> {
 
 /// A reading of the machine (rules R4.5, R4.6): for every model with a weights load
 /// under way that has measured nothing (in-memory), the estimate of its unmeasured
-/// loading replicas is logged once (R4.5: a logged figure, never a refusal; a wake is
-/// not a load and is not checked). The reading itself is what the caller hands to
+/// loading replicas is logged once per load (R4.5: a logged figure, never a refusal; a
+/// wake is not a load and is not checked). A load whose need a previous start saved
+/// under its key is not estimated: the saved need it is checked against is logged
+/// instead, once per load (P6.14, no Python counterpart). The Python logs from
+/// `_make_room`, once per load; the reading comes about once a second, so the loads
+/// already logged are kept in `RamNeeds::logged_loads` by replica and generation.
+/// The reading itself is what the caller hands to
 /// [`crate::ram::room::make_room`] and [`crate::ram::room::guard_once`] as their
 /// `available_mib` (R4.6 step 4, R4.8); the core reads it, it never reads the machine.
 ///
@@ -273,37 +278,64 @@ pub fn load_ledger(core: &mut Core, path: &str, text: &str) -> Vec<Effect> {
 pub fn on_snapshot(core: &mut Core, snapshot: &Snapshot, _now: Instant) -> Vec<Effect> {
     // Python: `_make_room` step 2's unmeasured branch (`serve/router.py`
     // 1097-1105): per model, one line with the sum of the estimates of its
-    // unmeasured loading replicas. The in-memory need is all the core can
-    // consult here; the saved-need lookup (and with it the skip of this line
-    // for a model a previous start measured) is 10b's, together with the key.
+    // unmeasured loading replicas; a replica with a saved need is not
+    // unmeasured there (`_need_of(r) or _saved_need(r)`).
+    // The loads already logged: keep only those still under way.
+    let mut logged = std::mem::take(&mut core.ram_needs.logged_loads);
+    logged.retain(|(replica, generation)| {
+        matches!(
+            core.replicas.get(replica).map(|entry| &entry.state),
+            Some(ReplicaState::Loading { kind: LoadKind::Weights, generation: g, .. }) if g == generation
+        )
+    });
     let mut estimates: BTreeMap<ModelId, (String, u64)> = BTreeMap::new();
+    let mut saved: BTreeMap<ModelId, (String, u64)> = BTreeMap::new();
     for (replica_id, entry) in &core.replicas {
-        let ReplicaState::Loading { kind, .. } = &entry.state else {
+        let ReplicaState::Loading { kind, generation, .. } = &entry.state else {
             continue;
         };
         if *kind != LoadKind::Weights {
             continue;
         }
+        if logged.contains(&(*replica_id, *generation)) {
+            continue;
+        }
         if measured_need(core, *replica_id).is_some() {
             continue;
         }
-        let Some(estimate) = estimate_need(core, *replica_id, snapshot) else {
-            continue;
-        };
         let name = core
             .models
             .get(&entry.model)
             .map(|model| model.name.clone())
             .unwrap_or_default();
+        let saved_mib = need_keys(core, entry.model)
+            .into_iter()
+            .find(|(replica, _key)| replica == replica_id)
+            .and_then(|(_replica, key)| saved_need(core, &key));
+        if let Some(need) = saved_mib {
+            let slot = saved.entry(entry.model).or_insert((name, 0));
+            slot.1 = slot.1.saturating_add(need);
+            logged.insert((*replica_id, *generation));
+            continue;
+        }
+        let Some(estimate) = estimate_need(core, *replica_id, snapshot) else {
+            continue;
+        };
         let slot = estimates.entry(entry.model).or_insert((name, 0));
         slot.1 += estimate;
+        logged.insert((*replica_id, *generation));
     }
-    estimates
+    core.ram_needs.logged_loads = logged;
+    let mut effects: Vec<Effect> = estimates
         .into_values()
         .map(|(name, sum)| Effect::Log {
             line: format!(
                 "{name}: RAM need not measured yet (pack minus VRAM suggests ~{sum} MiB); this load measures it"
             ),
         })
-        .collect()
+        .collect();
+    effects.extend(saved.into_values().map(|(name, sum)| Effect::Log {
+        line: format!("{name}: RAM need ~{sum} MiB read from the saved needs; this load is checked against it"),
+    }));
+    effects
 }
