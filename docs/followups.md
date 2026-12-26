@@ -236,8 +236,15 @@ LOW review findings that did not block a commit. Newest first.
   today for the Qwen family only.
 - `has_grammar` is `is_some()` of the grammar the thinking-off guard leaves (`serve/service.py` 113 reads it after the
   guard, 57-64): Python also requires a JSON object (`isinstance(dict)`), so a request grammar that is not one differs.
-- `grammar_at0` is always 0: Python's pass-0 grammar offset into the assembled prompt (LE1b). Until it lands, the
-  thinking-off grammar guard is held back for a forced call with thinking off (`request_shape`'s `forced_now`).
+  The first-pass offset gate (`shaping/gprompt0.rs::forced_under_grammar`) does check for an object, as Python does.
+- SETTLED (2026-12-26, gprompt lane): the first-pass grammar offset (`gprompt0` of
+  `serve/service.py::Service.run`, goldens `tools/first_pass_gprompt_fixtures.py`). `request_shape` sets
+  `grammar_at0` for an ids prompt; the Basalt session resolves a rendered text prompt that ends with the forced
+  opening to ids first (`session_run_steps.rs::resolve_forced_prompt`, Python's `PromptText.resolve`). The
+  thinking-off guard is no longer held back for a forced call. Two known differences: the resolve encodes on the
+  session loop (Python encodes on the request's own thread), so a very long forced prompt delays the other slots by
+  its encode; and a resolve that the settle refuses counts the not-sent prompt as 0 tokens (`note_not_sent` on the
+  message list), where Python's `finally` counts the unresolved text prompt's estimate (`len(text) // 4`).
 - Unannounced `tool_args` (no `tool_start` first) open a new call index; Python raises KeyError (openai.py 137).
 - An engine error before the first token drops a forced call's held opening; Python yields it before the error.
 - The raw path reports the engine's own Stop when no stop string or stop id ended it; run_raw keeps "length"
