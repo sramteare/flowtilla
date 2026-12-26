@@ -250,7 +250,7 @@ impl Task {
             }
         };
         let mut sink = (self.sinks)(&request, &facts);
-        // basalt v0.10.0 serve/service.py 57-64: the thinking-off grammar guard rewrites the
+        // basalt v0.10.0 serve/service.py::Service.run: the thinking-off grammar guard rewrites the
         // request's grammar before the first GEN. The own spec is taken again from the guarded
         // request (it was accepted above, so it is accepted again), the first pass's words below
         // read it, and the RequestSide keeps it for every later pass.

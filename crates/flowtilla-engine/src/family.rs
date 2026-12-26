@@ -28,9 +28,9 @@ pub struct KitSettings {
     pub reasoning_budget_tokens: Option<i64>,
     /// `answer_room` (`serve/service.py 275`: `"auto"` or a fixed reserve).
     pub answer_room: AnswerRoom,
-    /// Python `Service.grammar_engine` (`serve/service_core.py:325`): the
+    /// Python `Service.grammar_engine` (`serve/service_core.py::ServiceCore.__init__`): the
     /// engine understands the request's grammar key - its `--list-flags` set
-    /// names `--grammar` (`serve/server.py:473`).
+    /// names `--grammar` (`serve/server.py::build_model`).
     pub grammar_engine: bool,
 }
 

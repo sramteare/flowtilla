@@ -135,6 +135,8 @@ pub fn shape_model(
         // (serve/models/museglimmer.py 237-243): the `GlimmerParser`.
         parser: GlimmerParser::new,
         forced_opening: dialect::forced_opening,
+        grammar_engine: settings.grammar_engine,
+        grammar_bans_thinking: false,
         caps: ShapeCaps {
             // The Basalt wire engine takes `stop_soon` (S1897); the
             // per-request grammar flag is overwritten by the sink mapping
@@ -152,8 +154,6 @@ pub fn shape_model(
         thinking_loop_tokens: settings.thinking_loop_tokens,
         reasoning_budget_tokens: settings.reasoning_budget_tokens.filter(|&n| n > 0),
         answer_room: settings.answer_room,
-        grammar_engine: settings.grammar_engine,
-        grammar_bans_thinking: false,
     })
 }
 

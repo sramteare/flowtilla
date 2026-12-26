@@ -32,7 +32,7 @@ use flowtilla_models::parse::{
 /// Python `Gemma4.name` (gemma4.py:389).
 pub const NAME: &str = "gemma4";
 
-/// Python `Gemma4.grammar_bans_thinking` (basalt v0.10.0 `serve/models/gemma4.py:480`):
+/// Python `Gemma4.grammar_bans_thinking` (basalt v0.10.0 `serve/models/gemma4.py::Gemma4`):
 /// with thinking off the prompt holds the empty channel; a request's grammar forbids reopening it.
 pub const GRAMMAR_BANS_THINKING: bool = true;
 

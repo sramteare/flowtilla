@@ -1036,7 +1036,7 @@ fn kit_settings(model: Option<&ModelSettings>, known: Option<&BTreeSet<String>>)
             .and_then(ModelSettings::reasoning_budget_tokens)
             .map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
         answer_room: kit_answer_room(model.map_or(AnswerRoom::Auto, ModelSettings::answer_room)),
-        // `serve/server.py:473`: the engine takes a grammar when its
+        // `serve/server.py::build_model`: the engine takes a grammar when its
         // `--list-flags` set names `--grammar`; an unprobed engine does not.
         grammar_engine: known.is_some_and(|flags| flags.contains("--grammar")),
     }
@@ -1408,7 +1408,7 @@ mod tests {
     }
 
     /// `grammar_engine` follows the engine's `--list-flags` set
-    /// (`serve/server.py:473`): on only when the set names `--grammar`.
+    /// (`serve/server.py::build_model`): on only when the set names `--grammar`.
     #[test]
     fn kit_settings_grammar_engine_follows_the_listed_flags() {
         let with: std::collections::BTreeSet<String> = ["--grammar".to_string()].into_iter().collect();
