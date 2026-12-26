@@ -1620,4 +1620,5 @@ python = ["serve/service.py::Service.run"]
 rust = [
   "crates/flowtilla-engine/src/shaping/sink/config.rs",
   "crates/flowtilla-engine/src/shaping/think_guard.rs",
+  "crates/flowtilla-families/tests/think_off_guard_flags.rs",
 ]
