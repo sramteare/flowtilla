@@ -1989,6 +1989,9 @@ pub struct RamNeeds {
     pub in_memory: BTreeMap<ReplicaId, Need>,
     /// The ledger read from `ram-needs.json` (R4.4).
     pub ledger: BTreeMap<RamNeedKey, u64>,
+    /// The weights loads whose need line was logged, by replica and the load's generation
+    /// (P6.14): a load logs its estimate or its saved need once, not on every machine reading.
+    pub logged_loads: BTreeSet<(ReplicaId, Generation)>,
 }
 
 /// One RAM need's ledger key (R4.4).

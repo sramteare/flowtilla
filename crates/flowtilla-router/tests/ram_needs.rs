@@ -528,6 +528,52 @@ fn a_stale_free_vram_reading_right_after_a_swap_does_not_refuse_a_load_that_fits
     );
 }
 
+/// P6.14 (no Python counterpart: the Python's `_make_room` runs once per load, the core's machine
+/// reading about once a second): a weights load logs its estimate on the first reading only, and
+/// the next load of the same replica (a fresh generation) logs it once more.
+#[test]
+fn an_unmeasured_load_logs_its_estimate_once_per_load() {
+    let mut driver = Driver::new(Config::default());
+    let (_model, replica) = model_plain(&mut driver, "D", Some(190_000 << 20), Some(vec![0]));
+    let line = "D: RAM need not measured yet (pack minus VRAM suggests ~92000 MiB); this load measures it";
+    let first = make_loading(&mut driver, replica, LoadKind::Weights);
+    let effects = driver.step(Event::Hw(snapshot(vec![card(0, 98_000)], Some(80_000))));
+    assert_eq!(only_log(&effects), line);
+    // The live restart of 2026-12-25 read the machine 36 more times during one load.
+    for _ in 0..36 {
+        let effects = driver.step(Event::Hw(snapshot(vec![card(0, 98_000)], Some(80_000))));
+        assert!(effects.is_empty(), "{effects:?}");
+    }
+    // The first load is over (its op answered); the next one starts under a fresh generation.
+    driver.core_mut().ops.remove(&first);
+    make_loading(&mut driver, replica, LoadKind::Weights);
+    let effects = driver.step(Event::Hw(snapshot(vec![card(0, 98_000)], Some(80_000))));
+    assert_eq!(only_log(&effects), line);
+}
+
+/// P6.14 (no Python counterpart for the line): a load whose need a previous start saved under its
+/// key is not estimated; it logs the saved need it is checked against, once per load.
+#[test]
+fn a_load_with_a_saved_need_logs_that_need_once_and_no_estimate() {
+    let mut driver = Driver::new(Config::default());
+    let (model, replica) = model_plain(&mut driver, "D", Some(190_000 << 20), Some(vec![0]));
+    {
+        let entry = driver.core_mut().models.get_mut(&model).expect("the model");
+        entry.pack = Some("/packs/D.basalt".to_string());
+        entry.flags = Some(words(&["--resident-experts"]));
+    }
+    let k = key("/packs/D.basalt", 190_000 << 20, &[0], &["--resident-experts"]);
+    driver.core_mut().ram_needs.ledger.insert(k, 117_850);
+    make_loading(&mut driver, replica, LoadKind::Weights);
+    let effects = driver.step(Event::Hw(snapshot(vec![card(0, 98_000)], Some(200_000))));
+    assert_eq!(
+        only_log(&effects),
+        "D: RAM need ~117850 MiB read from the saved needs; this load is checked against it"
+    );
+    let effects = driver.step(Event::Hw(snapshot(vec![card(0, 98_000)], Some(200_000))));
+    assert!(effects.is_empty(), "{effects:?}");
+}
+
 /// Python: `tests/test_parking.py::MakeRoom::test_a_wake_is_never_refused_for_ram`
 /// adapted: a wake is not a weights load (R4.2): an unmeasured replica whose
 /// engine is waking adds no need and logs no estimate, whatever the RAM
