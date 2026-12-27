@@ -85,6 +85,8 @@ impl Task {
             // request resumes with its ids and embeddings file, or ends with
             // the pipeline's error (`session_run_media`).
             Event::Media(seq, outcome) => self.media_done(seq, outcome).await,
+            // The off-loop forced resolve answered - re-enter admission or end with its refusal.
+            Event::Forced(seq, outcome) => self.forced_done(seq, outcome).await,
         }
     }
 
@@ -210,7 +212,7 @@ impl Task {
     pub(super) async fn start_resolved(
         &mut self,
         request: SessionRequest,
-        mut own: Option<SessionPrompt>,
+        own: Option<SessionPrompt>,
         mut rendered: Option<RenderedText>,
     ) {
         let SessionRequest {
@@ -220,7 +222,7 @@ impl Task {
         } = request;
         // C1a round 3b: a rendered prompt's ids land in this cell; a prompt that was not rendered
         // has none, so its sink never waits (`shaping/sink.rs`'s `pass_step`).
-        let mut cell: Option<PromptIdsCell> = rendered
+        let cell: Option<PromptIdsCell> = rendered
             .is_some()
             .then(|| std::sync::Arc::new(std::sync::OnceLock::new()));
         // The sink is made BEFORE the core (LE1b r1b): its `first_pass` words may REPLACE the
@@ -229,7 +231,7 @@ impl Task {
         // The clip the sink's `first_pass` reads (C1a round 3b run 2b, service.py 1914): the own
         // prompt's word alone - an ids prompt, and a prompt that was not rendered, never clip.
         let prompt_clips = matches!(&own, Some(SessionPrompt::Text(text)) if text.clip);
-        let mut facts = self.sink_facts(&request, cell.clone(), prompt_clips);
+        let facts = self.sink_facts(&request, cell.clone(), prompt_clips);
         // A request `spec_of` refuses (a message list) ends before its sink is made: the maker
         // runs for accepted requests only (the sink maker's contract, review finding 3).
         let mut own_spec = match spec_of(&request, own.as_ref()) {
@@ -252,35 +254,14 @@ impl Task {
         let mut sink = (self.sinks)(&request, &facts);
         // basalt v0.10.0 `serve/service.py::Service.run`: `forced_now and has_grammar` with a
         // rendered prompt that ends with the forced opening - Python resolves it to ids before
-        // the first GEN (`PromptText.resolve`), and the engine is handed the ids. The request
-        // becomes that ids prompt: its spec, its facts and its sink are made again from it, so
-        // the sink's first pass carries the offset of the ids prompt.
-        let forced_text = rendered.as_ref().filter(|text| !text.tail.is_empty());
-        if let (Some(text), Some(render)) = (forced_text, self.render.clone()) {
-            if sink.forced_call_under_grammar() {
-                match resolve_forced_prompt(&render, text, request.max_new, self.facts.max_context) {
-                    Ok((ids, cap)) => {
-                        request.input = crate::generate::Prompt::Tokens(ids);
-                        request.max_new = cap;
-                        own = None;
-                        rendered = None;
-                        cell = None;
-                        facts = self.sink_facts(&request, None, false);
-                        // An ids prompt `spec_of` always takes (no message list is left).
-                        if let Ok(spec) = spec_of(&request, None) {
-                            own_spec = spec;
-                        }
-                        sink = (self.sinks)(&request, &facts);
-                    }
-                    Err(error) => {
-                        // Python raises inside `Service.run` after the turn began, so its
-                        // `finally` counts the prompt as not sent (as the `pass_spec_of` arm below).
-                        self.note_not_sent(&request);
-                        producer.error(error);
-                        producer.end();
-                        return;
-                    }
-                }
+        // the first GEN (`PromptText.resolve`). The encode of the whole prompt runs OFF the
+        // loop (`session_run_forced.rs`); the request comes back through admission as an ids
+        // prompt, whose sink carries the first-pass grammar offset.
+        if sink.forced_call_under_grammar() && rendered.as_ref().is_some_and(|text| !text.tail.is_empty()) {
+            if let (Some(text), Some(render)) = (rendered.take(), self.render.clone()) {
+                drop(sink);
+                self.park_forced(request, producer, render, text);
+                return;
             }
         }
         // basalt v0.10.0 serve/service.py::Service.run: the thinking-off grammar guard rewrites the
@@ -962,35 +943,6 @@ fn resolve_message_prompt(
         }),
         text,
     })
-}
-
-/// basalt v0.10.0 `serve/service.py::Service.run`: a forced call with thinking off under a
-/// grammar resolves a rendered text prompt that ends with the forced opening to ids before
-/// the first GEN - `PromptText.resolve`: the body and the tail encoded apart
-/// ([`encode_rendered`]), then `settle` at the engine's context - so the sink's first pass
-/// carries the grammar offset of an ids prompt. Returns the ids and the settled cap.
-///
-/// # Errors
-///
-/// [`encode_rendered`]'s own error, or Python's `ContextOverflow` when the prompt does not fit.
-fn resolve_forced_prompt(
-    render: &RenderModel,
-    text: &RenderedText,
-    max_new: u32,
-    ctx: i64,
-) -> Result<(Vec<u32>, u32), EngineError> {
-    let ids = encode_rendered(render, text)?;
-    let n = i64::try_from(ids.len()).unwrap_or(i64::MAX);
-    let cap =
-        crate::basalt::session::text_prompt::settle(n, i64::from(max_new), ctx, text.clip).map_err(|refusal| {
-            EngineError::ContextOverflow {
-                prompt: refusal.prompt,
-                context: refusal.context,
-                max_new: refusal.max_new,
-                message: refusal.message,
-            }
-        })?;
-    Ok((ids, u32::try_from(cap).unwrap_or(u32::MAX)))
 }
 
 /// Python's `media_of` (basalt @ 0db0a4faa, serve/service.py 1515-1524: `_prepare`'s

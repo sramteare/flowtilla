@@ -222,6 +222,10 @@ pub(super) enum Event {
     /// error - the parked request is resumed or ended here
     /// (`session_run_media.rs`).
     Media(u64, MediaOutcome),
+    /// The off-loop resolve of a forced call's rendered prompt finished
+    /// (`session_run_forced.rs`): the request as an ids prompt, or its refusal -
+    /// the parked request re-enters admission or ends here.
+    Forced(u64, ForcedOutcome),
 }
 
 /// What one parked request's media pipeline hands back (`MV1b` slice 6): the
@@ -243,6 +247,22 @@ pub enum MediaOutcome {
     /// server error - the parked request ends with it, the file (if one was
     /// made) goes with it.
     Err(EngineError),
+}
+
+/// What the off-loop resolve of one forced call's rendered prompt hands back
+/// (basalt v0.10.0 `serve/service.py::Service.run`'s `PromptText.resolve` for
+/// `forced_now and has_grammar`). Boxed for the `large_enum_variant` rule.
+pub enum ForcedOutcome {
+    /// The request as `Prompt::Tokens` with the settled cap.
+    Resolved(Box<GenRequest>),
+    /// The settle (or the encode) refused it; the request as it came, for the
+    /// not-sent figures.
+    Refused {
+        /// The request as it came.
+        request: Box<GenRequest>,
+        /// Python's `ContextOverflow`, or the encode's error.
+        error: EngineError,
+    },
 }
 
 /// The resolved half of [`MediaOutcome`]: the request to run and the combined
@@ -376,6 +396,8 @@ pub(super) struct Task {
     /// [`Event::Media`] carries; the request as it came and where its answer
     /// goes wait here (Python's `_prepare` runs before `run`, and a slow
     /// source must not hold the turn - service.py 1545).
+    /// A forced call's off-loop resolve (`session_run_forced.rs`) parks here too, under the same
+    /// sequence numbers.
     pub(super) media_pending: Vec<(u64, ParkedMedia)>,
     /// The next parked request's sequence number.
     pub(super) media_seq: u64,
@@ -414,6 +436,8 @@ pub(super) struct Task {
 /// leaves with the read, the encode and the prompt path), so the park holds only
 /// the producer - the cancel check at the answer's turn reads it (Python's `run`
 /// checks the cancel after `prepare`, service.py 1836-1843).
+/// A forced call's off-loop resolve (`session_run_forced.rs`) parks here too, under the same
+/// sequence numbers.
 pub(super) struct ParkedMedia {
     /// Where the end goes; its `GenState` is the consumer's cancel the resume
     /// checks.
