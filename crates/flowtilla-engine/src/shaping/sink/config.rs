@@ -57,6 +57,11 @@ pub struct ShapeModel<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: Shap
     /// with thinking off a request's own grammar is told, so its think tag
     /// never opens. Qwen, Qwen4 and Gemma4 set it.
     pub grammar_bans_thinking: bool,
+    /// `serve/service_prompt.py::ServicePrompt.minimal_off`: `minimal` effort is
+    /// thinking off for a template without a minimal level - the dialect's
+    /// `minimal_effort` false. The same value as the family's
+    /// `RenderModel::minimal_off`, so the sink's thinking matches the render's.
+    pub minimal_off: bool,
 }
 
 /// The shaped request's config and the tools value the parser is built with.
@@ -85,16 +90,17 @@ pub(crate) struct RequestShape {
 /// `kwargs.get("enable_thinking", True) is not False`) opens a block. With
 /// thinking off, a forced call prefilled onto the prompt bans the block;
 /// without one, `none_effort` decides: a template with its own `none`
-/// level still opens a short block. One dialect rule is NOT applied here
-/// (an LE1 follow-up): `minimal_off`
-/// (`serve/service_prompt.py::ServicePrompt.minimal_off`: `minimal` is
-/// off for a template without that level).
+/// level still opens a short block. `minimal_off`
+/// (`serve/service_prompt.py::ServicePrompt.minimal_off`) runs first: `minimal` effort is
+/// thinking off for a template without that level.
 #[must_use]
-pub(crate) fn thinking_of(req: &GenRequest, none_effort: bool, force: Option<&str>) -> bool {
+pub(crate) fn thinking_of(req: &GenRequest, none_effort: bool, minimal_off: bool, force: Option<&str>) -> bool {
     if req.reasoning.raw {
         return false;
     }
-    if req.reasoning.thinking {
+    // `ServicePrompt.minimal_off`: `minimal` is thinking off for a template without that level.
+    let minimal = minimal_off && req.reasoning.effort.as_deref() == Some("minimal");
+    if req.reasoning.thinking && !minimal {
         return true;
     }
     if force.is_some_and(|s| !s.is_empty()) {
@@ -130,7 +136,7 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
     };
     // `thinking_on` needs the force, so it runs after `forced_call`; the
     // budget below reads it, with the same results as before.
-    let thinking = thinking_of(req, model.dialect.none_effort, force.as_deref());
+    let thinking = thinking_of(req, model.dialect.none_effort, model.minimal_off, force.as_deref());
     // S57-64: the thinking-off grammar guard, over `thinking_on` and the
     // forced call's tools (Python's `bool(tools)`: an empty list is none).
     let guard = ThinkGuard {
@@ -294,6 +300,7 @@ mod tests {
             answer_room: AnswerRoom::Fixed(0),
             grammar_engine: false,
             grammar_bans_thinking: false,
+            minimal_off: false,
         }
     }
 
@@ -512,6 +519,63 @@ mod tests {
     }
 
     #[test]
+    fn request_shape_applies_minimal_off() {
+        let facts = facts();
+        let mut model = kit();
+        model.minimal_off = true;
+
+        let mut req = GenRequest::text("hi".to_string(), 64);
+        req.reasoning.thinking = true;
+        req.reasoning.effort = Some("minimal".to_string());
+        assert!(!request_shape(&model, &req, &facts).cfg.thinking);
+
+        model.minimal_off = false;
+        assert!(request_shape(&model, &req, &facts).cfg.thinking);
+
+        model.minimal_off = true;
+        req.reasoning.effort = Some("low".to_string());
+        assert!(request_shape(&model, &req, &facts).cfg.thinking);
+    }
+
+    #[test]
+    fn minimal_off_lets_a_forced_call_take_the_offset() {
+        let mut model = kit();
+        model.minimal_off = true;
+        model.grammar_engine = true;
+        model.grammar_bans_thinking = true;
+        model.dialect.texts.thinks_in_blocks = true;
+        let hello = ShapeEncode::encode(model.tok, "hello world", true).len();
+        let Ok(hello_i64) = i64::try_from(hello) else {
+            panic!("the offset fits an i64");
+        };
+        let ids = ShapeEncode::encode(model.tok, "hello world<tool_call>\n<function=f>\n", true);
+        let mut req = GenRequest::new(Prompt::Tokens(ids.clone()), 64);
+        req.reasoning.thinking = true;
+        req.reasoning.effort = Some("minimal".to_string());
+        req.tools = vec![ToolSpec::new("f".to_string(), "{}".to_string())];
+        req.tool_choice = ToolChoice::Named("f".to_string());
+        req.grammar = Some(r#"{"kind":"json_object"}"#.to_string());
+        let ids_facts = SinkFacts {
+            prompt_len: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+            prompt_ids: Some(Arc::from(ids.as_slice())),
+            ..facts()
+        };
+
+        let shaped = request_shape(&model, &req, &ids_facts);
+        assert_eq!(
+            shaped.grammar,
+            Some(r#"{"kind":"json_object","think":false}"#.to_string())
+        );
+        assert!(shaped.forced_grammar);
+        assert_eq!(shaped.cfg.prompt.grammar_at0, hello_i64);
+
+        model.minimal_off = false;
+        let shaped = request_shape(&model, &req, &ids_facts);
+        assert!(!shaped.forced_grammar);
+        assert_eq!(shaped.cfg.prompt.grammar_at0, 0);
+    }
+
+    #[test]
     fn shaper_sink_hands_the_forced_offset_to_the_first_pass() {
         let mut model = kit();
         model.grammar_engine = true;
@@ -575,7 +639,7 @@ mod tests {
             let mut req = GenRequest::text("hi".to_string(), 64);
             req.reasoning.thinking = !matches!(kwargs.get("enable_thinking"), Some(Value::Bool(false)));
             assert_eq!(
-                thinking_of(&req, none_effort, force.as_deref()),
+                thinking_of(&req, none_effort, false, force.as_deref()),
                 expected,
                 "row {row} maps to thinking_of(none_effort={none_effort}, force={force:?})"
             );

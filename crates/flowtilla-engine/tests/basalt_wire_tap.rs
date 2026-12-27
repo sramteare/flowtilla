@@ -107,6 +107,7 @@ fn shaping_sinks() -> SinkMaker {
         answer_room: AnswerRoom::Fixed(0),
         grammar_engine: false,
         grammar_bans_thinking: false,
+        minimal_off: false,
     }))
 }
 

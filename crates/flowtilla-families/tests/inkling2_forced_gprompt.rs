@@ -33,6 +33,7 @@ fn kit() -> ShapeModel<ByteTokenizer, Inkling2Parser> {
         answer_room: AnswerRoom::Fixed(0),
         grammar_engine: true,
         grammar_bans_thinking: false,
+        minimal_off: false,
     }
 }
 
