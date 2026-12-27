@@ -478,15 +478,8 @@ mod tests {
         assert!(!shaped.forced_grammar);
     }
 
-    #[test]
-    fn request_shape_sends_the_first_pass_offset_for_an_ids_prompt() {
-        let mut model = kit();
-        model.grammar_engine = true;
-        model.dialect.texts.thinks_in_blocks = true;
-        let hello = ShapeEncode::encode(model.tok, "hello world", true).len();
-        let Ok(hello_i64) = i64::try_from(hello) else {
-            panic!("the offset fits an i64");
-        };
+    /// Builds the forced-call ids request, its matching sink facts, and the encoded "hello world" length.
+    fn forced_ids_request(model: &ShapeModel<ByteTokenizer, OutputParser>) -> (GenRequest, SinkFacts, usize) {
         let ids = ShapeEncode::encode(model.tok, "hello world<tool_call>\n<function=f>\n", true);
         let mut req = GenRequest::new(Prompt::Tokens(ids.clone()), 64);
         req.reasoning.thinking = false;
@@ -496,6 +489,19 @@ mod tests {
             prompt_len: u32::try_from(ids.len()).unwrap_or(u32::MAX),
             prompt_ids: Some(Arc::from(ids.as_slice())),
             ..facts()
+        };
+        let hello = ShapeEncode::encode(model.tok, "hello world", true).len();
+        (req, ids_facts, hello)
+    }
+
+    #[test]
+    fn request_shape_sends_the_first_pass_offset_for_an_ids_prompt() {
+        let mut model = kit();
+        model.grammar_engine = true;
+        model.dialect.texts.thinks_in_blocks = true;
+        let (mut req, ids_facts, hello) = forced_ids_request(&model);
+        let Ok(hello_i64) = i64::try_from(hello) else {
+            panic!("the offset fits an i64");
         };
 
         let shaped = request_shape(&model, &req, &ids_facts);
@@ -544,22 +550,13 @@ mod tests {
         model.grammar_engine = true;
         model.grammar_bans_thinking = true;
         model.dialect.texts.thinks_in_blocks = true;
-        let hello = ShapeEncode::encode(model.tok, "hello world", true).len();
+        let (mut req, ids_facts, hello) = forced_ids_request(&model);
         let Ok(hello_i64) = i64::try_from(hello) else {
             panic!("the offset fits an i64");
         };
-        let ids = ShapeEncode::encode(model.tok, "hello world<tool_call>\n<function=f>\n", true);
-        let mut req = GenRequest::new(Prompt::Tokens(ids.clone()), 64);
         req.reasoning.thinking = true;
         req.reasoning.effort = Some("minimal".to_string());
-        req.tools = vec![ToolSpec::new("f".to_string(), "{}".to_string())];
-        req.tool_choice = ToolChoice::Named("f".to_string());
         req.grammar = Some(r#"{"kind":"json_object"}"#.to_string());
-        let ids_facts = SinkFacts {
-            prompt_len: u32::try_from(ids.len()).unwrap_or(u32::MAX),
-            prompt_ids: Some(Arc::from(ids.as_slice())),
-            ..facts()
-        };
 
         let shaped = request_shape(&model, &req, &ids_facts);
         assert_eq!(
@@ -580,19 +577,9 @@ mod tests {
         let mut model = kit();
         model.grammar_engine = true;
         model.dialect.texts.thinks_in_blocks = true;
-        let hello = ShapeEncode::encode(model.tok, "hello world", true).len();
+        let (req, ids_facts, hello) = forced_ids_request(&model);
         let Ok(hello_u32) = u32::try_from(hello) else {
             panic!("the offset fits a u32");
-        };
-        let ids = ShapeEncode::encode(model.tok, "hello world<tool_call>\n<function=f>\n", true);
-        let mut req = GenRequest::new(Prompt::Tokens(ids.clone()), 64);
-        req.reasoning.thinking = false;
-        req.tools = vec![ToolSpec::new("f".to_string(), "{}".to_string())];
-        req.tool_choice = ToolChoice::Named("f".to_string());
-        let ids_facts = SinkFacts {
-            prompt_len: u32::try_from(ids.len()).unwrap_or(u32::MAX),
-            prompt_ids: Some(Arc::from(ids.as_slice())),
-            ..facts()
         };
 
         let mut sink = crate::shaping::ShaperSink::for_request(&model, &req, &ids_facts);

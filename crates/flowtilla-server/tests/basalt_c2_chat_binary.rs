@@ -889,6 +889,12 @@ fn case_wire(case: &Value) -> Vec<u8> {
         .to_vec()
 }
 
+/// Corpus cases a grammar engine resolves to ids before the first GEN: a forced call with thinking
+/// off under the route's `tools` grammar (basalt v0.10.0 `serve/service.py::Service.run`,
+/// `forced_now and has_grammar`, `PromptText.resolve`). Such a case sends `PROMPTI`, not a text
+/// `PROMPT`, and its run line carries `"think":false` and ` gprompt=`.
+const RESOLVED_TO_IDS: &[&str] = &["openai-thinking_off_forced_call"];
+
 /// (a)'s loop: ONE binary on pack A, then every RENDERED case of `route` - its
 /// `request_wire` BYTE FOR BYTE as the body of `POST {path}`, never parsed, never re-serialized, its
 /// `"model"` (when it carries one) already the rig's alias - each answer read to its end before the
@@ -912,8 +918,12 @@ fn drive_route(route: &str, path: &str, scratch: &str, want: usize) -> Vec<Strin
         replies.push(rig.post(path, &case_wire(case)));
     }
     // The recording is read once, after every case went out: the i-th PROMPT is the i-th case's.
-    let prompts = prompt_bodies(&rig.recording());
+    let raw = rig.recording();
+    let prompts = prompt_bodies(&raw);
+    // The run lines are searched as text; the PROMPT bodies above come from the raw bytes.
+    let recording = String::from_utf8_lossy(&raw).into_owned();
     let mut failures: Vec<String> = Vec::new();
+    let mut prompt_index = 0usize;
     for (index, case) in cases.iter().enumerate() {
         let name = case_name(case);
         let reply = &replies[index];
@@ -925,10 +935,23 @@ fn drive_route(route: &str, path: &str, scratch: &str, want: usize) -> Vec<Strin
             ));
             continue;
         }
-        let Some((head, body)) = prompts.get(index) else {
+        if RESOLVED_TO_IDS.contains(&name.as_str()) {
+            if !recording
+                .lines()
+                .any(|line| line.contains("\"think\":false") && line.contains(" gprompt="))
+            {
+                failures.push(format!(
+                    "{name}: no run line carries \"think\":false and gprompt= for an ids-resolved case"
+                ));
+            }
+            continue;
+        }
+        let current_prompt_index = prompt_index;
+        prompt_index += 1;
+        let Some((head, body)) = prompts.get(current_prompt_index) else {
             failures.push(format!(
                 "{name}: no PROMPT #{} reached the engine; the case answered {} with body {}",
-                index + 1,
+                current_prompt_index + 1,
                 reply.status,
                 String::from_utf8_lossy(&reply.body)
             ));
@@ -946,7 +969,7 @@ fn drive_route(route: &str, path: &str, scratch: &str, want: usize) -> Vec<Strin
         if head != &want_head {
             failures.push(format!(
                 "{name}: the header line of PROMPT #{} is {head:?}, want {want_head:?}",
-                index + 1
+                current_prompt_index + 1
             ));
         }
         let want_body = case
@@ -956,7 +979,7 @@ fn drive_route(route: &str, path: &str, scratch: &str, want: usize) -> Vec<Strin
         if body != want_body.as_bytes() {
             failures.push(format!(
                 "{name}: the body bytes of PROMPT #{} are {} bytes, want {} (first difference at byte {})",
-                index + 1,
+                current_prompt_index + 1,
                 body.len(),
                 want_body.len(),
                 body.iter()
@@ -966,12 +989,16 @@ fn drive_route(route: &str, path: &str, scratch: &str, want: usize) -> Vec<Strin
             ));
         }
     }
-    if let Some((head, _)) = prompts.get(cases.len()) {
+    let prompt_cases = cases
+        .iter()
+        .filter(|case| !RESOLVED_TO_IDS.contains(&case_name(case).as_str()))
+        .count();
+    if let Some((head, _)) = prompts.get(prompt_cases) {
         failures.push(format!(
             "the recording holds {} PROMPTs for {} cases: PROMPT #{} is {head:?}",
             prompts.len(),
-            cases.len(),
-            cases.len() + 1
+            prompt_cases,
+            prompt_cases + 1
         ));
     }
     rig.ended();
@@ -992,7 +1019,8 @@ fn drive_route(route: &str, path: &str, scratch: &str, want: usize) -> Vec<Strin
 /// it cannot catch a dropped user reasoning; tests/openai_reasoning_content.rs
 /// covers the translation for any role. The corpus's 22nd openai case,
 /// `openai-preserve_reasoning_not_a_bool`, Python refuses with a 400 before any PROMPT; the test
-/// below pins that refusal.
+/// below pins that refusal. The forced call with thinking off is resolved to ids under the route's
+/// grammar, as Python's `Service.run` does, so it is checked by its run line instead (`RESOLVED_TO_IDS`).
 #[test]
 fn every_openai_corpus_case_reaches_the_engine_as_pythons_prompt() {
     let failures = drive_route("openai", "/v1/chat/completions", "corpus_all_cases", 23);
