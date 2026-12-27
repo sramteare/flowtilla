@@ -39,7 +39,7 @@ use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Sp
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
-use flowtilla_engine::basalt::render::{render, render_text, EncodedPrompt, RenderModel};
+use flowtilla_engine::basalt::render::{encode_rendered, render, render_text, EncodedPrompt, RenderModel};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::basalt::wire::Command as WireCommand;
 use flowtilla_engine::generate::{
@@ -48,8 +48,12 @@ use flowtilla_engine::generate::{
 };
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::tree;
-use flowtilla_engine::shaping::CTX_SLACK;
+use flowtilla_engine::shaping::ShapeEncode;
+use flowtilla_engine::shaping::{
+    shaper_sinks, AnswerRoom, DialectTexts, ShapeCaps, ShapeDialect, ShapeModel, CTX_SLACK,
+};
 use flowtilla_models::bpe::Bpe;
+use flowtilla_models::parse::OutputParser;
 
 /// The LE4b test models, whole - as `tests/basalt_le4_render.rs` 35-36 and
 /// `tests/basalt_le4_render_route.rs` 17-18 include them.
@@ -90,6 +94,10 @@ const REPLICA: u64 = 7;
 /// user turn at 73 of the fake's tokens, and at 64 the settle would refuse every prompt here with
 /// "leaves no room to answer" before any run line could be read.
 const CTX: i64 = 256;
+
+/// The context of the one test whose forced call must FIT: the forced render with its tool
+/// schema is over 600 of the fake's tokens, past [`CTX`], so that test's fake advertises this.
+const FORCED_CTX: i64 = 700;
 
 /// The no-think lead of the test models: a sentinel, so a tail built as
 /// `no_think_lead + force` is told apart from one built as `force` alone (`tests/basalt_le4_render.rs` 41-45).
@@ -245,6 +253,45 @@ fn sinks() -> SinkMaker {
     Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
+/// The real shaping sink (`ShaperSink`) on the stand-in model's tokenizer, Qwen's forced opening
+/// and the render's no-think lead: it answers `forced_call_under_grammar` and computes the
+/// first-pass grammar offset, as the server's own sink does.
+fn shaping_sinks() -> SinkMaker {
+    shaper_sinks(Arc::new(ShapeModel {
+        tok: Box::leak(Box::new(fake_bpe())),
+        dialect: ShapeDialect {
+            texts: DialectTexts {
+                reasoning_close: "\n</think>\n\n".to_string(),
+                reasoning_wrap_up: "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n"
+                    .to_string(),
+                answer_lead: String::new(),
+                call_newlines: 2,
+                thinks_in_blocks: false,
+                call_closes_message: false,
+            },
+            stop_ids: Vec::new(),
+            reasoning_ban: String::new(),
+            forced_call_ends_reply: false,
+            no_think_lead: NO_THINK_LEAD.to_string(),
+            none_effort: false,
+        },
+        marks: std::collections::HashMap::new(),
+        parser: OutputParser::new,
+        forced_opening: qwen_forced_opening,
+        caps: ShapeCaps {
+            soft_stops: false,
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        thinking_loop_tokens: 256,
+        reasoning_budget_tokens: None,
+        answer_room: AnswerRoom::Fixed(0),
+        grammar_engine: false,
+        grammar_bans_thinking: false,
+        minimal_off: false,
+    }))
+}
+
 /// A scratch dir of one test under `logs/tmp/` (no `/tmp`; `logs/` is git-ignored).
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -328,19 +375,23 @@ struct Served {
 impl Served {
     /// The served engine WITHOUT a render: a message list stays refused, as today.
     fn new(name: &str) -> Self {
-        Self::with(name, None)
+        Self::with(name, None, sinks())
     }
 
     /// The served engine WITH the model's chat render (`ServedBasalt::with_render`), the C1a path.
     fn rendered(name: &str) -> Self {
-        Self::with(name, Some(Arc::new(stand_in_model())))
+        Self::with(name, Some(Arc::new(stand_in_model())), sinks())
     }
 
-    fn with(name: &str, render: Option<Arc<RenderModel>>) -> Self {
+    fn rendered_with(name: &str, sinks: SinkMaker) -> Self {
+        Self::with(name, Some(Arc::new(stand_in_model())), sinks)
+    }
+
+    fn with(name: &str, render: Option<Arc<RenderModel>>, sinks: SinkMaker) -> Self {
         let dir = scratch(name);
         let bin = engine_bin(&dir);
         let (backend, inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir));
-        let served = ServedBasalt::new(backend, inbox, REPLICA, sinks());
+        let served = ServedBasalt::new(backend, inbox, REPLICA, sinks);
         Self {
             backend: match render {
                 Some(render) => served.with_render(render),
@@ -353,6 +404,11 @@ impl Served {
     /// Start one generation: the fake with two slots (so it advertises `text_prompt=1`) and the
     /// context every expected cap is computed from, its pid under a [`KillGuard`].
     async fn start(&self, generation: u64) -> KillGuard {
+        self.start_at(generation, CTX).await
+    }
+
+    /// `start` at the given `--ready` context.
+    async fn start_at(&self, generation: u64, ctx: i64) -> KillGuard {
         let (tx, seen) = std::sync::mpsc::channel::<Spawned>();
         let report: SpawnReport = Box::new(move |spawned| {
             let _ = tx.send(spawned);
@@ -361,7 +417,7 @@ impl Served {
             "--max-running".to_string(),
             "2".to_string(),
             "--ready".to_string(),
-            CTX.to_string(),
+            ctx.to_string(),
         ];
         bounded!(self.backend.start(&spec(&words), Generation(generation), report))
             .unwrap_or_else(|err| panic!("generation {generation} never answered READY: {err:?}"));
@@ -623,6 +679,105 @@ async fn a_forced_call_with_thinking_off_sends_its_tail_last() {
     );
 }
 
+#[tokio::test]
+async fn a_forced_call_under_a_grammar_reaches_the_engine_as_ids_with_its_offset() {
+    let mut request = forced_req(false);
+    request.max_new = 8;
+    request.grammar = Some(r#"{"kind":"json_object"}"#.to_string());
+
+    let model = stand_in_model();
+    let (text, _cap) = render_text(
+        &model,
+        &request,
+        u32::try_from(FORCED_CTX).expect("the fake's context fits a u32"),
+    )
+    .expect("the forced render succeeds");
+    let ids = encode_rendered(&model, &text).expect("the forced render encodes");
+    let tail_n = ShapeEncode::encode(model.tok, &text.tail, true).len();
+    let offset = ids.len() - tail_n;
+    let prompt_n = i64::try_from(ids.len()).expect("the prompt length fits an i64");
+
+    let engine = Served::rendered_with("forced-grammar", shaping_sinks());
+    let _guard = engine.start_at(1, FORCED_CTX).await;
+    let mut stream = engine.generate(request, 1).await;
+    drain(&mut stream).await;
+    let lines = engine.lines();
+    let runs = engine.runs();
+    engine.unload().await;
+
+    assert!(
+        !text.tail.is_empty(),
+        "a forced call with thinking off has a tail: {lines:?}"
+    );
+    assert!(
+        prompt_n + 8 + CTX_SLACK <= FORCED_CTX,
+        "the ids prompt leaves room for the requested cap: {lines:?}"
+    );
+
+    let prompt_line = lines
+        .iter()
+        .find(|line| line.starts_with("PROMPTI "))
+        .unwrap_or_else(|| panic!("the engine sent an ids prompt: {lines:?}"));
+    let sent_ids = prompt_line
+        .strip_prefix("PROMPTI ")
+        .expect("the ids line has its prefix")
+        .split(',')
+        .map(|id| id.parse::<u32>().expect("each prompt id is a u32"))
+        .collect::<Vec<_>>();
+    assert_eq!(sent_ids, ids, "the engine received the rendered ids: {lines:?}");
+    assert!(
+        !lines.iter().any(|line| line.starts_with("PROMPT ")),
+        "the rendered text prompt was not sent: {lines:?}"
+    );
+    let first_run = runs
+        .first()
+        .unwrap_or_else(|| panic!("the engine ran the request: {lines:?}"));
+    let grammar_offset = format!(" grammar={{\"kind\":\"json_object\"}} gprompt={offset}");
+    assert!(
+        first_run.contains(&grammar_offset),
+        "the first run carries the ids prompt's grammar offset: {lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_forced_call_under_a_grammar_that_does_not_fit_is_refused_before_sending() {
+    let mut request = forced_req(false);
+    request.grammar = Some(r#"{"kind":"json_object"}"#.to_string());
+
+    let model = stand_in_model();
+    let (text, _cap) = render_text(
+        &model,
+        &request,
+        u32::try_from(CTX).expect("the fake's context fits a u32"),
+    )
+    .expect("the forced render succeeds");
+    let ids = encode_rendered(&model, &text).expect("the forced render encodes");
+    let n = i64::try_from(ids.len()).expect("the prompt length fits an i64");
+    let refusal = flowtilla_engine::basalt::session::text_prompt::settle(n, 64, CTX, text.clip)
+        .expect_err("the rendered prompt does not fit the context");
+
+    let engine = Served::rendered_with("forced-grammar-overflow", shaping_sinks());
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(request, 1).await;
+    let error = refusal_of(&mut stream).await;
+    let recording = engine.unload_then_recording().await;
+    let lines = lines_of(&recording);
+
+    let EngineError::ContextOverflow { message, .. } = &error else {
+        panic!("the refusal is ContextOverflow: {error:?}; lines: {lines:?}");
+    };
+    assert_eq!(
+        message, &refusal.message,
+        "the refusal is the settle refusal: {lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| { line.starts_with("PROMPT ") || line.starts_with("PROMPTI ") }),
+        "no prompt was sent before the refusal: {lines:?}"
+    );
+}
+
 /// (c) An unset cap (`max_new` 0): the render settles it to the room the context leaves
 /// (serve/service.py 1499-1501) and the prompt clips, so the batch core's settle at the PROMPT
 /// reply clamps it to `ctx - CTX_SLACK - n`, `n` the count the fake gives the rendered body.
@@ -840,7 +995,7 @@ async fn the_text_path_sends_a_prompt_the_tokenizer_cannot_encode() {
     let (rendered, cap) = render_text(&model, &request, context)
         .unwrap_or_else(|error| panic!("the text path's render does not encode, so it takes this request: {error}"));
     assert_eq!(cap, 16, "the request's own cap is the render's");
-    let engine = Served::with("untokenizable", Some(Arc::new(model)));
+    let engine = Served::with("untokenizable", Some(Arc::new(model)), sinks());
     let _guard = engine.start(1).await;
     let mut stream = engine.generate(request, 1).await;
     let (text, finish) = collect(&mut stream).await;

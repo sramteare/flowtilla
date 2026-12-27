@@ -91,6 +91,7 @@ pub fn shape_model(
         shape_dialect,
         Inkling2Parser::new,
         dialect::forced_opening,
+        super::super::SPEC.minimal_effort,
     )
 }
 

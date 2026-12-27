@@ -184,6 +184,7 @@ pub fn shape_model(
         answer_room: settings.answer_room,
         grammar_engine: settings.grammar_engine,
         grammar_bans_thinking: crate::qwen::dialect::GRAMMAR_BANS_THINKING,
+        minimal_off: true,
     })
 }
 

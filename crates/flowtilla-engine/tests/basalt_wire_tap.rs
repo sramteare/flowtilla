@@ -5,8 +5,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Spawned};
@@ -15,8 +17,13 @@ use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::basalt::backend::lines::Lines;
 use flowtilla_engine::basalt::backend::session_task::{ByteSink, PassWords, SinkEnd, SinkMaker, TokenSink};
 use flowtilla_engine::basalt::wire::Logprobs;
-use flowtilla_engine::generate::{Delta, FinishReason, GenEvent, GenRequest, Lease, Prompt};
+use flowtilla_engine::generate::{Delta, FinishReason, GenEvent, GenRequest, Lease, Prompt, ToolChoice, ToolSpec};
 use flowtilla_engine::process::tree;
+use flowtilla_engine::shaping::{
+    shaper_sinks, AnswerRoom, DialectTexts, ShapeCaps, ShapeDialect, ShapeEncode, ShapeModel,
+};
+use flowtilla_models::byte_tok::ByteTokenizer;
+use flowtilla_models::parse::{OutputParser, CALL_START};
 
 const WAIT: Duration = Duration::from_secs(25);
 const REPLICA: u64 = 7;
@@ -59,6 +66,49 @@ fn options(dir: &Path) -> BasaltOptions {
 
 fn sinks() -> SinkMaker {
     std::sync::Arc::new(|_, _| Box::new(ByteSink::new()))
+}
+
+fn qwen_forced_opening(name: Option<&str>) -> String {
+    match name {
+        Some(n) if !n.is_empty() => format!("{CALL_START}\n<function={n}>\n"),
+        _ => format!("{CALL_START}\n"),
+    }
+}
+
+fn shaping_sinks() -> SinkMaker {
+    shaper_sinks(Arc::new(ShapeModel {
+        tok: Box::leak(Box::new(ByteTokenizer::new())),
+        dialect: ShapeDialect {
+            texts: DialectTexts {
+                reasoning_close: "\n</think>\n\n".to_string(),
+                reasoning_wrap_up: "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n"
+                    .to_string(),
+                answer_lead: String::new(),
+                call_newlines: 2,
+                thinks_in_blocks: false,
+                call_closes_message: false,
+            },
+            stop_ids: Vec::new(),
+            reasoning_ban: String::new(),
+            forced_call_ends_reply: false,
+            no_think_lead: String::new(),
+            none_effort: false,
+        },
+        marks: HashMap::new(),
+        parser: OutputParser::new,
+        forced_opening: qwen_forced_opening,
+        caps: ShapeCaps {
+            soft_stops: false,
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        thinking_loop_tokens: 256,
+        reasoning_budget_tokens: None,
+        answer_room: AnswerRoom::Fixed(0),
+        grammar_engine: false,
+        grammar_bans_thinking: false,
+        minimal_off: false,
+    }))
 }
 
 /// A byte sink that reports a guarded grammar, as the shaping sink does when
@@ -162,12 +212,17 @@ impl Engine {
     }
 
     async fn generate(&self) -> String {
+        self.generate_request(GenRequest::new(Prompt::Text(PROMPT_TEXT.to_string()), 32))
+            .await
+    }
+
+    async fn generate_request(&self, request: GenRequest) -> String {
         let mut stream = bounded!(self.backend.generate(
             Lease {
                 replica: REPLICA,
                 generation: 1,
             },
-            GenRequest::new(Prompt::Text(PROMPT_TEXT.to_string()), 32),
+            request,
         ))
         .expect("a lease of the running generation is taken");
         let mut text = String::new();
@@ -408,4 +463,38 @@ async fn no_guarded_grammar_sends_no_grammar_word() {
     engine.unload().await;
     let text = engine.transcript();
     assert!(!text.contains(" grammar="), "no grammar word is sent: {text}");
+}
+
+#[tokio::test]
+async fn a_forced_call_under_a_grammar_sends_its_first_pass_offset() {
+    let tok = ByteTokenizer::new();
+    let ids = ShapeEncode::encode(&tok, &format!("hello world{}", qwen_forced_opening(Some("f"))), true);
+    let offset = ShapeEncode::encode(&tok, "hello world", true).len();
+    let prompt_len = ids.len();
+    let mut request = GenRequest::new(Prompt::Tokens(ids), 32);
+    request.reasoning.thinking = false;
+    request.tools = vec![ToolSpec::new("f".to_string(), "{}".to_string())];
+    request.tool_choice = ToolChoice::Named("f".to_string());
+    request.grammar = Some(r#"{"kind":"json_object"}"#.to_string());
+
+    let dir = scratch("forced-gprompt");
+    let tap_dir = dir.join("tap");
+    let engine = Engine::start_with("forced-gprompt", "tapmodel", Some(tap_dir), shaping_sinks()).await;
+    engine.generate_request(request).await;
+    engine.unload().await;
+    let text = engine.transcript();
+    let grammar = r#"{"kind":"json_object"}"#;
+    let expected = format!(" grammar={grammar} gprompt={offset}");
+    let Some(first_gen) = text.lines().find(|line| line.starts_with("> ") && line.contains("GEN")) else {
+        panic!("a GEN line was sent: {text}")
+    };
+    assert!(
+        first_gen.contains(&expected),
+        "the first GEN carries the grammar offset: {text}"
+    );
+    let wrong = format!(" grammar={grammar} gprompt={prompt_len}");
+    assert!(
+        !first_gen.contains(&wrong),
+        "the grammar does not start at the prompt's end: {text}"
+    );
 }

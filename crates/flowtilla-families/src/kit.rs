@@ -240,6 +240,7 @@ pub fn soft_stop_shape_model<P: ShapeParser + Send + 'static>(
     dialect: fn(Vec<u32>) -> ShapeDialect,
     parser: fn(bool, Option<&Value>, bool) -> P,
     forced_opening: fn(Option<&str>) -> String,
+    minimal_effort: bool,
 ) -> Result<ShapeModel<Bpe, P>, KitError> {
     let (tok, _pre) = tokenizer_of(tokenizer)?;
     let stop_ids = stop_ids_of(tok, stop_texts)?;
@@ -259,6 +260,7 @@ pub fn soft_stop_shape_model<P: ShapeParser + Send + 'static>(
         answer_room: settings.answer_room,
         grammar_engine: settings.grammar_engine,
         grammar_bans_thinking: false,
+        minimal_off: !minimal_effort,
     })
 }
 

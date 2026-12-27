@@ -138,6 +138,7 @@ pub fn shape_model(
         answer_room: settings.answer_room,
         grammar_engine: settings.grammar_engine,
         grammar_bans_thinking: false,
+        minimal_off: true,
     })
 }
 

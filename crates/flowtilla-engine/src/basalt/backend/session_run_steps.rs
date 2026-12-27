@@ -85,6 +85,8 @@ impl Task {
             // request resumes with its ids and embeddings file, or ends with
             // the pipeline's error (`session_run_media`).
             Event::Media(seq, outcome) => self.media_done(seq, outcome).await,
+            // The off-loop forced resolve answered - re-enter admission or end with its refusal.
+            Event::Forced(seq, outcome) => self.forced_done(seq, outcome).await,
         }
     }
 
@@ -211,7 +213,7 @@ impl Task {
         &mut self,
         request: SessionRequest,
         own: Option<SessionPrompt>,
-        rendered: Option<RenderedText>,
+        mut rendered: Option<RenderedText>,
     ) {
         let SessionRequest {
             mut request,
@@ -250,6 +252,18 @@ impl Task {
             }
         };
         let mut sink = (self.sinks)(&request, &facts);
+        // basalt v0.10.0 `serve/service.py::Service.run`: `forced_now and has_grammar` with a
+        // rendered prompt that ends with the forced opening - Python resolves it to ids before
+        // the first GEN (`PromptText.resolve`). The encode of the whole prompt runs OFF the
+        // loop (`session_run_forced.rs`); the request comes back through admission as an ids
+        // prompt, whose sink carries the first-pass grammar offset.
+        if sink.forced_call_under_grammar() && rendered.as_ref().is_some_and(|text| !text.tail.is_empty()) {
+            if let (Some(text), Some(render)) = (rendered.take(), self.render.clone()) {
+                drop(sink);
+                self.park_forced(request, producer, render, text);
+                return;
+            }
+        }
         // basalt v0.10.0 serve/service.py::Service.run: the thinking-off grammar guard rewrites the
         // request's grammar before the first GEN. The own spec is taken again from the guarded
         // request (it was accepted above, so it is accepted again), the first pass's words below

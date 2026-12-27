@@ -70,6 +70,17 @@ enum PassOne {
     Planned,
 }
 
+/// What the session does with a rendered text prompt before the first GEN:
+/// `RequestShape::forced_grammar`, `serve/service.py::Service.run`'s
+/// `forced_now and has_grammar`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstPrompt {
+    /// Leave the prompt as it is.
+    AsIs,
+    /// Resolve it to ids before the first GEN, as Python's `PromptText.resolve`.
+    ResolveToIds,
+}
+
 #[derive(Default)]
 struct SoftPass {
     /// The answer-now flag was passed to `Shaper::answer_now` this pass.
@@ -107,6 +118,8 @@ struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapePar
     /// (`RequestShape::grammar` differing from `GenRequest::grammar`); `None`
     /// keeps the request's own. `guarded_grammar` hands it to the session.
     guarded_grammar: Option<String>,
+    /// `RequestShape::forced_grammar`; `forced_call_under_grammar` hands it to the session.
+    first_prompt: FirstPrompt,
     /// `SinkFacts.prompt_ids`: S2258's `prompt`. None for a text prompt, where the sink has
     /// nothing to extend and the reply ends as the single-pass one does (LE4 brings ids).
     prompt_ids: Option<Vec<u32>>,
@@ -173,7 +186,12 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 )))),
             };
         }
-        let RequestShape { cfg, tools, grammar } = request_shape(model, req, facts);
+        let RequestShape {
+            cfg,
+            tools,
+            grammar,
+            forced_grammar,
+        } = request_shape(model, req, facts);
         let thinking = cfg.thinking;
         // S1719: `Service.run`'s parser flag `stream_tools` defaults to True;
         // IR-9 carries the request's own word (S1719 default, the routes'
@@ -195,6 +213,11 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 plan,
                 own: PassWords::of_request(req),
                 guarded_grammar: if grammar == req.grammar { None } else { grammar },
+                first_prompt: if forced_grammar {
+                    FirstPrompt::ResolveToIds
+                } else {
+                    FirstPrompt::AsIs
+                },
                 prompt_ids: facts.prompt_ids.as_deref().map(<[u32]>::to_vec),
                 prompt_ids_later: facts.prompt_ids_later.clone(),
                 pass_one: if facts.prompt_ids_later.is_some() && !facts.prompt_clips {
@@ -329,6 +352,13 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
         match self.inner.as_ref() {
             Some(Inner::Shaped(s)) => s.guarded_grammar.clone(),
             Some(Inner::Raw(_)) | None => None,
+        }
+    }
+
+    fn forced_call_under_grammar(&self) -> bool {
+        match self.inner.as_ref() {
+            Some(Inner::Shaped(s)) => s.first_prompt == FirstPrompt::ResolveToIds,
+            Some(Inner::Raw(_)) | None => false,
         }
     }
 
