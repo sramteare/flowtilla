@@ -467,9 +467,9 @@ They replace the exhaustive matches and the case-count tests that conflicted in 
    (`flowtilla-models --test qwen4_dialect`, ...), and fails if that target is missing from `cargo test --list`'s
    output in the same run. Those tests stay where they are; that they pass is enforced by their own run in the same
    gate, not re-run here. The plan says "exist and pass"; this test covers "exist", and the gate's nextest run covers
-   "pass" (section 14). Gemma 4 has render and parser corpora after P4.2's corpus PR, and no tokenizer
-   corpus (there is no Gemma 4 pack on this machine). Its row records that gap with a reason, so the hole is visible
-   rather than silent.
+   "pass" (section 14). A family with no corpus of a kind gets a gap with a reason in its row, so the hole is visible
+   rather than silent. Gemma 4's tokenizer corpus came last: it is made from a pack converted from Google's
+   `gemma-4-12B-it` checkpoint (T4.0), and its replay runs only where that pack's tokenizer sections are present.
 4. **Wrappers reach the registry.** Through phase 2, each old public function stays as a wrapper. A typed kit
    wrapper (`qwen4_shape_model -> ShapeModel<Bpe, Qwen4Parser>`) cannot go through `&dyn DynFamily`, because `Built`
    erases the parser type, so "the wrapper calls the registry" means: the wrapper calls the family's `Family` impl
