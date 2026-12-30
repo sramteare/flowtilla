@@ -411,9 +411,7 @@ rust = [
 
 [goldens.gemma4_tokenizer_fixtures]
 ref = "v0.10.0"
-outputs = [
-  "crates/flowtilla-families/tests/data/gemma4/tokenizer_corpus.json",
-]
+outputs = ["crates/flowtilla-families/tests/data/gemma4/tokenizer_corpus.json"]
 args = ["--pack"]
 family = "models"
 python = [
