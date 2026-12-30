@@ -343,8 +343,9 @@ async fn the_requests_thinking_switch_decides_thinking() {
 /// `minimal_off` (`basalt @ 0db0a4faa, serve/service.py 1391-1395`: `minimal`
 /// is off for a template without that level) and `none_effort`
 /// (`serve/service.py 1388-1389`: a template with its own `none` level still
-/// opens a block) need `ShapeDialect` flags that do not exist yet. So
-/// `minimal` with the switch on is treated as thinking.
+/// opens a block) are applied by `request_shape` when the kit sets them
+/// (`ShapeModel::minimal_off`, `ShapeDialect::none_effort`); this test's kit
+/// sets neither, so `minimal` with the switch on is treated as thinking.
 #[tokio::test]
 async fn le1_gap_dialect_effort_levels_are_not_applied() {
     let tok = leaked_tok();

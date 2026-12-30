@@ -22,6 +22,7 @@ mod session_run;
 mod session_run_bounds;
 mod session_run_ctl;
 mod session_run_enc;
+mod session_run_forced;
 mod session_run_live;
 mod session_run_mark;
 mod session_run_media;

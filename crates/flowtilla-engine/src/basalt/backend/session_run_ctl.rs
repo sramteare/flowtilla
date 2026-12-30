@@ -156,6 +156,7 @@ impl Task {
             // is dropped; it falls through to `on_event`, which routes it to the waiter.
             // `MV1b` slice 6: a parked media request's pipeline answer is no control line
             // either - it falls through to `on_event` like the encode's reply.
+            // nor is a forced call's off-loop resolve answer (`session_run_forced.rs`).
             Event::Slot(..)
             | Event::Prompt(_)
             | Event::Closed(_)
@@ -163,7 +164,8 @@ impl Task {
             | Event::Enc(_)
             | Event::Cache(_)
             | Event::Trace(_)
-            | Event::Media(..) => {}
+            | Event::Media(..)
+            | Event::Forced(..) => {}
         }
         self.on_event(event).await;
     }

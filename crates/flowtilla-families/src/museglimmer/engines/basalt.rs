@@ -137,6 +137,7 @@ pub fn shape_model(
         forced_opening: dialect::forced_opening,
         grammar_engine: settings.grammar_engine,
         grammar_bans_thinking: false,
+        minimal_off: true,
         caps: ShapeCaps {
             // The Basalt wire engine takes `stop_soon` (S1897); the
             // per-request grammar flag is overwritten by the sink mapping

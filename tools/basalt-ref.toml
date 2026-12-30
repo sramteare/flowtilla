@@ -1622,3 +1622,20 @@ rust = [
   "crates/flowtilla-engine/src/shaping/think_guard.rs",
   "crates/flowtilla-families/tests/think_off_guard_flags.rs",
 ]
+
+[goldens.first_pass_gprompt_fixtures]
+ref = "v0.10.0"
+outputs = [
+  "crates/flowtilla-engine/tests/data/first_pass_gprompt/gprompt0.json",
+]
+args = []
+family = "engine"
+python = [
+  "serve/service.py::Service.run",
+  "serve/prompt.py::PromptText.resolve",
+]
+rust = [
+  "crates/flowtilla-engine/src/shaping/gprompt0.rs",
+  "crates/flowtilla-engine/src/shaping/sink/config.rs",
+  "crates/flowtilla-engine/src/basalt/backend/session_run_forced.rs",
+]

@@ -47,6 +47,7 @@ pub fn model(tok: ByteTokenizer) -> ShapeModel<ByteTokenizer, OutputParser> {
         answer_room: AnswerRoom::Fixed(0),
         grammar_engine: false,
         grammar_bans_thinking: false,
+        minimal_off: false,
     }
 }
 
