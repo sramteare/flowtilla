@@ -20,9 +20,10 @@ pub enum ProtocolId {
     V07,
     /// Engines from 0.10.0 up to (not including) 0.11.0.
     V010,
-    /// Engines from 0.11.0 up to (not including) 0.13.0: the v010 rules plus the
-    /// `WAIT` heartbeat (0.11.0) and the `LEFT`/`PHEAD` replies (0.12.0, answers
-    /// to commands flowtilla does not send).
+    /// Engines from 0.11.0 up to (not including) 0.13.0, under the v010 rules.
+    /// These engines also print an unsolicited `WAIT` heartbeat (0.11.0), which
+    /// the reader must know (a separate port), and answer `LEFT`/`PHEAD`
+    /// (0.12.0), commands flowtilla does not send.
     V011,
 }
 

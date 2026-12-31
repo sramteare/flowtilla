@@ -107,8 +107,9 @@ The engine's version (its `INFO engine=` word, else BUILD.json) picks a
 wire profile from the verified ranges in
 `crates/flowtilla-engine/src/basalt/wire_profile.rs`: `v07` for versions
 below 0.10.0, `v010` for 0.10.x, `v011` for 0.11.x and 0.12.x (the v010
-rules; the 0.11.0 `WAIT` heartbeat is read on every profile). A binary newer
-than every range (today: 0.13.0 or later) is refused at start: the model does not load and the
+rules; 0.11.0 and later also print a `WAIT` heartbeat, which the reader
+must know before such an engine is promoted). A binary newer than every
+range (today: 0.13.0 or later) is refused at start: the model does not load and the
 router reports `boot_failed` with the gate's message. To run such a
 binary anyway, set `"allow-unverified-engine": true` on that one model
 only, and only after EU1 and EU4 say the move is safe; it then runs on the
