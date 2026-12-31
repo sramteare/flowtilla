@@ -122,3 +122,40 @@ fn mistral5_render_matches_the_corpus() {
     }
     assert!(fails.is_empty(), "{} mismatches", fails.len());
 }
+
+/// Thinking off renders exactly as effort `low` (Python's
+/// `Mistral5Template.render_spans`, kept on purpose: see
+/// `mistral5::engines::basalt::shape_dialect`): Python's own corpus rows
+/// for thinking off, with no effort and with `high`, hold the effort
+/// `low` prompt, and so does the Rust render of thinking off. (Effort
+/// `none` reaches the render as thinking off: the API layer's
+/// `reasoning_spec` maps it, and its own tests pin that.)
+#[test]
+fn thinking_off_renders_as_effort_low() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/mistral5/render_corpus.json");
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    let corpus: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {path}: {e}"));
+    let cases = corpus["cases"].as_array().unwrap_or_else(|| panic!("{path}: no cases"));
+    let prompt_of = |name: &str| -> String {
+        let case = cases
+            .iter()
+            .find(|c| c["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("{path}: no case {name}"));
+        case["prompt"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: no prompt"))
+            .to_string()
+    };
+    let low = prompt_of("effort_low");
+    assert!(
+        low.contains(r#"[MODEL_SETTINGS]{"reasoning_effort": "low"}[/MODEL_SETTINGS]"#),
+        "{low}"
+    );
+    assert_eq!(prompt_of("enable_thinking_false"), low);
+    assert_eq!(prompt_of("enable_thinking_false_with_high"), low);
+
+    let messages: Value = serde_json::json!([{"role": "user", "content": "Hi"}]);
+    let (off, _, _) = render_spans(&messages, None, Some(false), None, None, None)
+        .unwrap_or_else(|e| panic!("thinking off renders: {e}"));
+    assert_eq!(off, low);
+}
