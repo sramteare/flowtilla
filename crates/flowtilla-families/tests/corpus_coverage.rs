@@ -99,12 +99,9 @@ const ROWS: &[Row] = &[
             "crates/flowtilla-models/tests/data/gemma4/parser_corpus.json",
             "flowtilla-families --test gemma4_dialect_corpus",
         ),
-        // The SentencePiece path is ported and pinned on synthetic vocabularies
-        // (flowtilla-models --test gemma4_spm, flowtilla-families --test
-        // gemma4_spm_kit); with no Gemma 4 pack there is no real-vocabulary corpus.
-        tokenizer: gap(
-            "SentencePiece path ported (synthetic goldens); no Gemma 4 pack on this machine \
-             for a real-vocabulary tokenizer corpus",
+        tokenizer: present(
+            "crates/flowtilla-families/tests/data/gemma4/tokenizer_corpus.json",
+            "flowtilla-families --test gemma4_tokenizer",
         ),
     },
     Row {

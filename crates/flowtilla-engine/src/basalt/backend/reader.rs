@@ -18,7 +18,8 @@ use crate::basalt::wire;
 const CONSOLE_LINES: [&str; 3] = ["XSLOT ", "XMAP ", "XGAP "];
 
 /// `PROTOCOL_LINES` (process.py:137-138): the prefixes `log_unparsed` never logs.
-const PROTOCOL_LINES: [&str; 29] = [
+/// `WAIT ` is from basalt v0.12.0 `serve/engine/process_lines.py::PROTOCOL_LINES`.
+const PROTOCOL_LINES: [&str; 30] = [
     wire::AUTO_FLAGS,
     "INFO ",
     "CONV ",
@@ -36,6 +37,7 @@ const PROTOCOL_LINES: [&str; 29] = [
     "PMATCH ",
     "BADM ",
     "BWAIT ",
+    "WAIT ",
     "BT ",
     "BP ",
     "BDONE ",
@@ -68,6 +70,10 @@ pub enum Dest {
     Trace,
     /// The `CACHE CLEAR` answer (`serve/engine/process_run.py::EngineRun.read_output`).
     Cache,
+    /// `WAIT ` (basalt v0.12.0 `serve/engine/process_run.py::EngineRun.read_output`):
+    /// the scheduler's heartbeat while a slot
+    /// waits for KV room. No queue; it stamps `batch_progress` whether or not the engine is batched.
+    Wait,
     /// A `FATAL_PREFIXES` line (process.py:546-554): the reader stops -
     /// terminate, publish EOF, never the trailing `DONE`.
     Fatal,
@@ -139,6 +145,16 @@ pub fn route(line: &str, batch_slots: usize) -> Routed {
     }
     if s.starts_with("PROMPT ") {
         return plain(Dest::Prompt);
+    }
+    // basalt v0.12.0 serve/engine/process_run.py::EngineRun.read_output:
+    // `if line.startswith("WAIT "): self.batch_progress = time.monotonic();
+    // continue` - before the slot routing, into no queue, stamped even when the engine runs solo.
+    if s.starts_with("WAIT ") {
+        return Routed {
+            dest: Dest::Wait,
+            progress: true,
+            slot_end: false,
+        };
     }
     let progress = batch_slots > 0;
     // `MV1b` slice 5: the encode replies get their own queue (the `Dest::Enc`
@@ -337,6 +353,13 @@ pub fn not_understood(line: &str) -> Option<NotUnderstood> {
 #[must_use]
 pub fn not_understood_with(line: &str, pmatch_turn: bool) -> Option<NotUnderstood> {
     let s = wire::unframe(line);
+    // basalt v0.12.0 serve/engine/process_run.py::EngineRun.read_output reads no field of a `WAIT ` heartbeat:
+    // any such line is understood.
+    // `route` swallows it (`Dest::Wait`), so it never reaches `EngineLine::parse` or a session; a bare `WAIT`
+    // (no fields) still goes on below as the known word whose reply does not read.
+    if s.starts_with("WAIT ") {
+        return None;
+    }
     let word = s.split_whitespace().next()?;
     let known = PROTOCOL_LINES
         .iter()
@@ -413,6 +436,14 @@ mod tests {
                 "{line:?} is malformed"
             );
         }
+    }
+
+    #[test]
+    fn not_understood_wait_is_understood() {
+        for line in ["WAIT 0 5", "WAIT x"] {
+            assert_eq!(not_understood(line), None, "{line:?} is understood");
+        }
+        assert_eq!(not_understood("WAIT"), Some(NotUnderstood::Malformed));
     }
 
     #[test]

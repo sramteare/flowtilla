@@ -1,0 +1,99 @@
+{
+ "header": {
+  "basalt_commit": "09a63c28966a905ba28752d74fd99a7ce970c961",
+  "command": "$BASALT_REF/.venv/bin/python -I tools/wait_heartbeat_fixtures.py",
+  "generated_by": "tools/wait_heartbeat_fixtures.py"
+ },
+ "rows": [
+  {
+   "batch": 2,
+   "line": "WAIT 0 1234\n",
+   "logged": false,
+   "progress": true,
+   "queue": "none",
+   "queues": []
+  },
+  {
+   "batch": 2,
+   "line": "WAIT 1 0\r\n",
+   "logged": false,
+   "progress": true,
+   "queue": "none",
+   "queues": []
+  },
+  {
+   "batch": 2,
+   "line": "WAIT x y\n",
+   "logged": false,
+   "progress": true,
+   "queue": "none",
+   "queues": []
+  },
+  {
+   "batch": 0,
+   "line": "WAIT 0 1234\n",
+   "logged": false,
+   "progress": true,
+   "queue": "none",
+   "queues": []
+  },
+  {
+   "batch": 0,
+   "line": "WAIT 3 77",
+   "logged": false,
+   "progress": true,
+   "queue": "none",
+   "queues": []
+  },
+  {
+   "batch": 0,
+   "line": "WAIT\n",
+   "logged": true,
+   "progress": false,
+   "queue": "lines",
+   "queues": [
+    "lines"
+   ]
+  },
+  {
+   "batch": 0,
+   "line": "WAITING 5\n",
+   "logged": true,
+   "progress": false,
+   "queue": "lines",
+   "queues": [
+    "lines"
+   ]
+  },
+  {
+   "batch": 0,
+   "line": " WAIT 0 1\n",
+   "logged": true,
+   "progress": false,
+   "queue": "lines",
+   "queues": [
+    "lines"
+   ]
+  },
+  {
+   "batch": 0,
+   "line": "BWAIT 0\n",
+   "logged": false,
+   "progress": false,
+   "queue": "lines",
+   "queues": [
+    "lines"
+   ]
+  },
+  {
+   "batch": 2,
+   "line": "BT 0 5 6\n",
+   "logged": false,
+   "progress": true,
+   "queue": "slot0",
+   "queues": [
+    "slot0"
+   ]
+  }
+ ]
+}

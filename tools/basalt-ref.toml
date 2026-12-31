@@ -30,6 +30,7 @@
 [refs]
 "v0.7.1-70" = "0db0a4faae74abd09a8315aa6b7727118fe24b50"
 "v0.10.0" = "a4cfc94f798402d9895a55a68fdd3fafcc6ec429"
+"v0.12.0" = "09a63c28966a905ba28752d74fd99a7ce970c961"
 
 [goldens.basalt_wire_goldens_fixtures]
 ref = "v0.10.0"
@@ -407,6 +408,23 @@ rust = [
   "crates/flowtilla-models/src/bpe.rs",
   "crates/flowtilla-families/src/kit.rs",
   "crates/flowtilla-families/src/hy4flash/dialect.rs",
+]
+
+[goldens.gemma4_tokenizer_fixtures]
+ref = "v0.10.0"
+outputs = ["crates/flowtilla-families/tests/data/gemma4/tokenizer_corpus.json"]
+args = ["--pack"]
+family = "models"
+python = [
+  "serve/server.py::tokenizer_of",
+  "serve/util/text.py::control_literals",
+  "serve/prompt.py::PromptText.ids",
+  "serve/service_prompt.py::ServicePrompt.render_text",
+  "serve/models/gemma4.py::Gemma4.literal_tags",
+]
+rust = [
+  "crates/flowtilla-models/src/bpe.rs",
+  "crates/flowtilla-families/src/kit.rs",
 ]
 
 [goldens.grammar_open_fixtures]
@@ -1639,3 +1657,14 @@ rust = [
   "crates/flowtilla-engine/src/shaping/sink/config.rs",
   "crates/flowtilla-engine/src/basalt/backend/session_run_forced.rs",
 ]
+
+[goldens.wait_heartbeat_fixtures]
+ref = "v0.12.0"
+outputs = ["crates/flowtilla-engine/tests/data/wait_heartbeat/routes.json"]
+args = []
+family = "engine"
+python = [
+  "serve/engine/process_lines.py::log_unparsed",
+  "serve/engine/process_run.py::EngineRun.read_output",
+]
+rust = ["crates/flowtilla-engine/src/basalt/backend/reader.rs"]
