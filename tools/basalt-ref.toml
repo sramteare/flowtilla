@@ -30,6 +30,7 @@
 [refs]
 "v0.7.1-70" = "0db0a4faae74abd09a8315aa6b7727118fe24b50"
 "v0.10.0" = "a4cfc94f798402d9895a55a68fdd3fafcc6ec429"
+"v0.12.0" = "09a63c28966a905ba28752d74fd99a7ce970c961"
 
 [goldens.basalt_wire_goldens_fixtures]
 ref = "v0.10.0"
@@ -1656,3 +1657,14 @@ rust = [
   "crates/flowtilla-engine/src/shaping/sink/config.rs",
   "crates/flowtilla-engine/src/basalt/backend/session_run_forced.rs",
 ]
+
+[goldens.wait_heartbeat_fixtures]
+ref = "v0.12.0"
+outputs = ["crates/flowtilla-engine/tests/data/wait_heartbeat/routes.json"]
+args = []
+family = "engine"
+python = [
+  "serve/engine/process_lines.py::log_unparsed",
+  "serve/engine/process_run.py::EngineRun.read_output",
+]
+rust = ["crates/flowtilla-engine/src/basalt/backend/reader.rs"]
