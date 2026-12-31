@@ -82,6 +82,16 @@ pub fn render_model(tok: &'static Bpe) -> RenderModel {
 /// `none_effort` true (`serve/models/mistral5.py::Mistral5`): thinking off
 /// renders as the lowest level, and the model still opens its block.
 /// `ShapeDialect::of` defaults it to false, so `shape_model` sets it here.
+///
+/// So a thinking-off reply (effort `none` or `enable_thinking: false`)
+/// carries a short reasoning block: it renders exactly as effort `low`.
+/// This is Python's behaviour, kept on purpose. A test-router A/B
+/// (2026-12-31, `docs/cutover/nemo-think-off.md`) banned `[THINK]` on
+/// thinking off through the guard's `"think": false` grammar: the model
+/// then spelled `[THINK]` as plain text and wrote its reasoning into the
+/// answer (16 of 20 plain replies), and answer-only tool turns broke (an
+/// unwanted call, a reply that ran to the length cap). That is the harm
+/// Python's #980 records for banning the block on Inkling 2.
 #[must_use]
 pub fn shape_dialect(stop_ids: Vec<u32>) -> ShapeDialect {
     ShapeDialect {
