@@ -17,7 +17,8 @@ use crate::basalt::wire;
 /// `serve/engine/console.py:23` `LINES`, imported as `CONSOLE_LINES` (process.py:60).
 const CONSOLE_LINES: [&str; 3] = ["XSLOT ", "XMAP ", "XGAP "];
 
-/// `PROTOCOL_LINES` (process.py:137-138): the prefixes `log_unparsed` never logs, and `WAIT ` from basalt v0.12.0 `serve/engine/process_lines.py:154-155`.
+/// `PROTOCOL_LINES` (process.py:137-138): the prefixes `log_unparsed` never logs.
+/// `WAIT ` is from basalt v0.12.0 `serve/engine/process_lines.py::PROTOCOL_LINES`.
 const PROTOCOL_LINES: [&str; 30] = [
     wire::AUTO_FLAGS,
     "INFO ",
@@ -69,7 +70,8 @@ pub enum Dest {
     Trace,
     /// The `CACHE CLEAR` answer (`serve/engine/process_run.py::EngineRun.read_output`).
     Cache,
-    /// `WAIT ` (basalt v0.12.0 `serve/engine/process_run.py:148-150`): the scheduler's heartbeat while a slot
+    /// `WAIT ` (basalt v0.12.0 `serve/engine/process_run.py::EngineRun.read_output`):
+    /// the scheduler's heartbeat while a slot
     /// waits for KV room. No queue; it stamps `batch_progress` whether or not the engine is batched.
     Wait,
     /// A `FATAL_PREFIXES` line (process.py:546-554): the reader stops -
@@ -144,7 +146,8 @@ pub fn route(line: &str, batch_slots: usize) -> Routed {
     if s.starts_with("PROMPT ") {
         return plain(Dest::Prompt);
     }
-    // basalt v0.12.0 process_run.py:148-150: `if line.startswith("WAIT "): self.batch_progress = time.monotonic();
+    // basalt v0.12.0 serve/engine/process_run.py::EngineRun.read_output:
+    // `if line.startswith("WAIT "): self.batch_progress = time.monotonic();
     // continue` - before the slot routing, into no queue, stamped even when the engine runs solo.
     if s.starts_with("WAIT ") {
         return Routed {
@@ -350,7 +353,8 @@ pub fn not_understood(line: &str) -> Option<NotUnderstood> {
 #[must_use]
 pub fn not_understood_with(line: &str, pmatch_turn: bool) -> Option<NotUnderstood> {
     let s = wire::unframe(line);
-    // basalt v0.12.0 process_run.py:148-150 reads no field of a `WAIT ` heartbeat: any such line is understood.
+    // basalt v0.12.0 serve/engine/process_run.py::EngineRun.read_output reads no field of a `WAIT ` heartbeat:
+    // any such line is understood.
     // `route` swallows it (`Dest::Wait`), so it never reaches `EngineLine::parse` or a session; a bare `WAIT`
     // (no fields) still goes on below as the known word whose reply does not read.
     if s.starts_with("WAIT ") {

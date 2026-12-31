@@ -206,7 +206,7 @@ pub(crate) fn deliver(text: String, routed: super::reader::Routed, sinks: &Sinks
         // The auto-flags line never reaches a queue (P521-522); the
         // console's figures have no queue of their own before R6
         // (P527-530 updates `self.console`, not a queue).
-        // a `WAIT` heartbeat only stamps progress (basalt v0.12.0 process_run.py:148-150)
+        // a `WAIT` heartbeat only stamps progress (basalt v0.12.0 serve/engine/process_run.py::EngineRun.read_output)
         Dest::Drop | Dest::Console | Dest::Wait => return,
         Dest::Info(_) => sinks.info.send(line),
         Dest::Conv => sinks.conv.send(line),
