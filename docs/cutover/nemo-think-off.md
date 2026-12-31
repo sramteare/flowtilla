@@ -1,6 +1,6 @@
 # NemoChonk with thinking off: why replies still carry reasoning
 
-Status: 2026-12-31. Decision: **keep Python's behaviour**. No production change; two tests pin it, and the doc
+Status: 2026-12-31. Decision: **keep Python's behaviour**. No production change; a test pins it, and the doc
 comment on `mistral5::engines::basalt::shape_dialect` records why. Counts only; every prompt is synthetic.
 
 ## Symptom
@@ -18,17 +18,19 @@ alike (`eu-0120-nemo-ds.md`), and the answers are right.
   (when no call is forced). So the block is not banned, and the parser returns it as reasoning. The docstring explains
   why: banning the block on such a template changed the reply (Python #980, seen on Inkling 2). Basalt 0.12.0's Python
   is unchanged.
-- **Rust** copies both. The thinking-off grammar guard (#431) never fires here, because thinking stays on.
-  `logit_bias` is refused under continuous batching, as in Python.
+- **Rust** copies both. The thinking-off grammar guard (#431) does not fire for Mistral 5, for two reasons. Thinking
+  stays on, and even with thinking off the guard needs `thinks_in_blocks` or `grammar_bans_thinking` (with a grammar of
+  the request's own), and Mistral 5 sets neither, in Python or in Rust. `logit_bias` is refused under continuous
+  batching, as in Python.
 
-On live, at temperature 0, thinking off and effort `low` gave byte-identical replies: 51 reasoning characters and
-17 completion tokens, against 77 and 27 at the default `high`.
+A live probe, one short arithmetic question at temperature 0, gave the same reply for thinking off (both switches)
+and effort `low`: 51 reasoning characters and 17 completion tokens, against 77 and 27 at the default `high`.
 
 ## The fix we tried, and the A/B that rejected it
 
-The attempt diverged from Python for Mistral 5 only. It set `none_effort` to false and added a dialect flag, so a
-thinking-off chat request got the guard's text grammar with `"think": false`. Basalt's Mistral 5 reply form names
-`[THINK]`, so the engine bans that token.
+The attempt diverged from Python for Mistral 5 only. It set `none_effort` to false and added a dialect flag (both are
+needed: the guard has no flag that fits Mistral 5), so a thinking-off chat request got the guard's text grammar with
+`"think": false`. Basalt's Mistral 5 reply form names `[THINK]`, so the engine bans that token.
 
 The A/B ran the checkpoint 25 router (arm A) against the fix (arm B). Both arms used the live NemoChonk entry,
 copied whole, on one held card, at temperature 0. Every tool turn ran both streaming and non-streaming, and thinking
@@ -52,10 +54,10 @@ before the A/B was "diverge only if the A/B shows no damage", so the change was 
 
 ## What stays pinned
 
-- `mistral5_render.rs::thinking_off_renders_as_effort_low`: Python's corpus rows, and Rust's render of effort `none`
-  with thinking off, are all the effort `low` prompt.
-- `think_off_guard_flags.rs::mistral5_thinking_off_keeps_pythons_open_block`: the real Mistral 5 kit keeps
-  `none_effort`, and a thinking-off request, with or without tools, gets no guard grammar.
+- `mistral5_render.rs::thinking_off_renders_as_effort_low`: Python's corpus rows for thinking off, and Rust's render
+  of thinking off, are all the effort `low` prompt. Effort `none` reaches the render as thinking off through the API
+  layer's `reasoning_spec`, which its own tests pin.
+- `mistral5_dialect.rs::spec_matches_the_golden` already holds Rust's `none_effort` to Python's `true`.
 
 A client that needs no reasoning text from NemoChonk should ignore `reasoning_content`. Another way to stop the block
 would need the engine to ban the spelled-out tag as well, and that would need its own A/B.

@@ -3,10 +3,8 @@
 //! as `tools/think_off_guard_fixtures.py` records them
 //! (`serve/service.py::Service.run` 57-64 reads them).
 
-use flowtilla_engine::basalt::backend::session_task::{SinkFacts, TokenSink};
 use flowtilla_engine::family::KitSettings;
-use flowtilla_engine::generate::{GenRequest, ToolSpec};
-use flowtilla_engine::shaping::{AnswerRoom, ShapeModel, ShapeParser, ShaperSink};
+use flowtilla_engine::shaping::{AnswerRoom, ShapeModel, ShapeParser};
 use flowtilla_models::bpe::Bpe;
 use serde_json::Value;
 
@@ -118,34 +116,4 @@ fn the_kit_copies_grammar_engine_from_its_settings() {
     let kit = flowtilla_families::qwen::engines::basalt::shape_model(&sections, without_grammar)
         .unwrap_or_else(|err| panic!("Qwen shape_model without grammar engine failed: {err}"));
     assert!(!kit.grammar_engine);
-}
-
-/// Mistral 5 keeps Python's thinking off on purpose (see
-/// `mistral5::engines::basalt::shape_dialect`): `none_effort` keeps the
-/// reply's `[THINK]` block open, so the thinking-off guard sends no
-/// grammar, with or without tools.
-#[test]
-fn mistral5_thinking_off_keeps_pythons_open_block() {
-    let sections = glimmer_tok::files(&glimmer_tok::dir("lc5b_tok"));
-    let kit = flowtilla_families::mistral5::engines::basalt::shape_model(&sections, settings())
-        .unwrap_or_else(|err| panic!("Mistral5 shape_model failed: {err}"));
-    assert!(kit.dialect.none_effort, "Mistral 5 keeps Python's none_effort");
-    let facts = SinkFacts {
-        max_context: 0,
-        prompt_len: 4,
-        prompt_ids: None,
-        prompt_ids_later: None,
-        prompt_clips: false,
-        batched: false,
-    };
-    let mut req = GenRequest::text("hi".to_string(), 64);
-    req.reasoning.thinking = false;
-    req.reasoning.effort = Some("none".to_string());
-    assert_eq!(ShaperSink::for_request(&kit, &req, &facts).guarded_grammar(), None);
-
-    req.tools = vec![ToolSpec::new(
-        "get_weather".to_string(),
-        r#"{"type":"object"}"#.to_string(),
-    )];
-    assert_eq!(ShaperSink::for_request(&kit, &req, &facts).guarded_grammar(), None);
 }

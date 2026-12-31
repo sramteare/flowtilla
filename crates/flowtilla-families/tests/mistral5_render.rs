@@ -125,9 +125,11 @@ fn mistral5_render_matches_the_corpus() {
 
 /// Thinking off renders exactly as effort `low` (Python's
 /// `Mistral5Template.render_spans`, kept on purpose: see
-/// `mistral5::engines::basalt::shape_dialect`). Python's own corpus rows
-/// say it, and the Rust render of effort `none` with thinking off gives
-/// the same prompt.
+/// `mistral5::engines::basalt::shape_dialect`): Python's own corpus rows
+/// for thinking off, with no effort and with `high`, hold the effort
+/// `low` prompt, and so does the Rust render of thinking off. (Effort
+/// `none` reaches the render as thinking off: the API layer's
+/// `reasoning_spec` maps it, and its own tests pin that.)
 #[test]
 fn thinking_off_renders_as_effort_low() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/mistral5/render_corpus.json");
@@ -153,7 +155,7 @@ fn thinking_off_renders_as_effort_low() {
     assert_eq!(prompt_of("enable_thinking_false_with_high"), low);
 
     let messages: Value = serde_json::json!([{"role": "user", "content": "Hi"}]);
-    let (off, _, _) = render_spans(&messages, None, Some(false), Some("none"), None, None)
+    let (off, _, _) = render_spans(&messages, None, Some(false), None, None, None)
         .unwrap_or_else(|e| panic!("thinking off renders: {e}"));
     assert_eq!(off, low);
 }
