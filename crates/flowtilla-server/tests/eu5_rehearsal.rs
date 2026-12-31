@@ -6,7 +6,7 @@
 //! a. baseline: the fake as is (`INFO engine=0.0.1`) - the model answers a
 //!    chat request and `/v1/rollback_signals` is `[]`.
 //! b. promote to a refused engine: the fake's `INFO` rewritten to
-//!    `engine=0.11.0`, with `"server": {"lazy": true}` so the load is
+//!    `engine=0.13.0`, with `"server": {"lazy": true}` so the load is
 //!    deferred to a chat request instead of the eager first load - the
 //!    version gate refuses that load, a sticky `boot_failed` signal
 //!    names the model, the gate's text and that `engine_bin`, the
@@ -122,7 +122,7 @@ fn plain_engine(dir: &Path) -> String {
 /// router's `PROMPT` bodies never see a line filter), and forwards the
 /// child's stdout line by line with one edit per mode:
 ///
-/// - `rewrite`: the `INFO` line's `engine=0.0.1` becomes `engine=0.11.0`.
+/// - `rewrite`: the `INFO` line's `engine=0.0.1` becomes `engine=0.13.0`.
 /// - `unknown`: after the first `READY` line is forwarded, one
 ///   `ENCM 3 ok` line is emitted, then forwarding resumes.
 fn proxy_source() -> &'static str {
@@ -155,7 +155,7 @@ out = sys.stdout
 for raw in child.stdout:
     text = raw.decode(errors="replace")
     if mode == "rewrite" and text.startswith("INFO"):
-        text = text.replace("engine=0.0.1", "engine=0.11.0")
+        text = text.replace("engine=0.0.1", "engine=0.13.0")
     out.write(text)
     out.flush()
     if mode == "unknown" and not sent and text.startswith("READY"):
@@ -670,7 +670,7 @@ fn phase_a() {
     stop(&mut boot);
 }
 
-/// Phase b: promote to `engine=0.11.0` - the model is `"lazy"`, so a
+/// Phase b: promote to `engine=0.13.0` - the model is `"lazy"`, so a
 /// chat request triggers its load and the version gate refuses it; the
 /// sticky `boot_failed` signal names model, gate text and `engine_bin`,
 /// the server still answers `/health`, and the watcher script exits 1.

@@ -2,7 +2,7 @@
 
 //! EU2 PR2: the wire profile picked at READY and the strictness it carries.
 //! Stub engines (shell scripts, the `basalt_version_gate` shape) report
-//! 0.7.2 / 0.10.0 / no version / 0.11.0 and the backend's `engine_view`
+//! 0.7.2 / 0.10.0 / 0.12.0 / no version / 0.13.0 and the backend's `engine_view`
 //! shows the picked profile; a `:turn` `PMATCH` counts malformed from a V07
 //! engine and not from a V010 one, and the batch core ends a V07 request
 //! with `NOT_UNDERSTOOD` on it. `ERR context_kv_room` is accepted on every
@@ -184,12 +184,32 @@ async fn a_010_engine_picks_v010() {
 }
 
 #[tokio::test]
+async fn a_0120_engine_picks_v011() {
+    let dir = scratch("v011");
+    let backend = start_stub(
+        &dir,
+        "gate",
+        Some("INFO engine=0.12.0 batch_slots=2 media_cache=1"),
+        None,
+        false,
+    )
+    .await;
+    let profile = profile_of(&backend).await;
+    assert_eq!(profile.protocol, ProtocolId::V011);
+    assert_eq!(profile.version, Some((0, 12, 0)));
+    assert!(profile.pmatch_turn);
+    assert!(profile.media_cache, "media_cache=1 reaches the profile");
+    assert!(!profile.fallback);
+    assert!(!profile.unverified);
+}
+
+#[tokio::test]
 async fn no_version_falls_back_to_the_newest_with_a_warning() {
     let captured = install_capture();
     let dir = scratch("none");
     let backend = start_stub(&dir, "gate", Some("INFO batch_slots=1"), None, false).await;
     let profile = profile_of(&backend).await;
-    assert_eq!(profile.protocol, ProtocolId::V010);
+    assert_eq!(profile.protocol, ProtocolId::V011);
     assert_eq!(profile.version, None);
     assert!(profile.fallback);
     let warns = captured.lock().expect("the capture lock is free");
@@ -204,10 +224,10 @@ async fn no_version_falls_back_to_the_newest_with_a_warning() {
 #[tokio::test]
 async fn a_newer_engine_with_the_override_is_unverified() {
     let dir = scratch("override");
-    let backend = start_stub(&dir, "gate", Some("INFO engine=0.11.0 batch_slots=2"), None, true).await;
+    let backend = start_stub(&dir, "gate", Some("INFO engine=0.13.0 batch_slots=2"), None, true).await;
     let profile = profile_of(&backend).await;
-    assert_eq!(profile.protocol, ProtocolId::V010);
-    assert_eq!(profile.version, Some((0, 11, 0)));
+    assert_eq!(profile.protocol, ProtocolId::V011);
+    assert_eq!(profile.version, Some((0, 13, 0)));
     assert!(profile.unverified);
     assert!(!profile.fallback);
 }
@@ -215,7 +235,7 @@ async fn a_newer_engine_with_the_override_is_unverified() {
 #[tokio::test]
 async fn a_newer_engine_is_refused() {
     let dir = scratch("refused");
-    let bin = stub(&dir, "gate", Some("INFO engine=0.11.0"), None);
+    let bin = stub(&dir, "gate", Some("INFO engine=0.13.0"), None);
     let (backend, _inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir));
     let backend = backend.with_bounds(bounds());
     let spec = LaunchSpec::new("A", "/packs/A.basalt");
@@ -226,7 +246,7 @@ async fn a_newer_engine_is_refused() {
     let outcome = bounded!(backend.start(&spec, Generation(1), report));
     match outcome {
         Err(EngineError::Start(text)) => assert!(
-            text.contains("engine 0.11.0 is newer than every verified version") && text.contains("model A"),
+            text.contains("engine 0.13.0 is newer than every verified version") && text.contains("model A"),
             "the refusal names both versions and the model: {text}"
         ),
         other => panic!("a newer engine is refused: {other:?}"),
@@ -269,7 +289,7 @@ cat > /dev/null
     bounded!(backend.unload()).expect("the first engine unloads");
     // A restart refused by the version gate must not leave the previous
     // engine's profile for /metrics to show.
-    std::fs::write(dir.join("version"), "0.11.0").expect("rewriting the version file");
+    std::fs::write(dir.join("version"), "0.13.0").expect("rewriting the version file");
     let (tx, _seen) = std::sync::mpsc::channel::<Spawned>();
     let report: SpawnReport = Box::new(move |spawned| {
         let _ = tx.send(spawned);

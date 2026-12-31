@@ -1468,20 +1468,20 @@ mod tests {
         assert_eq!(engine_version("1.2.x"), None);
     }
 
-    /// The verified ranges are half-open: a version in `[0.10.0, 0.11.0)` is v010
-    /// (any 0.10.x patch, including 0.10.1), and 0.11.0 itself is past every
-    /// range. `VERIFIED_ENGINE_VERSION` is the v010 range's start, not a
+    /// The verified ranges are half-open: a version in `[0.11.0, 0.13.0)` is v011
+    /// (any 0.11.x or 0.12.x patch), and 0.13.0 itself is past every
+    /// range. `VERIFIED_ENGINE_VERSION` is the v011 range's start, not a
     /// newest-version cutoff.
     #[test]
     fn engine_version_range_boundaries_are_half_open() {
         let start = VERIFIED_ENGINE_VERSION;
-        let end = (0, 11, 0);
-        for in_range in [(0, 10, 0), (0, 10, 1), (0, 10, 99)] {
-            assert!(in_range >= start && in_range < end, "{in_range:?} is in the v010 range");
+        let end = (0, 13, 0);
+        for in_range in [(0, 11, 0), (0, 12, 0), (0, 12, 99)] {
+            assert!(in_range >= start && in_range < end, "{in_range:?} is in the v011 range");
         }
-        for past in [(0, 11, 0), (0, 12, 0), (1, 0, 0)] {
+        for past in [(0, 13, 0), (0, 14, 0), (1, 0, 0)] {
             assert!(!(past >= start && past < end), "{past:?} is past every verified range");
         }
-        assert!((0, 7, 2) < start, "0.7.2 is in the v07 range, below the v010 start");
+        assert!((0, 10, 0) < start, "0.10.0 is in the v010 range, below the v011 start");
     }
 }

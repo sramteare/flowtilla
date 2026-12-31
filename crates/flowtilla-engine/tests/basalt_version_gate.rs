@@ -1,7 +1,7 @@
 //! EU2 step A: the engine version gate at the READY handshake. The engine prints
 //! its version in an `INFO ... engine=<version>` line before `READY` (BUILD.json
 //! beside the binary seeds it when the word is absent); an engine newer than
-//! every verified range (at or past the newest range's end, 0.11.0; 0.10.x is
+//! every verified range (at or past the newest range's end, 0.13.0; 0.10.x is
 //! inside the v010 range and accepted) fails the start with the gate's own
 //! words - naming the reported version and the newest verified range - unless
 //! the model set the `allow-unverified-engine` override, and its child is
@@ -34,13 +34,10 @@ use flowtilla_engine::process::tree;
 /// The bound of every await.
 const WAIT: Duration = Duration::from_secs(30);
 
-/// The refusal's exact words for an engine `0.11.0` on model `A` - the message
+/// The refusal's exact words for an engine `0.13.0` on model `A` - the message
 /// shape [`flowtilla_engine::basalt::backend::life::BasaltBackend`]'s gate answers,
 /// pinned byte for byte.
-const REFUSED_0_11_0: &str = "engine 0.11.0 is newer than every verified version (the newest verified range is 0.10.0 up to, not including, 0.11.0); set allow-unverified-engine: true on model A to run it anyway";
-
-/// The refusal's exact words for the BUILD.json `0.12.0` on model `A`.
-const REFUSED_0_12_0: &str = "engine 0.12.0 is newer than every verified version (the newest verified range is 0.10.0 up to, not including, 0.11.0); set allow-unverified-engine: true on model A to run it anyway";
+const REFUSED_0_13_0: &str = "engine 0.13.0 is newer than every verified version (the newest verified range is 0.11.0 up to, not including, 0.13.0); set allow-unverified-engine: true on model A to run it anyway";
 
 macro_rules! bounded {
     ($wait:expr) => {
@@ -159,13 +156,13 @@ fn start_text<T>(outcome: &flowtilla_engine::outcome::EngineResult<T>) -> String
     }
 }
 
-/// A newer engine (`INFO engine=0.11.0`) fails the start with the gate's exact
+/// A newer engine (`INFO engine=0.13.0`) fails the start with the gate's exact
 /// words - both versions and the model named - and its child is ended: the pid
 /// the stub wrote is gone and the backend reports it Exited.
 #[tokio::test]
 async fn a_newer_engine_version_is_refused_at_the_handshake() {
     let dir = scratch("refused");
-    let bin = stub(&dir, "gate", Some("INFO engine=0.11.0"), None);
+    let bin = stub(&dir, "gate", Some("INFO engine=0.13.0"), None);
     let (backend, _inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir));
     let backend = backend.with_bounds(bounds());
     let spec = LaunchSpec::new("A", "/packs/A.basalt");
@@ -177,7 +174,7 @@ async fn a_newer_engine_version_is_refused_at_the_handshake() {
     let outcome = bounded!(backend.start(&spec, Generation(1), report));
     let pid = stub_pid(&dir);
     let _guard = KillGuard::new(pid);
-    assert_eq!(start_text(&outcome), REFUSED_0_11_0);
+    assert_eq!(start_text(&outcome), REFUSED_0_13_0);
     assert!(
         bounded!(wait_gone(pid)),
         "the refused engine's process is ended (scratch {})",
@@ -195,7 +192,7 @@ async fn a_newer_engine_version_is_refused_at_the_handshake() {
 #[tokio::test]
 async fn a_newer_engine_version_starts_with_the_override() {
     let dir = scratch("override");
-    let bin = stub(&dir, "gate", Some("INFO engine=0.11.0"), None);
+    let bin = stub(&dir, "gate", Some("INFO engine=0.13.0"), None);
     let (backend, _inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir));
     let backend = backend.with_bounds(bounds()).with_allow_unverified_engine(true);
     let spec = LaunchSpec::new("A", "/packs/A.basalt");
@@ -232,6 +229,27 @@ async fn the_verified_engine_version_starts() {
 
     let outcome = bounded!(backend.start(&spec, Generation(1), report));
     let ready = outcome.unwrap_or_else(|e| panic!("the verified engine starts: {e:?}"));
+    assert!(ready.max_context > 0, "the handshake reached READY: {ready:?}");
+    let spawned = seen.try_recv().expect("the child was reported");
+    let _guard = KillGuard::new(spawned.pids[0]);
+}
+
+/// The 0.12.0 engine in the v011 range (`INFO engine=0.12.0`): the start goes on,
+/// without the override.
+#[tokio::test]
+async fn a_0120_engine_starts_under_v011() {
+    let dir = scratch("verified-0120");
+    let bin = stub(&dir, "gate", Some("INFO engine=0.12.0"), None);
+    let (backend, _inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir));
+    let backend = backend.with_bounds(bounds());
+    let spec = LaunchSpec::new("A", "/packs/A.basalt");
+    let (tx, seen) = std::sync::mpsc::channel::<Spawned>();
+    let report: SpawnReport = Box::new(move |spawned| {
+        let _ = tx.send(spawned);
+    });
+
+    let outcome = bounded!(backend.start(&spec, Generation(1), report));
+    let ready = outcome.unwrap_or_else(|e| panic!("the 0.12.0 engine starts under v011: {e:?}"));
     assert!(ready.max_context > 0, "the handshake reached READY: {ready:?}");
     let spawned = seen.try_recv().expect("the child was reported");
     let _guard = KillGuard::new(spawned.pids[0]);
@@ -279,7 +297,7 @@ async fn an_unknown_engine_version_starts() {
 }
 
 /// The BUILD.json beside the stub counts when no `engine=` word arrived: its
-/// `0.12.0` is newer, so the start is refused with the gate's exact words and the
+/// `0.13.0` is newer, so the start is refused with the gate's exact words and the
 /// child is ended.
 #[tokio::test]
 async fn the_build_json_engine_version_counts() {
@@ -288,7 +306,7 @@ async fn the_build_json_engine_version_counts() {
         &dir,
         "gate",
         Some("INFO batch_slots=1"),
-        Some(r#"{"version": "0.12.0"}"#),
+        Some(r#"{"version": "0.13.0"}"#),
     );
     let (backend, _inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir));
     let backend = backend.with_bounds(bounds());
@@ -301,7 +319,7 @@ async fn the_build_json_engine_version_counts() {
     let outcome = bounded!(backend.start(&spec, Generation(1), report));
     let pid = stub_pid(&dir);
     let _guard = KillGuard::new(pid);
-    assert_eq!(start_text(&outcome), REFUSED_0_12_0);
+    assert_eq!(start_text(&outcome), REFUSED_0_13_0);
     assert!(
         bounded!(wait_gone(pid)),
         "the refused engine's process is ended (scratch {})",
@@ -309,7 +327,7 @@ async fn the_build_json_engine_version_counts() {
     );
 }
 
-/// The INFO word beats the BUILD.json seed: `0.12.0` beside the stub with
+/// The INFO word beats the BUILD.json seed: `0.13.0` beside the stub with
 /// `INFO engine=0.10.0` is the verified version, and the start goes on.
 #[tokio::test]
 async fn the_info_engine_version_wins_over_build_json() {
@@ -318,7 +336,7 @@ async fn the_info_engine_version_wins_over_build_json() {
         &dir,
         "gate",
         Some("INFO engine=0.10.0"),
-        Some(r#"{"version": "0.12.0"}"#),
+        Some(r#"{"version": "0.13.0"}"#),
     );
     let (backend, _inbox) = BasaltBackend::new(bin, dir.clone(), "engine", None, options(&dir));
     let backend = backend.with_bounds(bounds());
