@@ -2,10 +2,10 @@
 //!
 //! The engine's version, known at READY (the `INFO engine=` word, else the
 //! BUILD.json seed), picks one of the verified ranges in [`RANGES`]. A range
-//! says what the wire reader may accept from its engines: the 0.10.0 range
-//! carries the `PMATCH` `:turn` reply, the older range does not (the live
-//! 0.7.2 fork has no `:turn` literal). `ERR context_kv_room` is NOT a version
-//! fact — the 0.7.2 fork backports it — so it stays accepted on every
+//! says what the wire reader may accept from its engines: the 0.10.0 range and
+//! every newer range carry the `PMATCH` `:turn` reply, the older range does not
+//! (the live 0.7.2 fork has no `:turn` literal). `ERR context_kv_room` is NOT a
+//! version fact — the 0.7.2 fork backports it — so it stays accepted on every
 //! profile. `media_cache` is an INFO fact, not a version fact: it comes from
 //! the `INFO media_cache=1` word wherever the engine prints it.
 
@@ -20,6 +20,10 @@ pub enum ProtocolId {
     V07,
     /// Engines from 0.10.0 up to (not including) 0.11.0.
     V010,
+    /// Engines from 0.11.0 up to (not including) 0.13.0: the v010 rules plus the
+    /// `WAIT` heartbeat (0.11.0) and the `LEFT`/`PHEAD` replies (0.12.0, answers
+    /// to commands flowtilla does not send).
+    V011,
 }
 
 impl fmt::Display for ProtocolId {
@@ -27,6 +31,7 @@ impl fmt::Display for ProtocolId {
         match self {
             ProtocolId::V07 => write!(f, "v07"),
             ProtocolId::V010 => write!(f, "v010"),
+            ProtocolId::V011 => write!(f, "v011"),
         }
     }
 }
@@ -38,19 +43,18 @@ pub type VersionRange = (ProtocolId, (u32, u32, u32), (u32, u32, u32));
 /// The one table of verified ranges, in version order. A version in a range
 /// speaks that protocol; a version at or past the last range's end is
 /// newer than every verified range.
-pub const RANGES: [VersionRange; 2] = [
+pub const RANGES: [VersionRange; 3] = [
     (ProtocolId::V07, (0, 0, 0), (0, 10, 0)),
     (ProtocolId::V010, (0, 10, 0), (0, 11, 0)),
+    (ProtocolId::V011, (0, 11, 0), (0, 13, 0)),
 ];
 
-/// The start (inclusive) of the newest verified range, 0.10.0: an engine
-/// whose version falls in a verified range is accepted under that range's
-/// protocol — v07 for `[0.0.0, 0.10.0)`, v010 for `[0.10.0, 0.11.0)`, so
-/// 0.10.x (any patch) is v010. An engine newer than every range (at or past
-/// the newest range's end, 0.11.0) is refused unless the model sets
-/// `allow-unverified-engine`. Raise the ranges only after an engine-delta
-/// run (`tools/engine_delta`) and the ports it lists.
-pub const VERIFIED_ENGINE_VERSION: (u32, u32, u32) = RANGES[1].1;
+/// The start (inclusive) of the newest verified range, 0.11.0: the ranges are
+/// v07 for `[0.0.0, 0.10.0)`, v010 for `[0.10.0, 0.11.0)`, and v011 for
+/// `[0.11.0, 0.13.0)`. An engine at or past the newest range's end, 0.13.0, is
+/// refused unless the model sets `allow-unverified-engine`. Raise the ranges
+/// only after an engine-delta run and the ports it lists.
+pub const VERIFIED_ENGINE_VERSION: (u32, u32, u32) = RANGES[RANGES.len() - 1].1;
 
 /// The profile one started engine runs under, built once at READY and kept
 /// for the engine's life.
@@ -61,7 +65,7 @@ pub struct WireProfile {
     pub protocol: ProtocolId,
     /// The version the profile was picked from, `None` for the fallback.
     pub version: Option<(u32, u32, u32)>,
-    /// `PMATCH` entries may end with `:turn` (V010 only).
+    /// `PMATCH` entries may end with `:turn` (every protocol from V010 on).
     pub pmatch_turn: bool,
     /// The engine advertised `media_cache=1` in its INFO words.
     pub media_cache: bool,
@@ -147,7 +151,7 @@ pub fn profile_for(
 /// verified range picks that range's protocol, a newer version is a
 /// [`Refusal`] unless `allow_unverified` (then the newest protocol,
 /// `unverified`), and no version picks the newest protocol as a `fallback`.
-/// `pmatch_turn` is true exactly for V010; `media_cache` comes from the
+/// `pmatch_turn` is true for every protocol but V07; `media_cache` comes from the
 /// INFO words, on every protocol.
 ///
 /// # Errors
@@ -163,7 +167,7 @@ pub fn select(
         return Ok(WireProfile {
             protocol,
             version: None,
-            pmatch_turn: protocol == ProtocolId::V010,
+            pmatch_turn: protocol != ProtocolId::V07,
             media_cache,
             fallback: true,
             unverified: false,
@@ -174,7 +178,7 @@ pub fn select(
             return Ok(WireProfile {
                 protocol,
                 version: Some(version),
-                pmatch_turn: protocol == ProtocolId::V010,
+                pmatch_turn: protocol != ProtocolId::V07,
                 media_cache,
                 fallback: false,
                 unverified: false,
@@ -190,7 +194,7 @@ pub fn select(
     Ok(WireProfile {
         protocol,
         version: Some(version),
-        pmatch_turn: protocol == ProtocolId::V010,
+        pmatch_turn: protocol != ProtocolId::V07,
         media_cache,
         fallback: false,
         unverified: true,
@@ -227,7 +231,7 @@ mod tests {
 
     #[test]
     fn verified_version_is_the_newest_range_start() {
-        assert_eq!(VERIFIED_ENGINE_VERSION, (0, 10, 0));
+        assert_eq!(VERIFIED_ENGINE_VERSION, (0, 11, 0));
     }
 
     #[test]
@@ -253,18 +257,18 @@ mod tests {
         assert_eq!(seeded.protocol, ProtocolId::V010);
         assert!(!seeded.fallback);
         let fallback = super::profile_for(&["INFO text_prompt=1"], None, false).expect("no version falls back");
-        assert_eq!(fallback.protocol, ProtocolId::V010);
+        assert_eq!(fallback.protocol, ProtocolId::V011);
         assert!(fallback.fallback);
         assert_eq!(fallback.version, None);
     }
 
     #[test]
     fn profile_for_newer_refuses_without_allow_and_is_unverified_with_it() {
-        assert!(super::profile_for(&["INFO engine=0.11.0"], None, false).is_err());
+        assert!(super::profile_for(&["INFO engine=0.13.0"], None, false).is_err());
         let profile =
-            super::profile_for(&["INFO engine=0.11.0"], None, true).expect("the override picks the newest profile");
+            super::profile_for(&["INFO engine=0.13.0"], None, true).expect("the override picks the newest profile");
         assert!(profile.unverified);
-        assert_eq!(profile.protocol, ProtocolId::V010);
+        assert_eq!(profile.protocol, ProtocolId::V011);
     }
 
     #[test]
@@ -304,25 +308,25 @@ mod tests {
     #[test]
     fn a_newer_version_is_refused() {
         let words = info(None);
-        assert_eq!(select(Some((0, 11, 0)), &words, false).unwrap_err().version, (0, 11, 0));
-        assert!(select(Some((0, 12, 0)), &words, false).is_err());
+        assert_eq!(select(Some((0, 13, 0)), &words, false).unwrap_err().version, (0, 13, 0));
+        assert!(select(Some((0, 14, 0)), &words, false).is_err());
         assert!(select(Some((1, 0, 0)), &words, false).is_err());
     }
 
     #[test]
     fn a_newer_version_with_the_override_is_unverified_newest() {
-        let profile = picked(Some((0, 11, 0)), None, true);
-        assert_eq!(profile.protocol, ProtocolId::V010);
+        let profile = picked(Some((0, 13, 0)), None, true);
+        assert_eq!(profile.protocol, ProtocolId::V011);
         assert!(profile.unverified);
         assert!(profile.pmatch_turn);
         assert!(!profile.fallback);
-        assert_eq!(profile.version, Some((0, 11, 0)));
+        assert_eq!(profile.version, Some((0, 13, 0)));
     }
 
     #[test]
     fn no_version_falls_back_to_the_newest() {
         let profile = picked(None, None, false);
-        assert_eq!(profile.protocol, ProtocolId::V010);
+        assert_eq!(profile.protocol, ProtocolId::V011);
         assert_eq!(profile.version, None);
         assert!(profile.fallback);
         assert!(profile.pmatch_turn);
@@ -350,24 +354,45 @@ mod tests {
     }
 
     #[test]
-    fn a_0110_is_refused_with_the_pinned_text() {
+    fn a_0130_is_refused_with_the_pinned_text() {
         let words = info(None);
-        let refusal = select(Some((0, 11, 0)), &words, false).unwrap_err();
-        assert_eq!(refusal.version, (0, 11, 0));
+        let refusal = select(Some((0, 13, 0)), &words, false).unwrap_err();
+        assert_eq!(refusal.version, (0, 13, 0));
         assert_eq!(
             refusal.newer_text(),
-            "engine 0.11.0 is newer than every verified version (the newest verified range is 0.10.0 up to, not including, 0.11.0)"
+            "engine 0.13.0 is newer than every verified version (the newest verified range is 0.11.0 up to, not including, 0.13.0)"
         );
         assert_eq!(
             refusal.message("A"),
-            "engine 0.11.0 is newer than every verified version (the newest verified range is 0.10.0 up to, not including, 0.11.0); \
+            "engine 0.13.0 is newer than every verified version (the newest verified range is 0.11.0 up to, not including, 0.13.0); \
              set allow-unverified-engine: true on model A to run it anyway"
         );
+    }
+
+    #[test]
+    fn the_011_and_012_range_is_v011() {
+        for version in [(0, 11, 0), (0, 11, 4), (0, 12, 0), (0, 12, 9)] {
+            let profile = picked(Some(version), None, false);
+            assert_eq!(profile.protocol, ProtocolId::V011, "{version:?}");
+            assert!(profile.pmatch_turn, "{version:?}");
+            assert!(!profile.unverified, "{version:?}");
+            assert!(!profile.fallback, "{version:?}");
+            assert_eq!(profile.version, Some(version), "{version:?}");
+        }
+    }
+
+    #[test]
+    fn the_010_range_stays_v010_beside_v011() {
+        let v010 = picked(Some((0, 10, 99)), None, false);
+        assert_eq!(v010.protocol, ProtocolId::V010);
+        let v011 = picked(Some((0, 11, 0)), None, false);
+        assert_eq!(v011.protocol, ProtocolId::V011);
     }
 
     #[test]
     fn protocol_display() {
         assert_eq!(ProtocolId::V07.to_string(), "v07");
         assert_eq!(ProtocolId::V010.to_string(), "v010");
+        assert_eq!(ProtocolId::V011.to_string(), "v011");
     }
 }
